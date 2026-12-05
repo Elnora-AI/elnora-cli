@@ -5,6 +5,13 @@ All notable changes to the Elnora CLI will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.6.14](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.13...v2.6.14) (2026-12-05)
+
+
+### Bug Fixes
+
+* **deps:** bump tar from 7.5.22 to 8.0.5 ([#310](https://github.com/Elnora-AI/elnora-cli/issues/310)) ([a29636a](https://github.com/Elnora-AI/elnora-cli/commit/a29636a4807ab1c4083fcea3ad890517ef63c821))
+
 ## [2.6.13](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.12...v2.6.13) (2026-11-15)
 
 

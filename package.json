@@ -1,6 +1,6 @@
 {
 	"name": "@elnora-ai/cli",
-	"version": "2.6.13",
+	"version": "2.6.14",
 	"description": "Elnora AI Platform CLI",
 	"type": "module",
 	"bin": {

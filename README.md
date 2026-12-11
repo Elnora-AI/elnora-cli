@@ -20,7 +20,7 @@ The CLI gives you full access to the platform from your terminal — collaborate
 ## Requirements
 
 - macOS, Linux, or Windows
-- Node.js 20+ (npm install only — not required for curl/Homebrew)
+- Node.js 22.12+ (npm install only — not required for curl/Homebrew)
 - An Elnora API key — [get one here](https://platform.elnora.ai)
 
 ## Install
@@ -32,7 +32,7 @@ curl -fsSL https://cli.elnora.ai/install.sh | bash
 # Windows (PowerShell)
 irm https://cli.elnora.ai/install.ps1 | iex
 
-# npm (requires Node.js 20+)
+# npm (requires Node.js 22.12+)
 npm install -g @elnora-ai/cli
 
 # Homebrew

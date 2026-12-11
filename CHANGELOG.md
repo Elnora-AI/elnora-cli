@@ -5,6 +5,13 @@ All notable changes to the Elnora CLI will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.6.15](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.14...v2.6.15) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** bump commander to 15.1.0 and require Node.js 22.12+ ([#318](https://github.com/Elnora-AI/elnora-cli/issues/318)) ([ffa6b1b](https://github.com/Elnora-AI/elnora-cli/commit/ffa6b1b3a4c2bc5a2bd313c4ca1891d8d714c99e))
+
 ## [2.6.14](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.13...v2.6.14) (2026-12-07)
 
 

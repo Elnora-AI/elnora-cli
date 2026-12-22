@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -10,7 +10,7 @@ vi.mock("node:os", async () => {
 	return { ...actual, homedir: () => TEST_HOME };
 });
 
-const { detectPlatforms } = await import("../../../src/lib/setup/common.js");
+const { detectPlatforms, writeJsonFile } = await import("../../../src/lib/setup/common.js");
 
 describe("detectPlatforms", () => {
 	beforeEach(() => {
@@ -53,5 +53,17 @@ describe("detectPlatforms", () => {
 		expect(names).toContain("cursor");
 		expect(names).toContain("vscode");
 		expect(names).toContain("codex");
+	});
+
+	test.skipIf(process.platform === "win32")("creates and rewrites configs owner-only", () => {
+		const configPath = join(TEST_HOME, "config.json");
+		writeJsonFile(configPath, { header: "fixture" });
+		expect(statSync(configPath).mode & 0o777).toBe(0o600);
+
+		writeFileSync(configPath, JSON.stringify({ previous: "longer editor config content" }));
+		chmodSync(configPath, 0o644);
+		writeJsonFile(configPath, { header: "updated" });
+		expect(statSync(configPath).mode & 0o777).toBe(0o600);
+		expect(JSON.parse(readFileSync(configPath, "utf-8"))).toEqual({ header: "updated" });
 	});
 });

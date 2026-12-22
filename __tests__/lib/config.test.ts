@@ -32,6 +32,17 @@ describe("buildUrl", () => {
 		expect(buildUrl("project", { id: "abc-123" })).toBe("https://platform.elnora.ai/api/v1/projects/abc-123");
 	});
 
+	test("encodes reserved characters in an invitation token as one path segment", () => {
+		const url = new URL(buildUrl("invitation_accept", { token: "example/one?two#three" }));
+		expect(url.pathname).toBe("/api/v1/invitations/example%2Fone%3Ftwo%23three/accept");
+		expect(url.search).toBe("");
+		expect(url.hash).toBe("");
+	});
+
+	test.each(["", ".", ".."])("rejects non-resource path segments (%j)", (id) => {
+		expect(() => buildUrl("project", { id })).toThrow("Invalid path parameter: id");
+	});
+
 	test("replaces multiple template variables", () => {
 		expect(buildUrl("project_member_role", { id: "proj-1", uid: "user-2" })).toBe(
 			"https://platform.elnora.ai/api/v1/projects/proj-1/members/user-2/role",

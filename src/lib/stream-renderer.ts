@@ -7,7 +7,7 @@
 
 import pc from "picocolors";
 import type { StreamEvent } from "./stream.js";
-import { isColorEnabled } from "./tty.js";
+import { isColorEnabled, stripControlChars } from "./tty.js";
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_INTERVAL_MS = 80;
@@ -44,7 +44,7 @@ export class StreamRenderer {
 
 			case "token":
 				this.stopSpinner();
-				process.stdout.write((event as { content: string }).content);
+				process.stdout.write(stripControlChars(event.content, true));
 				break;
 
 			case "completed":
@@ -54,9 +54,7 @@ export class StreamRenderer {
 
 			case "error":
 				this.stopSpinner();
-				process.stderr.write(
-					`\n${this.useColor ? pc.red("Error:") : "Error:"} ${(event as { content: string }).content}\n`,
-				);
+				process.stderr.write(`\n${this.useColor ? pc.red("Error:") : "Error:"} ${stripControlChars(event.content)}\n`);
 				break;
 
 			case "timeout":
@@ -71,12 +69,12 @@ export class StreamRenderer {
 		if (this.quiet) return;
 
 		this.stopSpinner();
-		this.currentLabel = label;
+		this.currentLabel = stripControlChars(label);
 		this.spinnerFrame = 0;
 
 		// Only animate in TTY
 		if (!process.stderr.isTTY) {
-			process.stderr.write(`  ${label}\n`);
+			process.stderr.write(`  ${this.currentLabel}\n`);
 			return;
 		}
 

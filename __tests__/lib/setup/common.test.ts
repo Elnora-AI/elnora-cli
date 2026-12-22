@@ -1,4 +1,15 @@
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	fchmodSync,
+	fstatSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -56,14 +67,31 @@ describe("detectPlatforms", () => {
 	});
 
 	test.skipIf(process.platform === "win32")("creates and rewrites configs owner-only", () => {
-		const configPath = join(TEST_HOME, "config.json");
-		writeJsonFile(configPath, { header: "fixture" });
-		expect(statSync(configPath).mode & 0o777).toBe(0o600);
+		const dir = mkdtempSync(join(tmpdir(), "elnora-config-modes-"));
+		try {
+			const freshPath = join(dir, "fresh.json");
+			writeJsonFile(freshPath, { header: "fixture" });
+			expect(statSync(freshPath).mode & 0o777).toBe(0o600);
 
-		writeFileSync(configPath, JSON.stringify({ previous: "longer editor config content" }));
-		chmodSync(configPath, 0o644);
-		writeJsonFile(configPath, { header: "updated" });
-		expect(statSync(configPath).mode & 0o777).toBe(0o600);
-		expect(JSON.parse(readFileSync(configPath, "utf-8"))).toEqual({ header: "updated" });
+			const existingPath = join(dir, "existing.json");
+			const fixture = openSync(existingPath, "wx", 0o600);
+			try {
+				writeFileSync(fixture, JSON.stringify({ previous: "longer editor config content" }));
+				fchmodSync(fixture, 0o644);
+			} finally {
+				closeSync(fixture);
+			}
+
+			writeJsonFile(existingPath, { header: "updated" });
+			const updated = openSync(existingPath, "r");
+			try {
+				expect(fstatSync(updated).mode & 0o777).toBe(0o600);
+				expect(JSON.parse(readFileSync(updated, "utf-8"))).toEqual({ header: "updated" });
+			} finally {
+				closeSync(updated);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

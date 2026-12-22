@@ -5,6 +5,72 @@ All notable changes to the Elnora CLI will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.6.15](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.14...v2.6.15) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** bump commander to 15.1.0 and require Node.js 22.12+ ([#318](https://github.com/Elnora-AI/elnora-cli/issues/318)) ([ffa6b1b](https://github.com/Elnora-AI/elnora-cli/commit/ffa6b1b3a4c2bc5a2bd313c4ca1891d8d714c99e))
+
+## [2.6.14](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.13...v2.6.14) (2026-12-07)
+
+
+### Bug Fixes
+
+* **deps:** bump cross-spawn from 7.0.6 to 7.1.2 ([#312](https://github.com/Elnora-AI/elnora-cli/issues/312)) ([ee5c55d](https://github.com/Elnora-AI/elnora-cli/commit/ee5c55d7fbafc66d663b7091e6a2ceb1b1560b4e))
+* **deps:** bump tar from 7.5.22 to 8.0.5 ([#310](https://github.com/Elnora-AI/elnora-cli/issues/310)) ([a29636a](https://github.com/Elnora-AI/elnora-cli/commit/a29636a4807ab1c4083fcea3ad890517ef63c821))
+
+## [2.6.13](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.12...v2.6.13) (2026-11-15)
+
+
+### Bug Fixes
+
+* **deps:** bump hono from 4.13.11 to 4.13.18 ([#298](https://github.com/Elnora-AI/elnora-cli/issues/298)) ([21f8479](https://github.com/Elnora-AI/elnora-cli/commit/21f8479bc8c5bf811e604e22811d6e3cd3e616d5))
+
+## [2.6.12](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.11...v2.6.12) (2026-11-13)
+
+
+### Bug Fixes
+
+* **deps:** bump @hono/node-server from 2.1.3 to 2.1.8 ([#293](https://github.com/Elnora-AI/elnora-cli/issues/293)) ([2f1f26a](https://github.com/Elnora-AI/elnora-cli/commit/2f1f26ae77c620923adb772303bb18fc0f8a5db2))
+
+## [2.6.11](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.10...v2.6.11) (2026-10-26)
+
+
+### Bug Fixes
+
+* **deps:** build the release binaries on Node 22.23.4 and raise dependency floors ([#282](https://github.com/Elnora-AI/elnora-cli/issues/282)) ([1c825c9](https://github.com/Elnora-AI/elnora-cli/commit/1c825c97e92b5eccff97852061d7fddd0d40e72b))
+
+## [2.6.10](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.9...v2.6.10) (2026-10-24)
+
+
+### Bug Fixes
+
+* **deps:** bump body-parser, fast-uri, ip-address and undici via overrides ([#281](https://github.com/Elnora-AI/elnora-cli/issues/281)) ([57c0817](https://github.com/Elnora-AI/elnora-cli/commit/57c0817e6e0c27a60ebca4118d1469001640ca6b))
+* **deps:** bump vite from 8.0.16 to 8.1.6 ([#279](https://github.com/Elnora-AI/elnora-cli/issues/279)) ([ea31588](https://github.com/Elnora-AI/elnora-cli/commit/ea31588141221539425f1d31bf34a3a5711297f1))
+
+## [2.6.9](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.8...v2.6.9) (2026-10-19)
+
+
+### Bug Fixes
+
+* **deps:** bump 2 dependencies ([#271](https://github.com/Elnora-AI/elnora-cli/issues/271)) ([2b771ee](https://github.com/Elnora-AI/elnora-cli/commit/2b771ee0c7d321690e6ba691daa5077107c3aaf6))
+
+## [2.6.8](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.7...v2.6.8) (2026-09-30)
+
+
+### Bug Fixes
+
+* **deps:** bump ip-address from 10.4.0 to 10.7.2 ([#260](https://github.com/Elnora-AI/elnora-cli/issues/260)) ([ad1d873](https://github.com/Elnora-AI/elnora-cli/commit/ad1d87378a5f137bba89e45460c12e748768f9fd))
+* **deps:** bump undici from 8.10.0 to 8.11.2 ([#263](https://github.com/Elnora-AI/elnora-cli/issues/263)) ([c9d4dae](https://github.com/Elnora-AI/elnora-cli/commit/c9d4dae1725c34b83aa6e0b201ea1f110d768f37))
+
+## [2.6.7](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.6...v2.6.7) (2026-09-10)
+
+
+### Bug Fixes
+
+* **deps:** bump 2 dependencies ([#237](https://github.com/Elnora-AI/elnora-cli/issues/237)) ([c3bdb17](https://github.com/Elnora-AI/elnora-cli/commit/c3bdb17398d92511640b7f6f1b5d3a7aa3549e47))
+
 ## [2.6.6](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.5...v2.6.6) (2026-09-03)
 
 

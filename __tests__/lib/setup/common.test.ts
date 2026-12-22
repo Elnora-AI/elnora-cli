@@ -8,7 +8,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
-	writeFileSync,
+	writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -74,21 +74,15 @@ describe("detectPlatforms", () => {
 			expect(statSync(freshPath).mode & 0o777).toBe(0o600);
 
 			const existingPath = join(dir, "existing.json");
-			const fixture = openSync(existingPath, "wx", 0o600);
+			const fixture = openSync(existingPath, "wx+", 0o600);
 			try {
-				writeFileSync(fixture, JSON.stringify({ previous: "longer editor config content" }));
+				writeSync(fixture, JSON.stringify({ previous: "longer editor config content" }), 0, "utf-8");
 				fchmodSync(fixture, 0o644);
+				writeJsonFile(existingPath, { header: "updated" });
+				expect(fstatSync(fixture).mode & 0o777).toBe(0o600);
+				expect(JSON.parse(readFileSync(fixture, "utf-8"))).toEqual({ header: "updated" });
 			} finally {
 				closeSync(fixture);
-			}
-
-			writeJsonFile(existingPath, { header: "updated" });
-			const updated = openSync(existingPath, "r");
-			try {
-				expect(fstatSync(updated).mode & 0o777).toBe(0o600);
-				expect(JSON.parse(readFileSync(updated, "utf-8"))).toEqual({ header: "updated" });
-			} finally {
-				closeSync(updated);
 			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true });

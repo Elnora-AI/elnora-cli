@@ -32,6 +32,8 @@ export interface Diff {
 }
 
 const IGNORED_PARAMS = new Set(["compact", "fields"]);
+// Hosted MCP still advertises this tool; the CLI's built-in MCP does not.
+const HOSTED_ONLY_TOOLS = new Set(["elnora_account_delete"]);
 
 export function buildCliToolList(): ToolInfo[] {
 	const registry = buildRegistry();
@@ -219,6 +221,7 @@ async function main() {
 	}
 
 	const diff = diffToolSets(cli, mcp);
+	diff.extraInMcp = diff.extraInMcp.filter((name) => !HOSTED_ONLY_TOOLS.has(name));
 	const drift = diff.missingInMcp.length + diff.extraInMcp.length + diff.paramMismatches.length;
 
 	console.log(`CLI tools: ${cli.length}`);

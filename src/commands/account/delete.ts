@@ -16,7 +16,7 @@ export const accountDelete: ElnoraCommand<Input, Output> = {
 	description: "Delete your own account",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true },
+	annotations: { destructiveHint: true, exposeInMcp: false },
 
 	async execute(input, ctx) {
 		if (!input.yes) {

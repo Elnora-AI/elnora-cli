@@ -17,6 +17,9 @@ export interface CommandContext {
 	/** Authenticated API client */
 	client: ElnoraApiClient;
 
+	/** API key authenticated for this MCP request, if available. */
+	mcpApiKey?: string;
+
 	/** Active profile name */
 	profileName: string;
 
@@ -68,6 +71,8 @@ export interface ElnoraCommand<I = unknown, O = unknown> {
 		idempotentHint?: boolean;
 		/** If false, command is not exposed as an MCP tool (CLI-only). Default: true. */
 		exposeInMcp?: boolean;
+		/** Command accesses the local filesystem, so it cannot run over HTTP MCP. */
+		usesLocalFilesystem?: boolean;
 		/** Required OAuth scopes when this command is invoked via MCP. Empty array = public. */
 		mcpScopes?: string[];
 		/**

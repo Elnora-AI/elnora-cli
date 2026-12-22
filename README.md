@@ -141,7 +141,11 @@ elnora tasks send <task-id> --message "Analyze this" --stream > response.txt
 
 ## MCP Server
 
-The CLI includes a built-in MCP server that exposes all commands as tools:
+The CLI includes a built-in MCP server. Authentication and account deletion are CLI-only.
+Uploads from local paths are available over stdio, not HTTP.
+The HTTP server rate-limits by the direct peer IP before key validation and by the
+validated user afterward. Behind a reverse proxy, clients share that proxy's IP
+budget; the server does not trust forwarded IP headers.
 
 ```bash
 # Start HTTP MCP server (for deployment)

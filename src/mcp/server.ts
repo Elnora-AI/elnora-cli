@@ -1,9 +1,7 @@
 /**
- * MCP server core — auto-registers all ElnoraCommands as MCP tools.
+ * MCP server core — registers eligible ElnoraCommands as MCP tools.
  *
  * Replaces the 3,766 lines of hand-written tool registrations in elnora-mcp-server.
- * The command registry drives everything — adding a command in Phase 2 automatically
- * exposes it as an MCP tool.
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -20,10 +18,17 @@ export interface McpRequestContext {
 	scopes: string[];
 }
 
-export function createElnoraServer(registry: CommandRegistry, getContext: () => McpRequestContext): McpServer {
+export function createElnoraServer(
+	registry: CommandRegistry,
+	getContext: () => McpRequestContext,
+	transport: "http" | "stdio",
+): McpServer {
 	const server = new McpServer({ name: "elnora", version: VERSION });
 
 	for (const command of registry.all()) {
+		if (command.annotations?.exposeInMcp === false) continue;
+		if (transport === "http" && command.annotations?.usesLocalFilesystem) continue;
+
 		const toolName = `elnora_${command.name.replace(/\./g, "_")}`;
 
 		// MCP SDK v1.29+ accepts Zod schemas directly — no JSON Schema conversion needed
@@ -47,6 +52,7 @@ export function createElnoraServer(registry: CommandRegistry, getContext: () => 
 					const input = command.inputSchema.parse(params);
 					const commandCtx: CommandContext = {
 						client,
+						mcpApiKey: ctx.apiKey,
 						profileName: "mcp",
 						mode: "mcp",
 						output: { format: "json", compact: false },

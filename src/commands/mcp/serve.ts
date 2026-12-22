@@ -1,5 +1,5 @@
 /**
- * `elnora mcp serve` — start MCP server exposing all CLI commands as tools.
+ * `elnora mcp serve` — start the built-in MCP server.
  *
  * This is NOT an ElnoraCommand — it's a Commander.js command that starts
  * a server process. It doesn't call the Elnora API, it becomes a server.
@@ -21,7 +21,7 @@ export function addMcpCommands(program: Command, registry: CommandRegistry): voi
 
 	mcp
 		.command("serve")
-		.description("Start MCP server exposing all CLI commands as tools")
+		.description("Start the built-in MCP server")
 		.option("--http", "HTTP transport (default, for deployment)")
 		.option("--stdio", "stdio transport (for local MCP clients)")
 		.option("--port <port>", "HTTP port", process.env.PORT ?? "3000")

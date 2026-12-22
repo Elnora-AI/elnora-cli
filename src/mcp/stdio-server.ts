@@ -17,7 +17,7 @@ export async function startStdioServer(registry: CommandRegistry): Promise<void>
 		scopes: ["*"],
 	});
 
-	const server = createElnoraServer(registry, getContext);
+	const server = createElnoraServer(registry, getContext, "stdio");
 	const transport = new StdioServerTransport();
 	await server.connect(transport);
 }

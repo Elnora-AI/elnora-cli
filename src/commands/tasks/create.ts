@@ -48,8 +48,8 @@ export const tasksCreate: ElnoraCommand<Input> = {
 		// MCP mode: always collect full response via streaming
 		if (ctx.mode === "mcp") {
 			try {
-				const apiKey = resolveApiKey(ctx.profileName);
-				const content = await collectStreamResponse(taskId, apiKey);
+				if (!ctx.mcpApiKey) return pollForResponse(ctx.client, taskId, sequence);
+				const content = await collectStreamResponse(taskId, ctx.mcpApiKey);
 				return { ...result, response: content };
 			} catch (err) {
 				process.stderr.write(

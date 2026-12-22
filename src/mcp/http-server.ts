@@ -1,12 +1,9 @@
 /**
- * HTTP MCP server — Streamable HTTP transport for production deployment.
- *
- * Deployed to AWS ECS at mcp.elnora.ai/mcp. Ported from elnora-mcp-server
- * with API key auth (OAuth 2.1 deferred to separate effort).
+ * Built-in MCP server with Streamable HTTP transport and API key auth.
  */
 
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import express from "express";
+import express, { type RequestHandler } from "express";
 import rateLimit from "express-rate-limit";
 import type { CommandRegistry } from "../core/registry.js";
 import { createElnoraServer } from "./server.js";
@@ -18,9 +15,8 @@ export interface McpHttpConfig {
 	mcpServiceKey: string;
 }
 
-export async function startHttpServer(registry: CommandRegistry, config: McpHttpConfig): Promise<void> {
+export function createHttpApp(registry: CommandRegistry, config: McpHttpConfig): express.Application {
 	const app = express();
-	app.set("trust proxy", 1);
 
 	// Security headers (CoSAI MCP-T7)
 	app.use((_req, res, next) => {
@@ -32,46 +28,46 @@ export async function startHttpServer(registry: CommandRegistry, config: McpHttp
 		next();
 	});
 
-	app.use(express.json({ limit: "1mb" }));
-
 	// Health check
 	app.get("/health", (_req, res) => {
 		res.json({ status: "ok", service: "elnora-mcp" });
 	});
 
-	// Rate limiting on /mcp — 150 req/min per authenticated client
-	app.use(
-		"/mcp",
-		rateLimit({
-			windowMs: 60_000,
-			limit: 150,
-			standardHeaders: "draft-7",
-			legacyHeaders: false,
-			keyGenerator: (req) => {
-				const apiKey = req.headers["x-api-key"];
-				if (apiKey) return `key:${fnvHash(String(apiKey))}`;
-				return `ip:${req.ip ?? "unknown"}`;
-			},
-			message: { error: "rate_limit_exceeded", error_description: "Too many requests. Please retry later." },
-		}),
-	);
+	const limitOptions = {
+		windowMs: 60_000,
+		standardHeaders: "draft-7",
+		legacyHeaders: false,
+		message: { error: "rate_limit_exceeded", error_description: "Too many requests. Please retry later." },
+	} as const;
+	const preAuthLimit = rateLimit({
+		...limitOptions,
+		limit: 175,
+		validate: { xForwardedForHeader: false, forwardedHeader: false },
+	});
+	const authenticatedLimit = rateLimit({
+		...limitOptions,
+		limit: 150,
+		keyGenerator: (_req, res) => res.locals.auth.userId,
+	});
 
-	// MCP endpoint — API key auth + Streamable HTTP transport
-	app.post("/mcp", async (req, res) => {
-		const apiKey = req.headers["x-api-key"] as string | undefined;
-		if (!apiKey) {
+	const authenticate: RequestHandler = async (req, res, next) => {
+		const apiKey = req.headers["x-api-key"];
+		if (typeof apiKey !== "string" || !apiKey) {
 			res.status(401).json({ error: "missing_api_key", error_description: "X-API-Key header required" });
 			return;
 		}
 
-		// Validate API key against platform
 		const userId = await validateApiKeyWithPlatform(apiKey, config);
 		if (!userId) {
 			res.status(401).json({ error: "invalid_api_key", error_description: "API key rejected by platform" });
 			return;
 		}
+		res.locals.auth = { apiKey, userId };
+		next();
+	};
 
-		// Create per-request MCP server + transport
+	app.post("/mcp", preAuthLimit, authenticate, authenticatedLimit, express.json({ limit: "1mb" }), async (req, res) => {
+		const { apiKey, userId } = res.locals.auth;
 		let server: ReturnType<typeof createElnoraServer> | undefined;
 		let transport: StreamableHTTPServerTransport | undefined;
 		try {
@@ -80,7 +76,7 @@ export async function startHttpServer(registry: CommandRegistry, config: McpHttp
 				clientId: `apikey:${userId}`,
 				scopes: ["*"],
 			});
-			server = createElnoraServer(registry, getContext);
+			server = createElnoraServer(registry, getContext, "http");
 			transport = new StreamableHTTPServerTransport({
 				sessionIdGenerator: undefined,
 				enableJsonResponse: true,
@@ -111,6 +107,11 @@ export async function startHttpServer(registry: CommandRegistry, config: McpHttp
 		res.status(405).json({ error: "method_not_allowed", error_description: "Sessions not supported" });
 	});
 
+	return app;
+}
+
+export async function startHttpServer(registry: CommandRegistry, config: McpHttpConfig): Promise<void> {
+	const app = createHttpApp(registry, config);
 	// Start server
 	const httpServer = app.listen(config.port, config.host, () => {
 		console.error(`Elnora MCP server running on http://${config.host}:${config.port}/mcp`);
@@ -142,16 +143,6 @@ export async function startHttpServer(registry: CommandRegistry, config: McpHttp
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/** FNV-1a hash for rate limiter bucket keys (non-crypto, consistent mapping). */
-function fnvHash(value: string): string {
-	let h = 0x811c9dc5;
-	for (let i = 0; i < value.length; i++) {
-		h ^= value.charCodeAt(i);
-		h = Math.imul(h, 0x01000193) >>> 0;
-	}
-	return h.toString(16).padStart(8, "0");
-}
 
 /** Validate API key against the Elnora platform's token validation endpoint. */
 async function validateApiKeyWithPlatform(apiKey: string, config: McpHttpConfig): Promise<string | null> {

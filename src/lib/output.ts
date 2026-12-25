@@ -5,7 +5,7 @@
  */
 
 import { scrubData } from "./errors.js";
-import { hasControlChar, hyperlink } from "./tty.js";
+import { hasControlChar, hyperlink, stripControlChars } from "./tty.js";
 
 export type OutputFormat = "json" | "csv" | "compact" | "table" | "markdown";
 
@@ -63,10 +63,13 @@ function toCsv(rows: Record<string, unknown>[]): string {
 		}
 	}
 	const csvEscape = (v: unknown): string => {
-		const s = String(v ?? "");
-		return s.includes(",") || s.includes('"') || s.includes("\n") ? `"${s.replace(/"/g, '""')}"` : s;
+		const raw = String(v ?? "");
+		const s = typeof v !== "number" && /^[=+\-@\t\r\n]/.test(raw) ? `'${raw}` : raw;
+		return s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")
+			? `"${s.replace(/"/g, '""')}"`
+			: s;
 	};
-	const lines = [keys.join(",")];
+	const lines = [keys.map(csvEscape).join(",")];
 	for (const row of rows) {
 		lines.push(keys.map((k) => csvEscape(row[k])).join(","));
 	}
@@ -96,7 +99,7 @@ function cellString(value: unknown): string {
 
 /** Collapse newlines and clip overly long cells so terminal tables stay readable. */
 function clipCell(value: unknown, max = MAX_CELL_WIDTH): string {
-	const oneLine = cellString(value).replace(/\r?\n/g, " ");
+	const oneLine = stripControlChars(cellString(value).replace(/\r?\n/g, " "));
 	return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
 }
 
@@ -162,11 +165,10 @@ function listMeta(data: unknown): [string, unknown][] {
 
 /** Aligned plain-text table (lists) or key/value block (single object). */
 function toTable(data: unknown): string {
-	// Raw text passthrough (e.g. file content) — never box terminal-ready text.
-	if (typeof data === "string") return data;
+	if (typeof data === "string") return stripControlChars(data, true);
 
 	if (!isListShape(data) && typeof data === "object" && data !== null) {
-		const entries = Object.entries(data as Record<string, unknown>);
+		const entries = Object.entries(data as Record<string, unknown>).map(([k, v]) => [clipCell(k), v] as const);
 		if (entries.length === 0) return "(empty)";
 		const keyWidth = Math.max(...entries.map(([k]) => k.length));
 		// Only the key is padded; the value may carry zero-width link escapes safely.
@@ -177,18 +179,19 @@ function toTable(data: unknown): string {
 	if (rows.length === 0) return "No results.";
 	const keys = unionKeys(rows);
 	if (keys.length === 0) return "No results.";
-	const widths = keys.map((k) => Math.max(k.length, ...rows.map((r) => clipCell(r[k]).length)));
+	const headings = keys.map((k) => clipCell(k));
+	const widths = keys.map((k, i) => Math.max(headings[i].length, ...rows.map((r) => clipCell(r[k]).length)));
 	const renderRow = (vals: string[]) =>
 		vals
 			.map((v, i) => v.padEnd(widths[i]))
 			.join("  ")
 			.replace(/\s+$/, "");
-	const header = renderRow(keys);
+	const header = renderRow(headings);
 	const sep = widths.map((w) => "-".repeat(w)).join("  ");
 	const body = rows.map((r) => renderRow(keys.map((k) => clipCell(r[k]))));
 	const table = [header, sep, ...body].join("\n");
 	const meta = listMeta(data);
-	return meta.length === 0 ? table : `${table}\n\n${meta.map(([k, v]) => `${k}=${clipCell(v)}`).join("  ")}`;
+	return meta.length === 0 ? table : `${table}\n\n${meta.map(([k, v]) => `${clipCell(k)}=${clipCell(v)}`).join("  ")}`;
 }
 
 /** Escape a value for a GitHub-flavored markdown table cell. */
@@ -222,9 +225,8 @@ function toMarkdown(data: unknown): string {
 
 export function formatOutput(data: unknown, options: OutputOptions): string {
 	// A raw top-level string (e.g. file content) passes through unscrubbed, matching
-	// the bespoke/--json path — never redact a user's own file content, and keep
-	// every output format byte-identical for raw content. Objects/arrays are still
-	// recursively scrubbed for credentials.
+	// the bespoke/--json path — never redact a user's own file content.
+	// Objects/arrays are still recursively scrubbed for credentials.
 	let output = typeof data === "string" ? data : scrubData(data);
 
 	if (options.fields) {

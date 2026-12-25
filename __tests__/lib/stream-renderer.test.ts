@@ -22,6 +22,22 @@ describe("StreamRenderer", () => {
 		expect(stdoutWrite).toHaveBeenCalledWith("Hello world");
 	});
 
+	test("removes terminal control characters from streamed content", () => {
+		const renderer = new StreamRenderer();
+		renderer.renderEvent({ type: "think", content: "plan\u001bning" });
+		renderer.renderEvent({ type: "progress", content: "work\u007fing" });
+		renderer.renderEvent({ type: "tool_start", tool: "search\u009b" });
+		renderer.renderEvent({ type: "token", content: "one\u001b\ntwo\u0007\tthree" });
+		renderer.renderEvent({ type: "error", content: "fail\u0007ed" });
+		renderer.stopSpinner();
+		expect(stdoutWrite).toHaveBeenCalledWith("one\ntwo\tthree");
+		const status = stderrWrite.mock.calls.map((c) => String(c[0])).join("");
+		expect(status).toContain("planning");
+		expect(status).toContain("working");
+		expect(status).toContain("Using search…");
+		expect(status).toContain("failed");
+	});
+
 	test("writes think event to stderr", () => {
 		const renderer = new StreamRenderer();
 		renderer.renderEvent({ type: "think", content: "Planning approach..." });

@@ -62,6 +62,23 @@ describe("streamTask", () => {
 		expect(events[1]).toEqual({ type: "completed" });
 	});
 
+	test("blocks redirects during API-key stream token exchange", async () => {
+		const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 302 });
+		globalThis.fetch = fetchMock;
+
+		const events: StreamEvent[] = [];
+		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+			events.push(event);
+		}
+
+		expect(events[0]).toMatchObject({ type: "error" });
+		expect(fetchMock).toHaveBeenCalledWith(
+			expect.stringContaining("stream-token"),
+			expect.objectContaining({ redirect: "manual", headers: expect.objectContaining({ "X-API-Key": "key" }) }),
+		);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
 	test("parses multiple events in single chunk", async () => {
 		const combined =
 			sseEvent({ type: "think", content: "Searching...", turn: 0 }) +

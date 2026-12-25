@@ -29,8 +29,13 @@ async function getStreamToken(taskId: string, apiKey: string): Promise<string> {
 			"X-API-Key": apiKey,
 		},
 		body: JSON.stringify({ taskId }),
+		redirect: "manual",
 		signal: AbortSignal.timeout(10_000),
 	});
+
+	if (response.status >= 300 && response.status < 400) {
+		throw new Error("Stream token exchange blocked an unexpected redirect");
+	}
 
 	if (!response.ok) {
 		throw new Error(`Stream token exchange failed: HTTP ${response.status}`);

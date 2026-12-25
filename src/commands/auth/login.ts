@@ -85,9 +85,9 @@ export const authLogin: ElnoraCommand<Input> = {
 						const client = new ElnoraApiClient(savedKey);
 						const orgCount = await probeOrganizationCount(client);
 						process.stderr.write(` authenticated (${orgCount} organization${orgCount !== 1 ? "s" : ""}).\n\n`);
-						process.stderr.write("  To update your API key, run:\n");
+						process.stderr.write("  To update your API key, pipe the new key to:\n");
 						process.stderr.write(
-							`    elnora auth login --api-key <new-key>${profileName !== "default" ? ` --profile ${profileName}` : ""}\n\n`,
+							`    elnora auth login --api-key-stdin${profileName !== "default" ? ` --profile ${profileName}` : ""}\n\n`,
 						);
 						// Return null to suppress stdout output — all info already on stderr
 						return null;
@@ -117,7 +117,7 @@ export const authLogin: ElnoraCommand<Input> = {
 
 		if (!apiKey) {
 			throw new ValidationError(
-				"API key is required. Pass --api-key, pipe it with --api-key-stdin, set ELNORA_API_KEY, or run interactively in a terminal.",
+				"API key is required. Run interactively in a terminal, pipe it with --api-key-stdin, or set ELNORA_API_KEY.",
 				"Get your API key from: https://platform.elnora.ai > Settings > API Keys",
 			);
 		}

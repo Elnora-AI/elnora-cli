@@ -65,6 +65,19 @@ describe("formatOutput", () => {
 		expect(result).toContain('"foo, bar"');
 	});
 
+	test("csv format neutralizes spreadsheet formulas", () => {
+		const result = formatOutput(
+			[{ "=heading": "=1+1", label: "+label", reference: "@name", version: "-draft", count: -2 }],
+			{ format: "csv" },
+		);
+		expect(result).toBe("'=heading,label,reference,version,count\n'=1+1,'+label,'@name,'-draft,-2");
+	});
+
+	test("csv format neutralizes leading tabs and quotes carriage returns", () => {
+		const result = formatOutput([{ tab: "\ttext", cr: "\rtext" }], { format: "csv" });
+		expect(result).toBe("tab,cr\n'\ttext,\"'\rtext\"");
+	});
+
 	test("csv format handles items wrapper", () => {
 		const result = formatOutput({ items: [{ id: "1" }], total: 1 }, { format: "csv" });
 		expect(result).toContain("id");
@@ -108,6 +121,12 @@ describe("table format", () => {
 		expect(lines[1]).toMatch(/^-+\s+-+$/);
 		expect(lines[2]).toContain("Alpha");
 		expect(lines[3]).toContain("Beta");
+	});
+
+	test("table format removes terminal control characters", () => {
+		const data = { items: [{ "na\u001bme": "Al\u0007p\u009bha" }], "pa\u007fge": "1\r" };
+		expect(formatOutput(data, { format: "table" })).toBe("name\n-----\nAlpha\n\npage=1");
+		expect(formatOutput(data, { format: "json" })).toBe(JSON.stringify(data, null, 2));
 	});
 
 	test("renders an items wrapper as a table with a metadata footer", () => {

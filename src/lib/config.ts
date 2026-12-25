@@ -149,12 +149,12 @@ export function buildUrl(endpointKey: string, params?: Record<string, string>, b
 	const path = ENDPOINTS[endpointKey];
 	if (!path) throw new Error(`Unknown endpoint: ${endpointKey}`);
 
-	let resolved = path;
-	if (params) {
-		for (const [key, value] of Object.entries(params)) {
-			resolved = resolved.replace(`{${key}}`, value);
-		}
-	}
+	const resolved = path.replace(/\{(\w+)\}/g, (placeholder, key: string) => {
+		const value = Object.hasOwn(params ?? {}, key) ? params?.[key] : undefined;
+		if (value === undefined) return placeholder;
+		if (value === "" || value === "." || value === "..") throw new Error(`Invalid path parameter: ${key}`);
+		return encodeURIComponent(value);
+	});
 
 	return `${baseUrl ?? BASE_URL}${resolved}`;
 }

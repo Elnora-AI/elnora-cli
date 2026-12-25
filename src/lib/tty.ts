@@ -33,21 +33,25 @@ export function resolveDefaultFormat(): OutputFormat {
 	return isTTY() ? "table" : "json";
 }
 
-/** True if the string contains a C0 control char (0x00–0x1F) or DEL (0x7F). */
+function isControlChar(code: number): boolean {
+	return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+}
+
+/** True if the string contains a C0 or C1 control character or DEL. */
 export function hasControlChar(s: string): boolean {
 	for (let i = 0; i < s.length; i++) {
 		const c = s.charCodeAt(i);
-		if (c < 0x20 || c === 0x7f) return true;
+		if (isControlChar(c)) return true;
 	}
 	return false;
 }
 
-/** Remove C0 control chars and DEL from a string. */
-function stripControlChars(s: string): string {
+/** Remove terminal control characters, optionally keeping tabs and newlines. */
+export function stripControlChars(s: string, multiline = false): string {
 	let out = "";
 	for (let i = 0; i < s.length; i++) {
 		const c = s.charCodeAt(i);
-		if (c >= 0x20 && c !== 0x7f) out += s[i];
+		if (!isControlChar(c) || (multiline && (c === 0x09 || c === 0x0a))) out += s[i];
 	}
 	return out;
 }

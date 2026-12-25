@@ -20,6 +20,7 @@ export const filesUpload: ElnoraCommand<Input> = {
 	description: "Upload a file to a project (three-stage: presign, PUT, confirm)",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: { usesLocalFilesystem: true },
 
 	async execute(input, ctx) {
 		const fileBuffer = readFileSync(input.filePath);

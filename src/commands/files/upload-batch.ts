@@ -27,6 +27,7 @@ export const filesUploadBatch: ElnoraCommand<Input> = {
 	description: "Upload multiple files to a project (max 50)",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: { usesLocalFilesystem: true },
 
 	async execute(input, ctx) {
 		const paths = input.filePaths

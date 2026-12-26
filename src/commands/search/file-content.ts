@@ -16,7 +16,6 @@ export const searchFileContent: ElnoraCommand<Input> = {
 	description: "Search within file contents",
 	stdinField: "query",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["files:read"] },
 
 	async execute(input, ctx) {

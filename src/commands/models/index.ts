@@ -1,11 +1,6 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import type { OutputFormat } from "../../lib/output.js";
-
-function formatUnknown(output: unknown, format: OutputFormat): string {
-	if (format === "compact") return (output as { id?: string })?.id ?? JSON.stringify(output);
-	return JSON.stringify(output, null, 2);
-}
+import { formatIdOrJson } from "../../lib/output.js";
 
 const emptyInputSchema = z.object({});
 
@@ -19,14 +14,13 @@ function readCommand(
 		group: "models",
 		description,
 		inputSchema: emptyInputSchema,
-		outputSchema: z.any(),
 		annotations: { readOnlyHint: true, mcpScopes: ["models:read"] },
 
 		async execute(_input, ctx) {
 			return ctx.client.get(endpoint);
 		},
 
-		formatOutput: formatUnknown,
+		formatOutput: formatIdOrJson,
 	};
 }
 
@@ -76,14 +70,13 @@ export const modelsOwnKeyGaps: ElnoraCommand<z.infer<typeof ownKeyGapsInputSchem
 	group: "models",
 	description: "Preview what an organization-owned model key cannot satisfy under current model policy",
 	inputSchema: ownKeyGapsInputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["models:read"] },
 
 	async execute(input, ctx) {
 		return ctx.client.get("models_own_key_gaps", { queryParams: { provider: input.provider } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const changesInputSchema = z.object({
@@ -95,14 +88,13 @@ export const modelsChanges: ElnoraCommand<z.infer<typeof changesInputSchema>> = 
 	group: "models",
 	description: "List recent model policy and secrets change events",
 	inputSchema: changesInputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["models:read"] },
 
 	async execute(input, ctx) {
 		return ctx.client.get("models_changes", { queryParams: { limit: input.limit } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const createBudgetRequestInputSchema = z.object({
@@ -115,7 +107,6 @@ export const modelsCreateBudgetRequest: ElnoraCommand<z.infer<typeof createBudge
 	group: "models",
 	description: "Ask an Owner or Admin to approve a task's big-job budget plan",
 	inputSchema: createBudgetRequestInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["usage:write"] },
 
 	async execute(input, ctx) {
@@ -125,7 +116,7 @@ export const modelsCreateBudgetRequest: ElnoraCommand<z.infer<typeof createBudge
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export function registerModelCommands(): ElnoraCommand[] {

@@ -16,7 +16,6 @@ export const feedbackSubmit: ElnoraCommand<Input> = {
 	description: "Submit feedback",
 	stdinField: "description",
 	inputSchema,
-	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		return ctx.client.post("feedback", {

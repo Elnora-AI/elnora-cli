@@ -16,7 +16,6 @@ export const filesVersions: ElnoraCommand<Input> = {
 	group: "files",
 	description: "List versions of a file",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

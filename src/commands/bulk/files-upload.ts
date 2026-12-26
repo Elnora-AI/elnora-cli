@@ -70,7 +70,6 @@ export const bulkFilesUpload: ElnoraCommand<Input> = {
 	description:
 		"Upload many local files with bounded concurrency, recursive directory support (secret files stay out), hazard checks, MIME detection, and upload confirmation",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {

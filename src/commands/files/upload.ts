@@ -28,7 +28,6 @@ export const filesUpload: ElnoraCommand<Input> = {
 	description:
 		"Upload any supported file format (three-stage: initiate, verified presigned PUT, confirm with versionId)",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {

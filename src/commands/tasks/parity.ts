@@ -1,10 +1,7 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { guessMimeType } from "../../lib/formats.generated.js";
-import type { OutputFormat } from "../../lib/output.js";
-
-const fmt = (output: unknown, format: OutputFormat): string =>
-	format === "compact" ? JSON.stringify(output) : JSON.stringify(output, null, 2);
+import { formatJson } from "../../lib/output.js";
 
 const deleteAttachmentInput = z.object({
 	taskId: z.string().uuid().describe("Task UUID"),
@@ -16,13 +13,12 @@ export const tasksDeleteAttachment: ElnoraCommand<z.infer<typeof deleteAttachmen
 	group: "tasks",
 	description: "Remove an attachment from a task",
 	inputSchema: deleteAttachmentInput,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true, idempotentHint: true, mcpScopes: ["tasks:write", "files:write"] },
 	async execute(input, ctx) {
 		await ctx.client.del("task_attachment", { pathParams: { id: input.taskId, aid: input.attachmentId } });
 		return { deleted: true, taskId: input.taskId, attachmentId: input.attachmentId };
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const modelCallsInput = z.object({
@@ -38,7 +34,6 @@ export const tasksModelCalls: ElnoraCommand<z.infer<typeof modelCallsInput>> = {
 	group: "tasks",
 	description: "Inspect served-model call ledger for a task (benchmark provenance)",
 	inputSchema: modelCallsInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("task_model_calls", {
@@ -46,7 +41,7 @@ export const tasksModelCalls: ElnoraCommand<z.infer<typeof modelCallsInput>> = {
 			queryParams: { limit: input.limit, cursor: input.cursor, ids: input.ids, used: input.used },
 		});
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const taskOnlyInput = z.object({ taskId: z.string().uuid().describe("Task UUID") });
@@ -56,12 +51,11 @@ export const tasksUsage: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	group: "tasks",
 	description: "Get aggregated token, model, and credit usage for a task",
 	inputSchema: taskOnlyInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("task_usage", { pathParams: { id: input.taskId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const tasksWorkRecord: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
@@ -69,12 +63,11 @@ export const tasksWorkRecord: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	group: "tasks",
 	description: "Get structured execution work record (tool calls, steps, artifacts, subagents) for a task",
 	inputSchema: taskOnlyInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read", "files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("task_work_record", { pathParams: { id: input.taskId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const tasksCancel: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
@@ -82,7 +75,6 @@ export const tasksCancel: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	group: "tasks",
 	description: "Cancel the active agent run for a task",
 	inputSchema: taskOnlyInput,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["tasks:write"] },
 	async execute(input, ctx) {
 		return (
@@ -92,7 +84,7 @@ export const tasksCancel: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 			}
 		);
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const tasksAgents: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
@@ -100,12 +92,11 @@ export const tasksAgents: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	group: "tasks",
 	description: "List active or recent subagents running inside a task",
 	inputSchema: taskOnlyInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read", "messages:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("task_agents", { pathParams: { id: input.taskId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 // Strict: without an id this stops everything, so a misspelled name must not be dropped.
@@ -121,7 +112,6 @@ export const tasksStopAgents: ElnoraCommand<z.infer<typeof stopAgentsInput>> = {
 	group: "tasks",
 	description: "Stop running subagent(s) inside a task",
 	inputSchema: stopAgentsInput,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["tasks:write"] },
 	async execute(input, ctx) {
 		if (input.agentId) {
@@ -160,7 +150,7 @@ export const tasksStopAgents: ElnoraCommand<z.infer<typeof stopAgentsInput>> = {
 		}
 		return { taskId: input.taskId, stoppedCount: stopped.length, stopped };
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const tasksJobs: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
@@ -168,12 +158,11 @@ export const tasksJobs: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	group: "tasks",
 	description: "List background compute/GPU jobs running for a task",
 	inputSchema: taskOnlyInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("task_jobs", { pathParams: { id: input.taskId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 // Strict for the same reason: without an id this cancels everything.
@@ -189,7 +178,6 @@ export const tasksCancelJobs: ElnoraCommand<z.infer<typeof cancelJobsInput>> = {
 	group: "tasks",
 	description: "Cancel running background compute/GPU job(s) for a task",
 	inputSchema: cancelJobsInput,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["tasks:write"] },
 	async execute(input, ctx) {
 		return (
@@ -198,7 +186,7 @@ export const tasksCancelJobs: ElnoraCommand<z.infer<typeof cancelJobsInput>> = {
 			})) ?? { cancelled: true, taskId: input.taskId }
 		);
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const tasksRunLimits: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
@@ -206,12 +194,11 @@ export const tasksRunLimits: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	group: "tasks",
 	description: "Inspect live run limits, budget remaining, and active big-job plans for a task",
 	inputSchema: taskOnlyInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("task_run_limits", { pathParams: { id: input.taskId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const renderedUploadInput = z.object({
@@ -236,7 +223,6 @@ export const tasksRenderedUpload: ElnoraCommand<z.infer<typeof renderedUploadInp
 	description:
 		"Initiate upload of a rendered deliverable file linked to a task. PUT the bytes with the header Content-Type set to the returned contentType, then use tasks rendered-confirm",
 	inputSchema: renderedUploadInput,
-	outputSchema: z.any(),
 	rawFields: ["uploadUrl"],
 	annotations: { mcpScopes: ["tasks:write", "files:write"] },
 	async execute(input, ctx) {
@@ -249,7 +235,7 @@ export const tasksRenderedUpload: ElnoraCommand<z.infer<typeof renderedUploadInp
 		const started = await ctx.client.post<object>("task_rendered_upload", body, { pathParams: { id: input.taskId } });
 		return { ...started, contentType };
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const renderedConfirmInput = z.object({
@@ -263,7 +249,6 @@ export const tasksRenderedConfirm: ElnoraCommand<z.infer<typeof renderedConfirmI
 	group: "tasks",
 	description: "Confirm upload of a rendered deliverable file for a task",
 	inputSchema: renderedConfirmInput,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["tasks:write", "files:write"] },
 	async execute(input, ctx) {
 		return ctx.client.post(
@@ -272,7 +257,7 @@ export const tasksRenderedConfirm: ElnoraCommand<z.infer<typeof renderedConfirmI
 			{ pathParams: { id: input.taskId, fileId: input.fileId } },
 		);
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const taskParityCommands: ElnoraCommand[] = [

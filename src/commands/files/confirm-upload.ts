@@ -14,7 +14,6 @@ export const filesConfirmUpload: ElnoraCommand<Input> = {
 	group: "files",
 	description: "Confirm a completed presigned file upload (passes required ?versionId=)",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {

@@ -28,7 +28,6 @@ function taskBulkCommand(
 		group: "bulk",
 		description,
 		inputSchema,
-		outputSchema: z.any(),
 		annotations,
 
 		async execute(input, ctx) {

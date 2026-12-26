@@ -2,10 +2,7 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import type { OutputFormat } from "../../lib/output.js";
-
-const fmt = (output: unknown, format: OutputFormat): string =>
-	format === "compact" ? JSON.stringify(output) : JSON.stringify(output, null, 2);
+import { formatJson } from "../../lib/output.js";
 
 const orgOnlyInput = z.object({ orgId: z.string().uuid().describe("Organization UUID") });
 
@@ -14,12 +11,11 @@ export const orgsSso: ElnoraCommand<z.infer<typeof orgOnlyInput>> = {
 	group: "orgs",
 	description: "Read SSO configuration status for an organization",
 	inputSchema: orgOnlyInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["orgs:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("org_sso", { pathParams: { orgId: input.orgId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const exportRequestInput = z.object({
@@ -32,7 +28,6 @@ export const orgsExportRequest: ElnoraCommand<z.infer<typeof exportRequestInput>
 	group: "orgs",
 	description: "Request a compliance data export for an organization (requires orgs:export)",
 	inputSchema: exportRequestInput,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["orgs:export"] },
 	async execute(input, ctx) {
 		return ctx.client.post(
@@ -44,7 +39,7 @@ export const orgsExportRequest: ElnoraCommand<z.infer<typeof exportRequestInput>
 			},
 		);
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const exportStatusInput = z.object({
@@ -57,12 +52,11 @@ export const orgsExportStatus: ElnoraCommand<z.infer<typeof exportStatusInput>> 
 	group: "orgs",
 	description: "Check status of an organization compliance export job",
 	inputSchema: exportStatusInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["orgs:export"] },
 	async execute(input, ctx) {
 		return ctx.client.get("org_export", { pathParams: { orgId: input.orgId, jobId: input.jobId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const exportDownloadInput = z.object({
@@ -77,7 +71,6 @@ export const orgsExportDownload: ElnoraCommand<z.infer<typeof exportDownloadInpu
 	group: "orgs",
 	description: "Download a completed organization compliance export archive (binary-safe)",
 	inputSchema: exportDownloadInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["orgs:export"] },
 	async execute(input, ctx) {
 		const maxInline = 2 * 1024 * 1024;
@@ -121,7 +114,7 @@ export const orgsExportDownload: ElnoraCommand<z.infer<typeof exportDownloadInpu
 			content: bytes.toString("base64"),
 		};
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const orgParityCommands: ElnoraCommand[] = [orgsSso, orgsExportRequest, orgsExportStatus, orgsExportDownload];

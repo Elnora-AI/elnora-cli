@@ -14,7 +14,6 @@ export const tasksGet: ElnoraCommand<Input> = {
 	group: "tasks",
 	description: "Get details of a specific task (including isRunning status)",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
 
 	async execute(input, ctx) {

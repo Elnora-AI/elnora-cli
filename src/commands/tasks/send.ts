@@ -37,7 +37,6 @@ export const tasksSend: ElnoraCommand<Input> = {
 		"Send a message to an active task. This starts an agent run, which uses credits. Agent processes asynchronously; pass --stream or --wait to await completion.",
 	stdinField: "message",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["messages:write"] },
 
 	async execute(input, ctx) {

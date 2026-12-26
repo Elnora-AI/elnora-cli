@@ -54,8 +54,8 @@ export interface ElnoraCommand<I = unknown, O = unknown> {
 	/** Zod schema for input — auto-generates CLI flags + MCP JSON Schema */
 	inputSchema: ZodType<I>;
 
-	/** Zod schema for output — used for type safety + output formatting */
-	outputSchema: ZodType<O>;
+	/** Zod schema for output, for a command whose answer has a fixed shape */
+	outputSchema?: ZodType<O>;
 
 	/**
 	 * Optional: the input field whose value of "-" means "read this from stdin"

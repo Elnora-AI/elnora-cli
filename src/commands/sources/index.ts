@@ -1,12 +1,7 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
-import type { OutputFormat } from "../../lib/output.js";
-
-function formatUnknown(output: unknown, format: OutputFormat): string {
-	if (format === "compact") return (output as { id?: string })?.id ?? JSON.stringify(output);
-	return JSON.stringify(output, null, 2);
-}
+import { formatIdOrJson } from "../../lib/output.js";
 
 const sourceIdSchema = z.string().uuid().describe("Knowledge source ID");
 
@@ -17,14 +12,13 @@ export const sourcesList: ElnoraCommand<z.infer<typeof listInputSchema>> = {
 	group: "sources",
 	description: "List knowledge sources, provider connections, and sync status",
 	inputSchema: listInputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["sources:read"] },
 
 	async execute(_input, ctx) {
 		return ctx.client.get("sources");
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const itemsInputSchema = z.object({
@@ -39,7 +33,6 @@ export const sourcesItems: ElnoraCommand<z.infer<typeof itemsInputSchema>> = {
 	group: "sources",
 	description: "List imported items for a knowledge source with pagination and optional status filtering",
 	inputSchema: itemsInputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["sources:read"] },
 
 	async execute(input, ctx) {
@@ -49,7 +42,7 @@ export const sourcesItems: ElnoraCommand<z.infer<typeof itemsInputSchema>> = {
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const createInputSchema = z.object({
@@ -64,7 +57,6 @@ export const sourcesCreate: ElnoraCommand<z.infer<typeof createInputSchema>> = {
 	group: "sources",
 	description: "Connect a provider folder or drive as a knowledge source and start its first sync",
 	inputSchema: createInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["sources:write"] },
 
 	async execute(input, ctx) {
@@ -81,7 +73,7 @@ export const sourcesCreate: ElnoraCommand<z.infer<typeof createInputSchema>> = {
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const updateInputSchema = z.object({
@@ -94,14 +86,13 @@ export const sourcesUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 	group: "sources",
 	description: "Enable or disable scheduled synchronization for a knowledge source",
 	inputSchema: updateInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["sources:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.patch("source", { enabled: input.enabled }, { pathParams: { id: input.sourceId } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const sourceOnlyInputSchema = z.object({
@@ -122,7 +113,6 @@ function sourceAction(
 		group: "sources",
 		description,
 		inputSchema: sourceOnlyInputSchema,
-		outputSchema: z.any(),
 		annotations,
 
 		async execute(input, ctx) {
@@ -130,7 +120,7 @@ function sourceAction(
 			return method === "post" ? ctx.client.post(endpoint, undefined, opts) : ctx.client.del(endpoint, opts);
 		},
 
-		formatOutput: formatUnknown,
+		formatOutput: formatIdOrJson,
 	};
 }
 

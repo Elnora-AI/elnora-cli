@@ -3,11 +3,8 @@ import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ElnoraError, ValidationError } from "../../lib/errors.js";
 import { extractExtension, FORMAT_COUNT, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
-import type { OutputFormat } from "../../lib/output.js";
+import { formatJson } from "../../lib/output.js";
 import { confirmUpload } from "../_shared/confirm-upload.js";
-
-const fmt = (output: unknown, format: OutputFormat): string =>
-	format === "compact" ? JSON.stringify(output) : JSON.stringify(output, null, 2);
 
 const formatsInput = z.object({
 	live: z.boolean().default(true).describe("Fetch live /api/v1/formats from platform"),
@@ -18,13 +15,12 @@ export const filesFormats: ElnoraCommand<z.infer<typeof formatsInput>> = {
 	group: "files",
 	description: `List supported file format catalog (${FORMAT_COUNT} formats, compounds, hazard denylist, default-accept opaque binary policy)`,
 	inputSchema: formatsInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: [] },
 	async execute(input, ctx) {
 		if (input.live) return ctx.client.get("formats");
 		return { catalogCount: FORMAT_COUNT, defaultPolicy: "accept-opaque-binary" };
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 /** Buffer.from skips characters that are not base64, which would store a damaged file. */
@@ -56,7 +52,6 @@ export const filesUploadContent: ElnoraCommand<z.infer<typeof uploadContentInput
 	description: "Upload inline UTF-8 or base64 content end-to-end (initiate, presigned PUT, confirm with versionId)",
 	stdinField: "content",
 	inputSchema: uploadContentInput,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		if (isHazardFilename(input.fileName)) {
@@ -99,7 +94,7 @@ export const filesUploadContent: ElnoraCommand<z.infer<typeof uploadContentInput
 			confirmed,
 		};
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const archivedInput = z.object({
@@ -111,12 +106,11 @@ export const filesArchived: ElnoraCommand<z.infer<typeof archivedInput>> = {
 	group: "files",
 	description: "List archived files you can restore",
 	inputSchema: archivedInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("file_archived", { queryParams: { limit: input.limit } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const restoreVersionInput = z.object({
@@ -129,14 +123,13 @@ export const filesRestoreVersion: ElnoraCommand<z.infer<typeof restoreVersionInp
 	group: "files",
 	description: "Restore a file to a specific historical version",
 	inputSchema: restoreVersionInput,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		return ctx.client.post("file_version_restore", undefined, {
 			pathParams: { id: input.fileId, vid: input.versionId },
 		});
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const editInput = z.object({
@@ -156,7 +149,6 @@ export const filesEdit: ElnoraCommand<z.infer<typeof editInput>> = {
 	description: "Apply structured text.replace or office.text edit operations to a file version",
 	stdinField: "ops",
 	inputSchema: editInput,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:read", "files:write"] },
 	async execute(input, ctx) {
 		let ops: unknown = input.ops;
@@ -180,7 +172,7 @@ export const filesEdit: ElnoraCommand<z.infer<typeof editInput>> = {
 			{ pathParams: { id: input.fileId } },
 		);
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const officeTextInput = z.object({
@@ -193,7 +185,6 @@ export const filesOfficeText: ElnoraCommand<z.infer<typeof officeTextInput>> = {
 	group: "files",
 	description: "Extract structured editable text runs from an Office document (DOCX or PPTX)",
 	inputSchema: officeTextInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("file_office_text", {
@@ -201,7 +192,7 @@ export const filesOfficeText: ElnoraCommand<z.infer<typeof officeTextInput>> = {
 			queryParams: input.versionId ? { versionId: input.versionId } : undefined,
 		});
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const copyInput = z.object({
@@ -214,7 +205,6 @@ export const filesCopy: ElnoraCommand<z.infer<typeof copyInput>> = {
 	group: "files",
 	description: "Copy a file into a destination Knowledge Base folder",
 	inputSchema: copyInput,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		return ctx.client.post(
@@ -223,7 +213,7 @@ export const filesCopy: ElnoraCommand<z.infer<typeof copyInput>> = {
 			{ pathParams: { id: input.fileId } },
 		);
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const nameSearchInput = z.object({
@@ -236,12 +226,11 @@ export const filesSearch: ElnoraCommand<z.infer<typeof nameSearchInput>> = {
 	group: "files",
 	description: "Fast filename search across accessible KB and task files",
 	inputSchema: nameSearchInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("file_search", { queryParams: { q: input.q, limit: input.limit } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const filesSearchAttachments: ElnoraCommand<z.infer<typeof nameSearchInput>> = {
@@ -249,12 +238,11 @@ export const filesSearchAttachments: ElnoraCommand<z.infer<typeof nameSearchInpu
 	group: "files",
 	description: "Search legacy task attachments by filename",
 	inputSchema: nameSearchInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("attachments_search", { queryParams: { q: input.q, limit: input.limit } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const fileOnlyInput = z.object({ fileId: z.string().uuid().describe("File UUID") });
@@ -264,12 +252,11 @@ export const filesAccess: ElnoraCommand<z.infer<typeof fileOnlyInput>> = {
 	group: "files",
 	description: "Inspect effective ACL / permissions for a file",
 	inputSchema: fileOnlyInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("file_access", { pathParams: { id: input.fileId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const filesExtraction: ElnoraCommand<z.infer<typeof fileOnlyInput>> = {
@@ -277,12 +264,11 @@ export const filesExtraction: ElnoraCommand<z.infer<typeof fileOnlyInput>> = {
 	group: "files",
 	description: "Get the text extraction status of an uploaded file",
 	inputSchema: fileOnlyInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("file_extraction", { pathParams: { id: input.fileId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const filesRetryExtraction: ElnoraCommand<z.infer<typeof fileOnlyInput>> = {
@@ -290,12 +276,11 @@ export const filesRetryExtraction: ElnoraCommand<z.infer<typeof fileOnlyInput>> 
 	group: "files",
 	description: "Re-queue failed text/OCR extraction for a file",
 	inputSchema: fileOnlyInput,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		return ctx.client.post("file_extraction_retry", {}, { pathParams: { id: input.fileId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const RUN_LANGUAGE_ALIASES: Record<string, string> = {
@@ -325,7 +310,6 @@ export const filesRun: ElnoraCommand<z.infer<typeof runFileInput>> = {
 	description:
 		"Execute a script/code file inside the task's sandbox. Uses credits (requires files:read + files:write + messages:write)",
 	inputSchema: runFileInput,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:read", "files:write", "messages:write"] },
 	async execute(input, ctx) {
 		return ctx.client.post(
@@ -338,7 +322,7 @@ export const filesRun: ElnoraCommand<z.infer<typeof runFileInput>> = {
 			{ pathParams: { id: input.fileId } },
 		);
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const fileParityCommands: ElnoraCommand[] = [

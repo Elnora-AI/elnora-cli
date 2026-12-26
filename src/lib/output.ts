@@ -78,6 +78,16 @@ function toCsv(rows: Record<string, unknown>[]): string {
 	return lines.join("\n");
 }
 
+/** The answer as JSON, on one line for `--compact`. */
+export function formatJson(output: unknown, format: OutputFormat): string {
+	return format === "compact" ? JSON.stringify(output) : JSON.stringify(output, null, 2);
+}
+
+/** Like formatJson, but `--compact` prints only the id when the answer has one. */
+export function formatIdOrJson(output: unknown, format: OutputFormat): string {
+	return (format === "compact" ? (output as { id?: string })?.id : undefined) ?? formatJson(output, format);
+}
+
 // ---------------------------------------------------------------------------
 // Human-readable renderers (table = the interactive/TTY default; markdown for
 // agent/chat consumption). These run AFTER scrubData + filterFields, so secret

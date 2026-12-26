@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
-import type { OutputFormat } from "../../lib/output.js";
+import { formatJson } from "../../lib/output.js";
 
 const LOGO_MAX_BYTES = 1_000_000;
 const LOGO_MIME_BY_EXTENSION: Record<string, string> = {
@@ -12,11 +12,6 @@ const LOGO_MIME_BY_EXTENSION: Record<string, string> = {
 	".jpeg": "image/jpeg",
 	".webp": "image/webp",
 };
-
-function formatUnknown(output: unknown, format: OutputFormat): string {
-	if (format === "compact") return JSON.stringify(output);
-	return JSON.stringify(output, null, 2);
-}
 
 function validateLogoBytes(mime: string, bytes: Buffer): void {
 	if (!Object.values(LOGO_MIME_BY_EXTENSION).includes(mime)) {
@@ -51,14 +46,13 @@ export const designGet: ElnoraCommand<z.infer<typeof getInputSchema>> = {
 	group: "design",
 	description: "Read the organization design profile",
 	inputSchema: getInputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["design:read"] },
 
 	async execute(_input, ctx) {
 		return ctx.client.get("design_profile");
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatJson,
 };
 
 const updateInputSchema = z.object({
@@ -70,7 +64,6 @@ export const designUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 	group: "design",
 	description: "Replace the organization DESIGN.md content",
 	inputSchema: updateInputSchema,
-	outputSchema: z.any(),
 	stdinField: "content",
 	annotations: { mcpScopes: ["design:write"] },
 
@@ -78,7 +71,7 @@ export const designUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 		return ctx.client.put("design_profile", { content: input.content });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatJson,
 };
 
 const emptyInputSchema = z.object({});
@@ -88,14 +81,13 @@ export const designReset: ElnoraCommand<z.infer<typeof emptyInputSchema>> = {
 	group: "design",
 	description: "Reset the organization design profile to the platform default",
 	inputSchema: emptyInputSchema,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true, mcpScopes: ["design:write"] },
 
 	async execute(_input, ctx) {
 		return ctx.client.del("design_profile");
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatJson,
 };
 
 const uploadLogoInputSchema = z.object({
@@ -109,7 +101,6 @@ export const designUploadLogo: ElnoraCommand<z.infer<typeof uploadLogoInputSchem
 	group: "design",
 	description: "Upload the organization logo as a PNG, JPEG, or WebP image (at most 1 MB)",
 	inputSchema: uploadLogoInputSchema,
-	outputSchema: z.any(),
 	annotations: { usesLocalFilesystem: true, mcpScopes: ["design:write"] },
 
 	async execute(input, ctx) {
@@ -138,7 +129,7 @@ export const designUploadLogo: ElnoraCommand<z.infer<typeof uploadLogoInputSchem
 		return ctx.client.put("design_profile_logo", { mime, data: bytes.toString("base64") });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatJson,
 };
 
 export const designDeleteLogo: ElnoraCommand<z.infer<typeof emptyInputSchema>> = {
@@ -146,14 +137,13 @@ export const designDeleteLogo: ElnoraCommand<z.infer<typeof emptyInputSchema>> =
 	group: "design",
 	description: "Remove the organization logo",
 	inputSchema: emptyInputSchema,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true, mcpScopes: ["design:write"] },
 
 	async execute(_input, ctx) {
 		return ctx.client.del("design_profile_logo");
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatJson,
 };
 
 export function registerDesignCommands(): ElnoraCommand[] {

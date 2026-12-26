@@ -34,7 +34,6 @@ export const filesUploadBatch: ElnoraCommand<Input> = {
 	description:
 		"Upload up to 50 files in parallel with 449-format MIME detection, hazard checks, and versionId confirmation",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {

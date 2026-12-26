@@ -88,7 +88,6 @@ export const bulkFilesDownload: ElnoraCommand<Input> = {
 	group: "bulk",
 	description: "Download many files with bounded concurrency, collision-safe local filenames, and SHA-256 verification",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:read"] },
 
 	async execute(input, ctx) {

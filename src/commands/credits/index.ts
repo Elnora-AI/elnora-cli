@@ -1,11 +1,6 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import type { OutputFormat } from "../../lib/output.js";
-
-function formatUnknown(output: unknown, format: OutputFormat): string {
-	if (format === "compact") return (output as { id?: string })?.id ?? JSON.stringify(output);
-	return JSON.stringify(output, null, 2);
-}
+import { formatIdOrJson } from "../../lib/output.js";
 
 const emptyInputSchema = z.object({});
 
@@ -17,14 +12,13 @@ function creditsReadCommand(name: string, description: string, endpoint: string)
 		group: "credits",
 		description,
 		inputSchema: emptyInputSchema,
-		outputSchema: z.any(),
 		annotations: { readOnlyHint: true, mcpScopes: ["usage:read"] },
 
 		async execute(_input, ctx) {
 			return ctx.client.get(endpoint);
 		},
 
-		formatOutput: formatUnknown,
+		formatOutput: formatIdOrJson,
 	};
 }
 
@@ -67,14 +61,13 @@ export const creditsOrders: ElnoraCommand<z.infer<typeof ordersInputSchema>> = {
 	group: "credits",
 	description: "List recent credit purchase orders, newest first",
 	inputSchema: ordersInputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["usage:read"] },
 
 	async execute(input, ctx) {
 		return ctx.client.get("credits_orders", { queryParams: { limit: input.limit } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export function registerCreditCommands(): ElnoraCommand[] {

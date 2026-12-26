@@ -14,7 +14,6 @@ export const filesWorkingCopy: ElnoraCommand<Input> = {
 	group: "files",
 	description: "Create a task-scoped working copy of a file",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {

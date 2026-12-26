@@ -22,7 +22,6 @@ export const authLogin: ElnoraCommand<Input> = {
 	group: "auth",
 	description: "Set up authentication by saving an API key to a profile",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { exposeInMcp: false },
 
 	async execute(input, _ctx) {

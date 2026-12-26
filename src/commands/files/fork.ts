@@ -13,7 +13,6 @@ export const filesFork: ElnoraCommand<Input> = {
 	group: "files",
 	description: "Fork a file into your workspace",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {

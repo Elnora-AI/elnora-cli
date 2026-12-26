@@ -14,7 +14,6 @@ export const tasksAttachments: ElnoraCommand<Input> = {
 	description:
 		"List a task's older attachments. Its current input and output files are in tasks get, field fileReferences",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

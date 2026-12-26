@@ -14,7 +14,6 @@ export const orgsUpdate: ElnoraCommand<Input> = {
 	group: "orgs",
 	description: "Update an existing organization",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true },
 
 	async execute(input, ctx) {

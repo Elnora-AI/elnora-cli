@@ -15,7 +15,6 @@ export const libraryRenameFolder: ElnoraCommand<Input> = {
 	group: "library",
 	description: "Rename a folder in the organization library",
 	inputSchema,
-	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		return ctx.client.put(

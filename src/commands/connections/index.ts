@@ -1,12 +1,7 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
-import type { OutputFormat } from "../../lib/output.js";
-
-function formatUnknown(output: unknown, format: OutputFormat): string {
-	if (format === "compact") return (output as { id?: string })?.id ?? JSON.stringify(output);
-	return JSON.stringify(output, null, 2);
-}
+import { formatIdOrJson } from "../../lib/output.js";
 
 function parseHeadersJson(value: string): Record<string, string> {
 	let parsed: unknown;
@@ -49,14 +44,13 @@ function readCommand(
 		group: "connections",
 		description,
 		inputSchema: emptyInputSchema,
-		outputSchema: z.any(),
 		annotations: { readOnlyHint: true, mcpScopes: ["connections:read"] },
 
 		async execute(_input, ctx) {
 			return ctx.client.get(endpoint);
 		},
 
-		formatOutput: formatUnknown,
+		formatOutput: formatIdOrJson,
 	};
 }
 
@@ -94,7 +88,6 @@ export const connectionsList: ElnoraCommand<z.infer<typeof listInputSchema>> = {
 	group: "connections",
 	description: "List MCP connections, optionally including organization-owned or archived connections",
 	inputSchema: listInputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["connections:read"] },
 
 	async execute(input, ctx) {
@@ -103,7 +96,7 @@ export const connectionsList: ElnoraCommand<z.infer<typeof listInputSchema>> = {
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const transportSchema = z.enum(["http", "streamable_http", "sse"]);
@@ -130,7 +123,6 @@ export const connectionsCreate: ElnoraCommand<z.infer<typeof createInputSchema>>
 		"Create a user-scoped MCP server connection, optionally probing it immediately. To use a key saved in Elnora, create the connection first, then run `connections update <id> --secret-id <id>` with no other option.",
 	stdinField: "headersJson",
 	inputSchema: createInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["connections:write"] },
 
 	async execute(input, ctx) {
@@ -150,7 +142,7 @@ export const connectionsCreate: ElnoraCommand<z.infer<typeof createInputSchema>>
 		);
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const updateInputSchema = z.object({
@@ -176,7 +168,6 @@ export const connectionsUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>>
 		"Update a user-scoped connection's name, transport, headers, tool allowlist, or saved key reference. The address cannot change: create a new connection for a new address.",
 	stdinField: "headersJson",
 	inputSchema: updateInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["connections:write"] },
 
 	async execute(input, ctx) {
@@ -196,7 +187,7 @@ export const connectionsUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>>
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const connectionIdInputSchema = z.object({
@@ -217,7 +208,6 @@ function connectionAction(
 		group: "connections",
 		description,
 		inputSchema: connectionIdInputSchema,
-		outputSchema: z.any(),
 		annotations,
 
 		async execute(input, ctx) {
@@ -225,7 +215,7 @@ function connectionAction(
 			return method === "post" ? ctx.client.post(endpoint, undefined, opts) : ctx.client.del(endpoint, opts);
 		},
 
-		formatOutput: formatUnknown,
+		formatOutput: formatIdOrJson,
 	};
 }
 
@@ -239,7 +229,6 @@ export const connectionsSetEnabled: ElnoraCommand<z.infer<typeof setEnabledInput
 	group: "connections",
 	description: "Enable or pause a user-scoped connection",
 	inputSchema: setEnabledInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["connections:write"] },
 
 	async execute(input, ctx) {
@@ -250,7 +239,7 @@ export const connectionsSetEnabled: ElnoraCommand<z.infer<typeof setEnabledInput
 		);
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export const connectionsSetDefault = connectionAction(

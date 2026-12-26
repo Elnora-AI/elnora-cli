@@ -16,7 +16,6 @@ export const searchTasks: ElnoraCommand<Input> = {
 	description: "Search tasks by query",
 	stdinField: "query",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["tasks:read", "messages:read"] },
 
 	async execute(input, ctx) {

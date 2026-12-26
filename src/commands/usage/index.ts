@@ -4,12 +4,7 @@ import { z } from "zod";
 import type { CommandContext, ElnoraCommand } from "../../core/command.js";
 import { fileNameOf } from "../../lib/client.js";
 import { ValidationError } from "../../lib/errors.js";
-import type { OutputFormat } from "../../lib/output.js";
-
-function formatUnknown(output: unknown, format: OutputFormat): string {
-	if (format === "compact") return (output as { id?: string })?.id ?? JSON.stringify(output);
-	return JSON.stringify(output, null, 2);
-}
+import { formatIdOrJson } from "../../lib/output.js";
 
 function parseQueryJson(value: string): Record<string, unknown> {
 	let parsed: unknown;
@@ -122,7 +117,6 @@ export const usageSummary: ElnoraCommand<z.infer<typeof summaryInputSchema>> = {
 	group: "usage",
 	description: "Summarize organization credit usage by group and time bucket",
 	inputSchema: summaryInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
@@ -137,7 +131,7 @@ export const usageSummary: ElnoraCommand<z.infer<typeof summaryInputSchema>> = {
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const eventsInputSchema = z.object({
@@ -151,7 +145,6 @@ export const usageEvents: ElnoraCommand<z.infer<typeof eventsInputSchema>> = {
 	group: "usage",
 	description: "List raw organization usage events, newest first",
 	inputSchema: eventsInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
@@ -160,7 +153,7 @@ export const usageEvents: ElnoraCommand<z.infer<typeof eventsInputSchema>> = {
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const eventsCsvInputSchema = z.object({
@@ -173,14 +166,13 @@ export const usageEventsCsv: ElnoraCommand<z.infer<typeof eventsCsvInputSchema>>
 	group: "usage",
 	description: "Export raw organization usage events as CSV",
 	inputSchema: eventsCsvInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
 		return fetchCsv(ctx, "usage_events_csv", { from: input.from, to: input.to }, input.outputFile);
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const queryInputSchema = z.object({
@@ -193,14 +185,13 @@ export const usageQuery: ElnoraCommand<z.infer<typeof queryInputSchema>> = {
 	group: "usage",
 	description: "Query grouped organization usage totals, series, and breakdowns",
 	inputSchema: queryInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_query", { queryParams: { ...usageFilterParams(input), top: input.top } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const queryCsvInputSchema = z.object({
@@ -214,14 +205,13 @@ export const usageQueryCsv: ElnoraCommand<z.infer<typeof queryCsvInputSchema>> =
 	group: "usage",
 	description: "Export the grouped organization usage breakdown as CSV",
 	inputSchema: queryCsvInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
 		return fetchCsv(ctx, "usage_query_csv", { ...usageFilterParams(input), top: input.top }, input.outputFile);
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const activityInputSchema = z.object({
@@ -235,7 +225,6 @@ export const usageActivity: ElnoraCommand<z.infer<typeof activityInputSchema>> =
 	group: "usage",
 	description: "List filtered organization usage activity rows, newest first",
 	inputSchema: activityInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
@@ -244,7 +233,7 @@ export const usageActivity: ElnoraCommand<z.infer<typeof activityInputSchema>> =
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const activityCsvInputSchema = z.object({
@@ -257,14 +246,13 @@ export const usageActivityCsv: ElnoraCommand<z.infer<typeof activityCsvInputSche
 	group: "usage",
 	description: "Export filtered organization usage activity rows as CSV",
 	inputSchema: activityCsvInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
 		return fetchCsv(ctx, "usage_activity_csv", usageFilterParams(input), input.outputFile);
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const rowInputSchema = z.object({
@@ -278,14 +266,13 @@ export const usageActivityRow: ElnoraCommand<RowInput> = {
 	group: "usage",
 	description: "Read one organization usage activity row in detail",
 	inputSchema: rowInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_activity_row", { pathParams: { id: input.rowId } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export const usageMeQuery: ElnoraCommand<z.infer<typeof queryInputSchema>> = {
@@ -293,14 +280,13 @@ export const usageMeQuery: ElnoraCommand<z.infer<typeof queryInputSchema>> = {
 	group: "usage",
 	description: "Query grouped usage totals and breakdowns for the current caller",
 	inputSchema: queryInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_me_query", { queryParams: { ...usageFilterParams(input), top: input.top } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export const usageMeQueryCsv: ElnoraCommand<z.infer<typeof queryCsvInputSchema>> = {
@@ -308,14 +294,13 @@ export const usageMeQueryCsv: ElnoraCommand<z.infer<typeof queryCsvInputSchema>>
 	group: "usage",
 	description: "Export the current caller's grouped usage breakdown as CSV",
 	inputSchema: queryCsvInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
 		return fetchCsv(ctx, "usage_me_query_csv", { ...usageFilterParams(input), top: input.top }, input.outputFile);
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export const usageMeActivity: ElnoraCommand<z.infer<typeof activityInputSchema>> = {
@@ -323,7 +308,6 @@ export const usageMeActivity: ElnoraCommand<z.infer<typeof activityInputSchema>>
 	group: "usage",
 	description: "List filtered usage activity rows for the current caller, newest first",
 	inputSchema: activityInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
@@ -332,7 +316,7 @@ export const usageMeActivity: ElnoraCommand<z.infer<typeof activityInputSchema>>
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export const usageMeActivityCsv: ElnoraCommand<z.infer<typeof activityCsvInputSchema>> = {
@@ -340,14 +324,13 @@ export const usageMeActivityCsv: ElnoraCommand<z.infer<typeof activityCsvInputSc
 	group: "usage",
 	description: "Export the current caller's filtered usage activity rows as CSV",
 	inputSchema: activityCsvInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
 		return fetchCsv(ctx, "usage_me_activity_csv", usageFilterParams(input), input.outputFile);
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export const usageMeActivityRow: ElnoraCommand<RowInput> = {
@@ -355,14 +338,13 @@ export const usageMeActivityRow: ElnoraCommand<RowInput> = {
 	group: "usage",
 	description: "Read one usage activity row belonging to the current caller",
 	inputSchema: rowInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_me_activity_row", { pathParams: { id: input.rowId } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const emptyInputSchema = z.object({});
@@ -372,14 +354,13 @@ export const usageMoney: ElnoraCommand<z.infer<typeof emptyInputSchema>> = {
 	group: "usage",
 	description: "Read the organization credit money story: loaded, used, left, expired, and pace",
 	inputSchema: emptyInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(_input, ctx) {
 		return ctx.client.get("usage_money");
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export const usageViews: ElnoraCommand<z.infer<typeof emptyInputSchema>> = {
@@ -387,14 +368,13 @@ export const usageViews: ElnoraCommand<z.infer<typeof emptyInputSchema>> = {
 	group: "usage",
 	description: "List personal and shared saved usage views",
 	inputSchema: emptyInputSchema,
-	outputSchema: z.any(),
 	annotations: usageRead,
 
 	async execute(_input, ctx) {
 		return ctx.client.get("usage_views");
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const VIEW_QUERY_HELP =
@@ -412,7 +392,6 @@ export const usageCreateView: ElnoraCommand<z.infer<typeof createViewInputSchema
 	group: "usage",
 	description: "Save a usage view, personally or shared with the organization",
 	inputSchema: createViewInputSchema,
-	outputSchema: z.any(),
 	annotations: usageWrite,
 
 	async execute(input, ctx) {
@@ -424,7 +403,7 @@ export const usageCreateView: ElnoraCommand<z.infer<typeof createViewInputSchema
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const updateViewInputSchema = z.object({
@@ -440,7 +419,6 @@ export const usageUpdateView: ElnoraCommand<z.infer<typeof updateViewInputSchema
 	group: "usage",
 	description: "Update a saved usage view's name, query, sharing, or position",
 	inputSchema: updateViewInputSchema,
-	outputSchema: z.any(),
 	annotations: usageWrite,
 
 	async execute(input, ctx) {
@@ -455,7 +433,7 @@ export const usageUpdateView: ElnoraCommand<z.infer<typeof updateViewInputSchema
 		return ctx.client.put("usage_view", body, { pathParams: { id: input.viewId } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const deleteViewInputSchema = z.object({
@@ -467,14 +445,13 @@ export const usageDeleteView: ElnoraCommand<z.infer<typeof deleteViewInputSchema
 	group: "usage",
 	description: "Delete a saved usage view",
 	inputSchema: deleteViewInputSchema,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true, mcpScopes: ["usage:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.del("usage_view", { pathParams: { id: input.viewId } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export function registerUsageCommands(): ElnoraCommand[] {

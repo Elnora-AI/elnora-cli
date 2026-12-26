@@ -16,7 +16,6 @@ export const accountUpdate: ElnoraCommand<Input> = {
 	group: "account",
 	description: "Update account details for a user",
 	inputSchema,
-	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		const body: Record<string, string> = {};

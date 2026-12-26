@@ -19,7 +19,6 @@ export const tasksList: ElnoraCommand<Input> = {
 	group: "tasks",
 	description: "List tasks in your active organization, optionally filtered by lifecycle status or task IDs",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
 
 	async execute(input, ctx) {

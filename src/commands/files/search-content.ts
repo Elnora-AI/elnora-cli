@@ -15,7 +15,6 @@ export const filesSearchContent: ElnoraCommand<Input> = {
 	group: "files",
 	description: "Full-text search inside accessible file contents",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["files:read"] },
 
 	async execute(input, ctx) {

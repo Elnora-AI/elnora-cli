@@ -28,7 +28,6 @@ function reviewBulkCommand(
 		group: "bulk",
 		description,
 		inputSchema,
-		outputSchema: z.any(),
 		annotations: { mcpScopes: ["files:read", "files:write"] },
 
 		async execute(input, ctx) {

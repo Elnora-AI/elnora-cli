@@ -16,7 +16,6 @@ export const tasksUpdate: ElnoraCommand<Input> = {
 	group: "tasks",
 	description: "Update a task's title or status. Status archived stops the task's running agent",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true, idempotentHint: true },
 
 	async execute(input, ctx) {

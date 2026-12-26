@@ -2,10 +2,7 @@ import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
 import { extractExtension, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
-import type { OutputFormat } from "../../lib/output.js";
-
-const fmt = (output: unknown, format: OutputFormat): string =>
-	format === "compact" ? JSON.stringify(output) : JSON.stringify(output, null, 2);
+import { formatJson } from "../../lib/output.js";
 
 const folderOnlyInput = z.object({ folderId: z.string().uuid().describe("Folder UUID") });
 
@@ -19,7 +16,6 @@ export const foldersTree: ElnoraCommand<z.infer<typeof treeInput>> = {
 	group: "folders",
 	description: "Walk the Knowledge Base folder hierarchy up to --max-depth",
 	inputSchema: treeInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		const MAX_NODES = 200;
@@ -63,7 +59,7 @@ export const foldersTree: ElnoraCommand<z.infer<typeof treeInput>> = {
 		});
 		return { roots: tree, truncated: visited >= MAX_NODES };
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const foldersFileCount: ElnoraCommand<z.infer<typeof folderOnlyInput>> = {
@@ -71,12 +67,11 @@ export const foldersFileCount: ElnoraCommand<z.infer<typeof folderOnlyInput>> = 
 	group: "folders",
 	description: "Count files inside a folder subtree",
 	inputSchema: folderOnlyInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("folder_file_count", { pathParams: { id: input.folderId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const archivedInput = z.object({
@@ -88,12 +83,11 @@ export const foldersArchived: ElnoraCommand<z.infer<typeof archivedInput>> = {
 	group: "folders",
 	description: "List archived Knowledge Base folders",
 	inputSchema: archivedInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("folder_archived", { queryParams: { limit: input.limit } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const copyFolderInput = z.object({
@@ -106,7 +100,6 @@ export const foldersCopy: ElnoraCommand<z.infer<typeof copyFolderInput>> = {
 	group: "folders",
 	description: "Copy a folder and its contents into a destination folder",
 	inputSchema: copyFolderInput,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		return ctx.client.post(
@@ -115,7 +108,7 @@ export const foldersCopy: ElnoraCommand<z.infer<typeof copyFolderInput>> = {
 			{ pathParams: { id: input.folderId } },
 		);
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const foldersArchive: ElnoraCommand<z.infer<typeof folderOnlyInput>> = {
@@ -123,13 +116,12 @@ export const foldersArchive: ElnoraCommand<z.infer<typeof folderOnlyInput>> = {
 	group: "folders",
 	description: "Archive a Knowledge Base folder",
 	inputSchema: folderOnlyInput,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true, idempotentHint: true, mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		await ctx.client.post("folder_archive", {}, { pathParams: { id: input.folderId } });
 		return { archived: true, folderId: input.folderId };
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const foldersRestore: ElnoraCommand<z.infer<typeof folderOnlyInput>> = {
@@ -137,7 +129,6 @@ export const foldersRestore: ElnoraCommand<z.infer<typeof folderOnlyInput>> = {
 	group: "folders",
 	description: "Restore an archived Knowledge Base folder",
 	inputSchema: folderOnlyInput,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		return (
@@ -147,7 +138,7 @@ export const foldersRestore: ElnoraCommand<z.infer<typeof folderOnlyInput>> = {
 			}
 		);
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const foldersAccess: ElnoraCommand<z.infer<typeof folderOnlyInput>> = {
@@ -155,12 +146,11 @@ export const foldersAccess: ElnoraCommand<z.infer<typeof folderOnlyInput>> = {
 	group: "folders",
 	description: "Inspect effective ACL / permissions on a folder",
 	inputSchema: folderOnlyInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("folder_access", { pathParams: { id: input.folderId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const foldersBreakInheritance: ElnoraCommand<z.infer<typeof folderOnlyInput>> = {
@@ -168,7 +158,6 @@ export const foldersBreakInheritance: ElnoraCommand<z.infer<typeof folderOnlyInp
 	group: "folders",
 	description: "Break ACL inheritance on a folder so only explicit grants apply",
 	inputSchema: folderOnlyInput,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		return (
@@ -178,7 +167,7 @@ export const foldersBreakInheritance: ElnoraCommand<z.infer<typeof folderOnlyInp
 			}
 		);
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const containedOverridesInput = z.object({
@@ -191,7 +180,6 @@ export const foldersContainedOverrides: ElnoraCommand<z.infer<typeof containedOv
 	group: "folders",
 	description: "List files inside a folder with direct share overrides wider than the folder",
 	inputSchema: containedOverridesInput,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("folder_contained_overrides", {
@@ -199,7 +187,7 @@ export const foldersContainedOverrides: ElnoraCommand<z.infer<typeof containedOv
 			queryParams: input.narrowTo ? { narrowTo: input.narrowTo } : undefined,
 		});
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const narrowCascadeInput = z.object({
@@ -213,7 +201,6 @@ export const foldersNarrowCascade: ElnoraCommand<z.infer<typeof narrowCascadeInp
 	group: "folders",
 	description: "Cascade folder sharing narrowing to listed contained files",
 	inputSchema: narrowCascadeInput,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		const ids = input.fileIds
@@ -226,7 +213,7 @@ export const foldersNarrowCascade: ElnoraCommand<z.infer<typeof narrowCascadeInp
 			{ pathParams: { id: input.folderId } },
 		);
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const foldersSharingDrift: ElnoraCommand<Record<string, never>> = {
@@ -234,12 +221,11 @@ export const foldersSharingDrift: ElnoraCommand<Record<string, never>> = {
 	group: "folders",
 	description: "Check Knowledge Base sharing drift across your organization",
 	inputSchema: z.object({}),
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(_input, ctx) {
 		return ctx.client.get("folder_sharing_drift");
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const folderUploadInitInput = z.object({
@@ -256,7 +242,6 @@ export const foldersUpload: ElnoraCommand<z.infer<typeof folderUploadInitInput>>
 	description:
 		"Initiate a presigned upload directly into a Knowledge Base folder. PUT the bytes with the header Content-Type set to the returned contentType, then use files confirm-upload",
 	inputSchema: folderUploadInitInput,
-	outputSchema: z.any(),
 	rawFields: ["uploadUrl"],
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
@@ -276,7 +261,7 @@ export const foldersUpload: ElnoraCommand<z.infer<typeof folderUploadInitInput>>
 		);
 		return { ...started, contentType };
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const folderUploadBatchItemSchema = z.object({
@@ -302,7 +287,6 @@ export const foldersUploadBatch: ElnoraCommand<z.infer<typeof folderUploadBatchI
 		"Batch-initiate presigned uploads directly into a Knowledge Base folder. For each item, PUT the bytes with the header Content-Type set to the returned contentType, then use files confirm-upload",
 	stdinField: "items",
 	inputSchema: folderUploadBatchInitInput,
-	outputSchema: z.any(),
 	rawFields: ["uploadUrl"],
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
@@ -336,7 +320,7 @@ export const foldersUploadBatch: ElnoraCommand<z.infer<typeof folderUploadBatchI
 		);
 		return { ...answer, items: started };
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const foldersEnsureDrafts: ElnoraCommand<Record<string, never>> = {
@@ -344,12 +328,11 @@ export const foldersEnsureDrafts: ElnoraCommand<Record<string, never>> = {
 	group: "folders",
 	description: "Ensure the caller's personal drafts folder exists",
 	inputSchema: z.object({}),
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
 	async execute(_input, ctx) {
 		return ctx.client.post("folder_drafts_user", {});
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const ensureKbInput = z.object({
@@ -361,12 +344,11 @@ export const foldersEnsureKb: ElnoraCommand<z.infer<typeof ensureKbInput>> = {
 	group: "folders",
 	description: "Ensure the caller's personal Knowledge Base landing folder exists",
 	inputSchema: ensureKbInput,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		return ctx.client.post("folder_ensure_user_kb", input.displayName ? { displayName: input.displayName } : {});
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 const ensureTaskUploadsInput = z.object({
@@ -378,12 +360,11 @@ export const foldersEnsureTaskUploads: ElnoraCommand<z.infer<typeof ensureTaskUp
 	group: "folders",
 	description: "Ensure the uploads folder for a specific task exists",
 	inputSchema: ensureTaskUploadsInput,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		return ctx.client.post("folder_uploads_task", {}, { pathParams: { taskId: input.taskId } });
 	},
-	formatOutput: fmt,
+	formatOutput: formatJson,
 };
 
 export const folderParityCommands: ElnoraCommand[] = [

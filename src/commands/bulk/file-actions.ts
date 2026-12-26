@@ -33,7 +33,6 @@ export const bulkFilesMove: ElnoraCommand<MoveInput> = {
 	group: "bulk",
 	description: "Move many files to one Knowledge Base folder with bounded concurrency and partial-failure reporting",
 	inputSchema: moveInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {
@@ -70,7 +69,6 @@ function simpleFileBulkCommand(
 		group: "bulk",
 		description,
 		inputSchema: simpleIdsInputSchema,
-		outputSchema: z.any(),
 		annotations,
 
 		async execute(input, ctx) {
@@ -119,7 +117,6 @@ export const bulkFilesCopy: ElnoraCommand<z.infer<typeof copyInputSchema>> = {
 	group: "bulk",
 	description: "Copy many files into one Knowledge Base folder with bounded concurrency and partial-failure reporting",
 	inputSchema: copyInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {
@@ -156,7 +153,6 @@ export const bulkFilesShare: ElnoraCommand<z.infer<typeof shareInputSchema>> = {
 	group: "bulk",
 	description: "Share many files with one user or the whole organization with bounded concurrency",
 	inputSchema: shareInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {
@@ -254,7 +250,6 @@ export const bulkFilesUnshare: ElnoraCommand<z.infer<typeof unshareInputSchema>>
 		"Revoke many file shares by file and ACE UUID pairs with bounded concurrency and partial-failure reporting",
 	stdinField: "pairs",
 	inputSchema: unshareInputSchema,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true, idempotentHint: true, mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {

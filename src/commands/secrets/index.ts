@@ -1,11 +1,6 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import type { OutputFormat } from "../../lib/output.js";
-
-function formatUnknown(output: unknown, format: OutputFormat): string {
-	if (format === "compact") return JSON.stringify(output);
-	return JSON.stringify(output, null, 2);
-}
+import { formatJson } from "../../lib/output.js";
 
 const emptyInputSchema = z.object({});
 
@@ -19,14 +14,13 @@ function metadataCommand(
 		group: "secrets",
 		description,
 		inputSchema: emptyInputSchema,
-		outputSchema: z.any(),
 		annotations: { readOnlyHint: true, mcpScopes: ["secrets:read"] },
 
 		async execute(_input, ctx) {
 			return ctx.client.get(endpoint);
 		},
 
-		formatOutput: formatUnknown,
+		formatOutput: formatJson,
 	};
 }
 

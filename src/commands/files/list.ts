@@ -16,7 +16,6 @@ export const filesList: ElnoraCommand<Input> = {
 	group: "files",
 	description: "List accessible workspace files with optional name, folder, and pagination filters",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["files:read"] },
 
 	async execute(input, ctx) {

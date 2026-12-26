@@ -14,7 +14,6 @@ export const foldersCreate: ElnoraCommand<Input> = {
 	group: "folders",
 	description: "Create a Knowledge Base folder inside a parent folder (--parent-id required for KB folders).",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {

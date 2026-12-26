@@ -1,12 +1,7 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
-import type { OutputFormat } from "../../lib/output.js";
-
-function formatUnknown(output: unknown, format: OutputFormat): string {
-	if (format === "compact") return (output as { id?: string })?.id ?? JSON.stringify(output);
-	return JSON.stringify(output, null, 2);
-}
+import { formatIdOrJson } from "../../lib/output.js";
 
 function parseJson(value: string, label: string): unknown {
 	try {
@@ -44,14 +39,13 @@ export const skillsList: ElnoraCommand<z.infer<typeof listInputSchema>> = {
 	group: "skills",
 	description: "List saved skills and workflows for the user or organization scope",
 	inputSchema: listInputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["skills:read"] },
 
 	async execute(input, ctx) {
 		return ctx.client.get("skills", { queryParams: { scope: input.scope } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const skillInputSchema = z.object({
@@ -66,14 +60,13 @@ export const skillsGet: ElnoraCommand<SkillInput> = {
 	group: "skills",
 	description: "Get one saved skill or workflow",
 	inputSchema: skillInputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["skills:read"] },
 
 	async execute(input, ctx) {
 		return ctx.client.get("skill", { pathParams: { scope: input.scope, slug: input.slug } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const updateInputSchema = z.object({
@@ -93,7 +86,6 @@ export const skillsUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 	description: "Update a saved skill or workflow, creating a new version when its behavior changes",
 	stdinField: "instructions",
 	inputSchema: updateInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["skills:write"] },
 
 	async execute(input, ctx) {
@@ -110,7 +102,7 @@ export const skillsUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 		return ctx.client.patch("skill", body, { pathParams: { scope: input.scope, slug: input.slug } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const restoreInputSchema = z.object({
@@ -125,7 +117,6 @@ export const skillsRestore: ElnoraCommand<z.infer<typeof restoreInputSchema>> = 
 	group: "skills",
 	description: "Restore an earlier version of a skill or workflow as the newest version",
 	inputSchema: restoreInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["skills:write"] },
 
 	async execute(input, ctx) {
@@ -136,7 +127,7 @@ export const skillsRestore: ElnoraCommand<z.infer<typeof restoreInputSchema>> = 
 		);
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const publishInputSchema = z.object({
@@ -148,14 +139,13 @@ export const skillsPublish: ElnoraCommand<z.infer<typeof publishInputSchema>> = 
 	group: "skills",
 	description: "Publish one of your skills or workflows to the active organization",
 	inputSchema: publishInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["skills:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.post("skill_publish", undefined, { pathParams: { slug: input.slug } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export const skillsDelete: ElnoraCommand<SkillInput> = {
@@ -163,14 +153,13 @@ export const skillsDelete: ElnoraCommand<SkillInput> = {
 	group: "skills",
 	description: "Delete a saved skill or workflow",
 	inputSchema: skillInputSchema,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true, mcpScopes: ["skills:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.del("skill", { pathParams: { scope: input.scope, slug: input.slug } });
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const emptyInputSchema = z.object({});
@@ -180,14 +169,13 @@ export const skillsMembers: ElnoraCommand<z.infer<typeof emptyInputSchema>> = {
 	group: "skills",
 	description: "List each organization member's own skills and workflows (Owner or Admin only)",
 	inputSchema: emptyInputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["skills:read"] },
 
 	async execute(_input, ctx) {
 		return ctx.client.get("skills_members");
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 const memberSkillInputSchema = z.object({
@@ -202,7 +190,6 @@ export const skillsMemberGet: ElnoraCommand<MemberSkillInput> = {
 	group: "skills",
 	description: "Get a member's own skill or workflow (Owner or Admin only)",
 	inputSchema: memberSkillInputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["skills:read"] },
 
 	async execute(input, ctx) {
@@ -211,7 +198,7 @@ export const skillsMemberGet: ElnoraCommand<MemberSkillInput> = {
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export const skillsMemberPublish: ElnoraCommand<MemberSkillInput> = {
@@ -219,7 +206,6 @@ export const skillsMemberPublish: ElnoraCommand<MemberSkillInput> = {
 	group: "skills",
 	description: "Publish a member's own skill or workflow to the organization (Owner or Admin only)",
 	inputSchema: memberSkillInputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["skills:write"] },
 
 	async execute(input, ctx) {
@@ -228,7 +214,7 @@ export const skillsMemberPublish: ElnoraCommand<MemberSkillInput> = {
 		});
 	},
 
-	formatOutput: formatUnknown,
+	formatOutput: formatIdOrJson,
 };
 
 export function registerSkillCommands(): ElnoraCommand[] {

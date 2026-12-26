@@ -30,7 +30,6 @@ export const filesCreate: ElnoraCommand<Input> = {
 	description: "Create a new workspace file (optionally with initial text content)",
 	stdinField: "content",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {

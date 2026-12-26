@@ -22,7 +22,6 @@ export const filesDownload: ElnoraCommand<Input> = {
 	description:
 		"Binary-safe download of any file format (raw bytes on stdout, --output-file to save, --json or MCP for UTF-8/base64 + SHA-256)",
 	inputSchema,
-	outputSchema: z.any(),
 	rawFields: ["content"],
 	annotations: { readOnlyHint: true, mcpScopes: ["files:read"] },
 

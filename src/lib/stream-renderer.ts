@@ -122,7 +122,7 @@ export class StreamRenderer {
 		const missing = continues ? ready.slice(this.printed.length) : ready;
 		this.printed = ready;
 		if (!missing) return;
-		process.stdout.write(scrub(stripControlChars(missing, true)));
+		process.stdout.write(scrub(stripControlChars(missing, true), { isContent: true }));
 		this.lineEnded = false;
 	}
 

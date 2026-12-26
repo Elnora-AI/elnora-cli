@@ -457,7 +457,7 @@ export function validateTraceOutPathUpfront(tracePath: string): string {
 }
 
 export function writeTraceFileSafely(tracePath: string, trace: Record<string, unknown>): string {
-	const scrubbed = scrubData(trace, { redactEmails: true });
+	const scrubbed = scrubData(trace, { redactEmails: true, isContent: true });
 	return writeFileAtomicNoFollowSync(tracePath, JSON.stringify(scrubbed, null, 2), {
 		mode: 0o600,
 		label: "--trace-out",
@@ -968,7 +968,9 @@ export function addRunCommand(program: Command): void {
 					finalMessage = (await pollForResponse(client, taskId, afterSeq, { timeoutMs })) as Record<string, unknown>;
 					outcome = outcomeOf(finalMessage, taskId);
 					if (!jsonMode && finalMessage.content) {
-						process.stdout.write(`${scrub(stripControlChars(String(finalMessage.content), true))}\n`);
+						process.stdout.write(
+							`${scrub(stripControlChars(String(finalMessage.content), true), { isContent: true })}\n`,
+						);
 					}
 				}
 				trace.finalMessage = finalMessage;

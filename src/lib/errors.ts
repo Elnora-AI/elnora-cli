@@ -124,6 +124,11 @@ export interface ScrubOptions {
 	redactEmails?: boolean;
 	/** Object fields that stay as they are, at any depth: the user asked for exactly this value. */
 	rawFields?: readonly string[];
+	/**
+	 * The text is an answer or data, not an error message. "Marketing authorization: EMA", `max_token = 4096` and
+	 * `password=password` stay, because only a value that looks like a credential is hidden. Its name stays too.
+	 */
+	isContent?: boolean;
 }
 
 const PEM_BEGIN_MARKER = "-----BEGIN ";
@@ -145,7 +150,7 @@ const SENSITIVE_QUERY_KEYS = new Set([
 	"awsaccesskeyid",
 ]);
 const SCRUB_KEY_VALUE_RE =
-	/(?<![A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]{0,64}(?:api[_-]?key|apikey|service[_-]?key|secret[_-]?(?:access[_-]?)?key|access[_-]?key[_-]?id|private[_-]?key|password|passwd|passphrase|secret|token)|authorization|set-cookie|cookie|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|signature)\1(\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(\[REDACTED\]|"[^"\r\n]+"|'[^'\r\n]+'|[^\s&,;)'"}\]]+)/gi;
+	/(?<![A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]{0,64}(?:api[_-]?key|apikey|service[_-]?key|secret[_-]?(?:access[_-]?)?key|access[_-]?key[_-]?id|(?:private|signing|encryption)[_-]?key|password|passwd|passphrase|secret|token)|authorization|set-cookie|cookie|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|signature)\1(\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(\[REDACTED\]|"[^"\r\n]+"|'[^'\r\n]+'|[^\s&,;)'"}\]]+)/gi;
 /** A value that no credential has: a literal of a programming language, a decimal, or a number below 1000. */
 const PLAIN_VALUE_RE = /^(?:none|null|nil|undefined|true|false|[+-]?(?:\d{1,3}|\d*\.\d+))$/i;
 /** A special token of a language model: [PAD], <mask>, CLS or "*". */
@@ -155,11 +160,14 @@ const CODE_NAME_RE = /^[A-Za-z_]+(?:\.[A-Za-z_]+)+$/;
 /** `tokens[i]`, `os.environ["KEY"]` or `getpass.getpass()`. The value ends before the quote, the comma or the closing bracket. */
 const CODE_CALL_RE = /^(?:[A-Za-z_]+|[A-Za-z_]\w*\.[\w.]*)[([]/;
 const CODE_CALL_END_RE = /^(?:["']|,\s|[)\]](?:$|[\s.,:;()[\]]))/;
+const FILE_HASH_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{56}|[0-9a-f]{64}|[0-9a-f]{96}|[0-9a-f]{128})$/i;
+/** Names of secrets that a person chooses. They can be short. */
+const PASSWORD_NAME_RE = /(?:key|key_id|password|passwd|passphrase|secret)$/;
 const SCRUB_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const SCRUB_BASIC_AUTH_RE = /\bBasic\s+([A-Za-z0-9+/=]{8,})(?![A-Za-z0-9+/=])/gi;
 const SCRUB_JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 const SCRUB_KNOWN_SECRET_RE =
-	/(?<![A-Za-z0-9_-])(?:elnora_(?:live|test|dev|pair|rt)_[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|x(?:app|ox[bpears])-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![A-Za-z0-9_-])/g;
+	/(?<![A-Za-z0-9_-])(?:elnora_(?:live|test|dev|pair|rt)_[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|x(?:app|ox[bpears])-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{30,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![A-Za-z0-9_-])/g;
 const SCRUB_AWS_SECRET_RE = /(?<![A-Za-z0-9/+._-])[A-Za-z0-9/+]{39}[A-Za-z0-9/+=](?![A-Za-z0-9/+=_-]|\.[A-Za-z0-9])/g;
 // Also after a slash or a dot, where webhook links carry their key.
 const SCRUB_HIGH_ENTROPY_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{40,}(?![\w/\\-]|\.[A-Za-z0-9])/g;
@@ -344,7 +352,7 @@ function scrubPemPrivateKeys(text: string): string {
 	return parts.join("");
 }
 
-function hasSensitiveQuery(query: string): boolean {
+function hasSensitiveQuery(query: string, options?: ScrubOptions): boolean {
 	const lower = query.toLowerCase();
 	if (
 		lower.includes("x-amz-") ||
@@ -361,7 +369,7 @@ function hasSensitiveQuery(query: string): boolean {
 		const eq = lower.indexOf("=", start);
 		if (eq !== -1 && eq < end) {
 			const key = lower.slice(start, eq);
-			if (SENSITIVE_QUERY_KEYS.has(key)) return true;
+			if (SENSITIVE_QUERY_KEYS.has(key) && (!options?.isContent || looksRandom(query.slice(eq + 1, end)))) return true;
 		}
 		if (amp === -1) break;
 		start = amp + 1;
@@ -405,7 +413,7 @@ function findCredentialAtIndex(scheme: string, rest: string, colonIdx: number): 
  *   1. Credentialed URLs (`scheme://user:password@host`), including passwords with `@`, `#`, `/`, or `?`.
  *   2. Presigned / credentialed HTTP(S) query strings (`?X-Amz-...`, `?X-Goog-...`, `?token=...`, etc.).
  */
-function scrubUrls(text: string): string {
+function scrubUrls(text: string, options?: ScrubOptions): string {
 	let pos = 0;
 	let lastEmitted = 0;
 	const parts: string[] = [];
@@ -461,7 +469,7 @@ function scrubUrls(text: string): string {
 			const qIdx = rest.indexOf("?", querySearchStart);
 			if (qIdx > querySearchStart && qIdx + 1 < rest.length) {
 				const query = rest.slice(qIdx + 1);
-				if (hasSensitiveQuery(query)) {
+				if (hasSensitiveQuery(query, options)) {
 					rest = `${rest.slice(0, qIdx + 1)}[REDACTED]`;
 					changed = true;
 				}
@@ -534,33 +542,30 @@ function looksLikeAwsSecretKey(token: string): boolean {
 }
 
 /**
- * Detect bare 40+ char high-entropy tokens while explicitly exempting:
- *   - 40-char git/SHA-1 hashes and 64-char SHA-256 digests
- *   - Pure-letter strings (DNA/protein biological sequences) and pure numbers
- *   - Multi-segment kebab-case / snake-case identifiers (3+ delimiters)
+ * A random text with digits. Names are made of words and numbers, so their runs of letters and of digits are long:
+ * `TCGA-BRCA_DESeq2_padj0-05`, `Clone12DifferentialExpression`, `ENSG00000141510`. In a random text they are short.
+ */
+function looksRandom(text: string): boolean {
+	return text.split(/[^A-Za-z0-9]/).some((part) => {
+		const runs = part.match(/[A-Z]?[a-z]+|[A-Z]+|\d+/g) ?? [];
+		return part.length >= 12 && /\d/.test(part) && part.length / runs.length < 3.2;
+	});
+}
+
+/**
+ * A bare random text of 40 or more characters. File hashes stay (SHA-1, also of git, to SHA-512), and so do
+ * formulas such as SMILES and CIGAR, which repeat a few letters.
  */
 function looksLikeHighEntropySecret(token: string): boolean {
-	if (/^[0-9a-fA-F]{40}$/.test(token) || /^[0-9a-fA-F]{64}$/.test(token)) {
-		return false;
-	}
-	if (!/\d/.test(token) || !/[a-zA-Z]/.test(token)) {
-		return false;
-	}
-	let delimiters = 0;
-	for (let i = 0; i < token.length; i++) {
-		const ch = token[i];
-		if (ch === "-" || ch === "_") delimiters++;
-	}
-	if (delimiters >= 3) {
-		return false;
-	}
-	if (delimiters === 0) {
-		return shannonEntropy(token) >= 3.5;
-	}
-	if (!/[a-z]/.test(token) || !/[A-Z]/.test(token)) {
-		return false;
-	}
-	return shannonEntropy(token) >= 4.2;
+	return !FILE_HASH_RE.test(token) && /[A-Za-z]/.test(token) && looksRandom(token) && shannonEntropy(token) >= 3.5;
+}
+
+/** Whether the value after a name such as `password` or `token` in an answer is a credential. */
+function looksLikeCredential(name: string, value: string): boolean {
+	const text = value.replace(/^["']|["']$/g, "");
+	if (/^[$<{[(]/.test(text)) return false;
+	if (!PASSWORD_NAME_RE.test(name)) return text.length >= 20 && looksRandom(text);
+	return text.length >= 6 && /\d/.test(text) && /[A-Za-z]/.test(text);
 }
 
 /** `next`: the two characters after the value. */
@@ -594,7 +599,7 @@ function scrubKnownSecretsOnly(text: string, options?: ScrubOptions): string {
 		result = scrubPemPrivateKeys(result);
 	}
 	if (result.includes("://")) {
-		result = scrubUrls(result);
+		result = scrubUrls(result, options);
 	}
 	result = result.replace(
 		SCRUB_KEY_VALUE_RE,
@@ -603,6 +608,11 @@ function scrubKnownSecretsOnly(text: string, options?: ScrubOptions): string {
 			const end = offset + match.length;
 			const next = whole.slice(end, end + 2);
 			if (BENIGN_TOKEN_KEYS.has(norm) || holdsNoCredential(norm, sepPart, value, next)) return match;
+			if (options?.isContent) {
+				if (!looksLikeCredential(norm, value)) return match;
+				const mark = /^["']/.exec(value)?.[0] ?? "";
+				return `${match.slice(0, match.length - value.length)}${mark}[REDACTED]${mark}`;
+			}
 			// "The gene signature: TP53" is prose. A link has Signature=abc, and JSON puts the name in quotes.
 			if (norm === "signature" && !quote && sepPart !== "=") return match;
 			if (norm === "token" || norm === "secret") {
@@ -632,7 +642,9 @@ function scrubKnownSecretsOnly(text: string, options?: ScrubOptions): string {
 			return "[REDACTED]";
 		},
 	);
-	result = result.replace(SCRUB_BEARER_RE, "Bearer [REDACTED]");
+	result = result.replace(SCRUB_BEARER_RE, (match) =>
+		options?.isContent && !looksRandom(match.slice("Bearer".length).trim()) ? match : "Bearer [REDACTED]",
+	);
 	result = result.replace(SCRUB_BASIC_AUTH_RE, (match, token: string) =>
 		isBasicAuth(token) ? "Basic [REDACTED]" : match,
 	);

@@ -185,6 +185,64 @@ describe("formatErrorForHuman", () => {
 	});
 });
 
+describe("answers and data (isContent)", () => {
+	const fake = "q7Rt2LmX9vBz4KcW8nHs5DfJ"; // pragma: allowlist secret
+
+	test.each([
+		"Marketing authorization: EMA granted approval in 2019.",
+		"**Emergency Use Authorization:** Pfizer-BioNTech (BNT162b2)",
+		"Marketing authorization: EU/1/20/1528/001",
+		'{"signature": "SBS4", "exposure": 0.31}',
+		"score(signature='HALLMARK_INTERFERON_GAMMA_RESPONSE_2')",
+		"The bearer carries the F508del allele. Bearer strain BL21(DE3)pLysS",
+		"max_token = 4096",
+		"seq_token = 'ACDEFGHIKLMNPQRSTVWY'",
+		'gene_token: "ENSG00000141510.18"',
+		"secret: pre-warm the media",
+		'connect(user=user, password=os.getenv("PGPASSWORD"))',
+		"login(token=hf_token)",
+		'headers = {"Authorization": f"Bearer {token}"}',
+		'curl -H "Authorization: Bearer $TOKEN" https://api.example.org/v1/samples',
+		"def f(api_key: str | None = None):",
+		"https://pubs.rsc.org/en/content/articlelanding/2021/sc/d1sc02957j?auth=guest",
+	])("keeps %s", (text) => {
+		expect(scrub(text, { isContent: true })).toBe(text);
+		expect(scrubData({ content: text }, { isContent: true })).toEqual({ content: text });
+	});
+
+	test.each([
+		["DB_PASSWORD=hunter2", "DB_PASSWORD=[REDACTED]"],
+		[`JWT_SIGNING_KEY=${"0a1b2c3d".repeat(8)}`, "JWT_SIGNING_KEY=[REDACTED]"],
+		['{"password": "Tr0ub4dor", "n": 1}', '{"password": "[REDACTED]", "n": 1}'],
+		[`api_key = '${fake}'`, "api_key = '[REDACTED]'"],
+		[`Authorization: Bearer ${fake}`, "Authorization: Bearer [REDACTED]"],
+		[`access_token=${fake}`, "access_token=[REDACTED]"],
+		[`https://x.org/f?token=${fake}`, "https://x.org/f?[REDACTED]"],
+	])("hides the value and keeps the name in %s", (text, expected) => {
+		expect(scrub(text, { isContent: true })).toBe(expected);
+	});
+
+	test("an error message still hides every value after such a name", () => {
+		expect(scrub("password=password")).toBe("[REDACTED]");
+		expect(scrub("https://x.org/f?token=abc")).toBe("https://x.org/f?[REDACTED]");
+	});
+});
+
+test.each([
+	"TCGA-BRCA_TNBC-vs-LumA_DESeq2_shrunkLFC_padj0-05_GSEA-Hallmark",
+	"AF3-IL6R_Tocilizumab2-Designed_Complex-Seed42_Model0_Rank1",
+	"HEK293TCas9Clone12DifferentialExpressionTable",
+	"CCN1CCN2CCN3CCOCCOCCNc4ccccc4C3C2C1CCBrF",
+	"645014c7f925bcb87563fbb2e75f84e5af2ca446f6a3f112134bfaca",
+])("the long name or hash %s stays", (text) => {
+	expect(scrub(`file ${text} saved`)).toBe(`file ${text} saved`);
+});
+
+test("a long random key is hidden, however many dashes it has", () => {
+	const key = "q7Rt-2LmX9vBz4KcW8n_Hs5DfJ3-pYg6T-aEu1NbQ0V"; // pragma: allowlist secret
+	expect(scrub(`key ${key} end`)).toBe("key [REDACTED] end");
+});
+
 test("a paging marker stays whole, because the next page needs it", () => {
 	const nextCursor = Buffer.from("638712345678901234|3f2b8c1e-7a4d-4e5f-9b6a-1c2d3e4f5a6b").toString("base64");
 	expect(scrubData({ hasMore: true, nextCursor })).toEqual({ hasMore: true, nextCursor });

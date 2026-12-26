@@ -355,6 +355,16 @@ describe("elnora run", () => {
 		expect(err).toContain("because the name looks like a secret: client_secret[2J.csv.");
 	});
 
+	test.each([
+		["--no-stream", {}],
+		["--stream", { [STREAM]: sse({ type: "completed" }) }],
+	])("an answer with science and code is printed as it was written (%s)", async (flag, routes) => {
+		const answer = 'Marketing authorization: EMA. {"signature": "SBS4"}\nmax_token = 4096\nlogin(token=hf_token)';
+		fakePlatform({ [MESSAGES]: saved(answer), ...routes });
+		const { out } = await run([flag]);
+		expect(out).toContain(answer);
+	});
+
 	const uploads = (platform: ReturnType<typeof fakePlatform>) =>
 		platform.requests.filter((r) => r.route === "POST /files/upload").map((r) => r.body);
 

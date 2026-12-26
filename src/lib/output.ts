@@ -232,7 +232,7 @@ export function formatOutput(data: unknown, options: OutputOptions): string {
 	// A raw top-level string (e.g. file content) passes through unscrubbed, matching
 	// the bespoke/--json path — never redact a user's own file content.
 	// Objects/arrays are still recursively scrubbed for credentials, except the command's raw fields.
-	let output = typeof data === "string" ? data : scrubData(data, { rawFields: options.rawFields });
+	let output = typeof data === "string" ? data : scrubData(data, { rawFields: options.rawFields, isContent: true });
 
 	if (options.fields) {
 		output = filterFields(output, options.fields);

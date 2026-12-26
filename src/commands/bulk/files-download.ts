@@ -4,6 +4,7 @@ import { extname, join } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { fileNameOf } from "../../lib/client.js";
+import { DANGEROUS_OUTPUT_NAMES, UNICODE_BIDI_RE, WINDOWS_RESERVED_NAME_RE } from "../run.js";
 import {
 	bulkConcurrencyInput,
 	bulkDryRunInput,
@@ -22,15 +23,21 @@ const inputSchema = z.object({
 
 type Input = z.infer<typeof inputSchema>;
 
+/** The name that the platform sent, changed where a system would refuse it, hide it or run it. */
 function safeBaseName(raw: string | undefined, fallback: string): string {
 	const leaf = raw?.split(/[\\/]/).pop() ?? "";
 	const cleaned = Array.from(leaf, (char) => {
 		const code = char.charCodeAt(0);
-		return code < 32 || code === 127 ? "_" : char;
+		return code < 32 || (code >= 127 && code <= 159) || '<>:"|?*'.includes(char) || UNICODE_BIDI_RE.test(char)
+			? "_"
+			: char;
 	})
 		.join("")
-		.trim();
-	return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : fallback;
+		.trim()
+		.replace(/[. ]+$/, "");
+	if (!cleaned) return fallback;
+	const special = cleaned.startsWith(".") || WINDOWS_RESERVED_NAME_RE.test(cleaned);
+	return special || DANGEROUS_OUTPUT_NAMES.has(cleaned.toLowerCase()) ? `_${cleaned}` : cleaned;
 }
 
 const MAX_FILENAME_BYTES = 255;

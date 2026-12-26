@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -38,5 +38,32 @@ describe("bulk.filesDownload", () => {
 			expect(statSync(item.savedTo).size).toBe(5);
 		}
 		expect(res.results[0].fileName).not.toBe(res.results[1].fileName);
+	});
+
+	test.each([
+		["CON.csv", "_CON.csv"],
+		["a:b.csv", "a_b.csv"],
+		["plate?.csv. ", "plate_.csv"],
+		["desktop.ini", "_desktop.ini"],
+		[".bashrc", "_.bashrc"],
+		["gel\u202Egnp.exe", "gel_gnp.exe"],
+		["plate 1 (final).csv", "plate 1 (final).csv"],
+	])("saves %j as %j, a name that every system accepts", async (sent, saved) => {
+		const outDir = mkdtempSync(join(tmpdir(), "elnora-bulk-dl-"));
+		dirs.push(outDir);
+		const getBytes = vi.fn().mockResolvedValue({
+			bytes: Buffer.from("hello"),
+			contentType: "text/csv",
+			contentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(sent)}`,
+		});
+		const ctx = { client: { getBytes }, mode: "cli" } as unknown as CommandContext;
+
+		const res = await bulkFilesDownload.execute(
+			bulkFilesDownload.inputSchema.parse({ fileIds: "11111111-1111-4111-8111-111111111111", outDir }),
+			ctx,
+		);
+
+		expect(res).toMatchObject({ succeededCount: 1, results: [{ fileName: saved }] });
+		expect(readdirSync(outDir)).toEqual([saved]);
 	});
 });

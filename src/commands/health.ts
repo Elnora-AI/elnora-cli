@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../core/command.js";
+import { BASE_URL } from "../lib/config.js";
 
 const healthInput = z.object({});
 
@@ -19,7 +20,7 @@ export const healthCheck: ElnoraCommand<z.infer<typeof healthInput>, z.infer<typ
 	async execute(_input, _ctx) {
 		// Health endpoint lives at /health, outside the /api/v1 prefix.
 		// Use direct fetch instead of the API client.
-		const response = await fetch("https://platform.elnora.ai/health", {
+		const response = await fetch(`${new URL(BASE_URL).origin}/health`, {
 			signal: AbortSignal.timeout(5000),
 		});
 		const text = await response.text();

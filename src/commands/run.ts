@@ -86,12 +86,12 @@ export interface CollectedModelCalls {
 	pagesFetched: number;
 }
 
-export type SkipReason = "secret" | "hardlink" | "empty" | "blocked";
+export type SkipReason = "secret" | "hardlink" | "empty" | "blocked" | "hidden" | "symlink";
 
 export interface CollectWorkdirOptions {
 	/** The option that named the directory, for the error messages. */
 	label?: string;
-	/** Called for every file that stays out. */
+	/** Called for every file, link and folder that stays out. */
 	onSkip?: (path: string, reason: SkipReason) => void;
 	maxFiles?: number;
 	maxFileBytes?: number;
@@ -179,9 +179,9 @@ const SENSITIVE_WORD_RE = /(?:secrets?|token|credentials?|apikey|passwords?|pass
 /** `tokens` alone can be data (`tokens.csv`), but not after one of these words. */
 const TOKEN_KINDS = new Set(["access", "api", "auth", "id", "oauth", "refresh"]);
 
-const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-const DANGEROUS_OUTPUT_NAMES = new Set(["desktop.ini", "autorun.inf"]);
-const UNICODE_BIDI_RE = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+export const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+export const DANGEROUS_OUTPUT_NAMES = new Set(["desktop.ini", "autorun.inf"]);
+export const UNICODE_BIDI_RE = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 
 function sha256(bytes: Buffer): string {
 	return createHash("sha256").update(bytes).digest("hex");
@@ -253,10 +253,15 @@ export function collectFilesFromDir(dir: string, opts?: CollectWorkdirOptions): 
 	const walk = (cur: string) => {
 		for (const entry of readdirSync(cur, { withFileTypes: true })) {
 			const lowerName = entry.name.toLowerCase();
-			if (entry.name.startsWith(".") || entry.isSymbolicLink() || IGNORED_WORKDIR_DIRS.has(lowerName)) {
+			const full = join(cur, entry.name);
+			if (entry.isSymbolicLink()) {
+				opts?.onSkip?.(relative(realRoot, full), "symlink");
 				continue;
 			}
-			const full = join(cur, entry.name);
+			if (entry.name.startsWith(".") || IGNORED_WORKDIR_DIRS.has(lowerName)) {
+				opts?.onSkip?.(relative(realRoot, full), "hidden");
+				continue;
+			}
 			let st: ReturnType<typeof lstatSync>;
 			try {
 				st = lstatSync(full);
@@ -267,7 +272,10 @@ export function collectFilesFromDir(dir: string, opts?: CollectWorkdirOptions): 
 
 			if (st.isDirectory()) {
 				const relDir = full.slice(realRootPrefix.length).replace(/\\/g, "/").toLowerCase();
-				if (relDir === ".config/gcloud" || relDir === "config/gcloud") continue;
+				if (relDir === ".config/gcloud" || relDir === "config/gcloud") {
+					opts?.onSkip?.(relative(realRoot, full), "secret");
+					continue;
+				}
 				walk(full);
 			} else if (st.isFile()) {
 				const reason = skipReason(entry.name, st);
@@ -885,7 +893,15 @@ export function addRunCommand(program: Command): void {
 					}
 					explicitAttachPaths.push(safePath);
 				}
-				const skipped: Record<SkipReason, string[]> = { secret: [], hardlink: [], empty: [], blocked: [] };
+				// `hidden` is not reported: almost every folder has a .git or a .DS_Store.
+				const skipped: Record<SkipReason, string[]> = {
+					secret: [],
+					hardlink: [],
+					empty: [],
+					blocked: [],
+					hidden: [],
+					symlink: [],
+				};
 				const workdirPaths = opts.workdir
 					? collectFilesFromDir(opts.workdir as string, { onSkip: (path, reason) => skipped[reason].push(path) })
 					: [];
@@ -899,6 +915,7 @@ export function addRunCommand(program: Command): void {
 				};
 				reportSkipped(skipped.secret, "the name looks like a secret", "Use --attach for a file that is safe to send.");
 				reportSkipped(skipped.hardlink, "the file has hard links", "Attach a copy of it instead.");
+				reportSkipped(skipped.symlink, "it is a symbolic link", "Copy the file or folder there instead.");
 				reportSkipped(skipped.empty, "the file is empty");
 				reportSkipped(skipped.blocked, "Elnora does not accept files of this type");
 				// By inode: macOS and Windows open "Inputs/a.csv" also as "inputs/a.csv".

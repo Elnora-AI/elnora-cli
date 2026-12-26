@@ -26,12 +26,15 @@ interface SkippedFile {
 	reason: SkipReason;
 }
 
-/** The files of a directory. Its secrets stay out, by the rules of `run --workdir`; `runBulk` checks count and size. */
+/** One command per folder, but not a whole disk by mistake. */
+const MAX_DIR_FILES = 1000;
+
+/** The files of a directory. Its secrets stay out, by the rules of `run --workdir`; `filePlan` checks the size. */
 function collectDirectoryFiles(dir: string): { files: string[]; skipped: SkippedFile[] } {
 	const skipped: SkippedFile[] = [];
 	const files = collectFilesFromDir(dir, {
 		label: "--dir",
-		maxFiles: Number.POSITIVE_INFINITY,
+		maxFiles: MAX_DIR_FILES,
 		maxFileBytes: Number.POSITIVE_INFINITY,
 		maxTotalBytes: Number.POSITIVE_INFINITY,
 		onSkip: (path, reason) => skipped.push({ path, reason }),
@@ -90,6 +93,7 @@ export const bulkFilesUpload: ElnoraCommand<Input> = {
 		const summary = await runBulk({
 			action: "bulk.filesUpload",
 			items: paths,
+			...(hasDir ? { maxItems: MAX_DIR_FILES } : {}),
 			concurrency: input.concurrency,
 			dryRun: input.dryRun,
 			itemLabel: (filePath) => basename(filePath),

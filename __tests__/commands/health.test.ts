@@ -22,6 +22,16 @@ describe("health.check command", () => {
 		expect(healthCheck.annotations?.readOnlyHint).toBe(true);
 	});
 
+	test("asks the platform that ELNORA_API_URL names", async () => {
+		vi.stubEnv("ELNORA_API_URL", "http://localhost:5265/api/v1");
+		vi.resetModules();
+		globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, text: () => Promise.resolve("ok") });
+		const { healthCheck: local } = await import("../../src/commands/health.js");
+		await local.execute({}, {} as Parameters<typeof local.execute>[1]);
+		vi.unstubAllEnvs();
+		expect(globalThis.fetch).toHaveBeenCalledWith("http://localhost:5265/health", expect.anything());
+	});
+
 	test("calls /health and returns status from JSON", async () => {
 		globalThis.fetch = vi.fn().mockResolvedValue({
 			ok: true,

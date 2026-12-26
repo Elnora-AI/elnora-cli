@@ -260,7 +260,7 @@ An organization skill can be changed by its author, an Owner or an Admin. Owner 
 
 ### Bulk Work
 
-Up to 50 items per call. Try it with `--dry-run` first.
+Up to 50 items per call, or 1,000 files with `--dir`. Try it with `--dry-run` first.
 
 ```bash
 $CLI --compact bulk files-upload --dir ./results --folder <FOLDER_ID>

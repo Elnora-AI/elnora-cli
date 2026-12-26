@@ -51,6 +51,30 @@ describe("bulk files-upload --dir leaves secret files out", () => {
 		expect(uploaded).toEqual(dryRun ? [] : ["plate.csv"]);
 	});
 
+	test("and sends more than 50 files in one command", async () => {
+		for (let i = 0; i < 51; i++) writeFileSync(join(dir, `plate-${i}.csv`), "x");
+		expect(await run({ dir })).toMatchObject({ total: 51, succeededCount: 51, failedCount: 0 });
+	});
+
+	test("and names hidden files, links and tool folders too", async () => {
+		for (const folder of [".ssh", "node_modules", "config/gcloud"]) mkdirSync(join(dir, folder), { recursive: true });
+		for (const name of ["plate.csv", ".env", ".ssh/key", "node_modules/a.js", "config/gcloud/b.json"]) {
+			writeFileSync(join(dir, name), "x");
+		}
+		symlinkSync(join(dir, "plate.csv"), join(dir, "link.csv"));
+
+		expect(await run({ dir, dryRun: true })).toMatchObject({
+			total: 1,
+			skipped: [
+				{ path: ".env", reason: "hidden" },
+				{ path: ".ssh", reason: "hidden" },
+				{ path: join("config", "gcloud"), reason: "secret" },
+				{ path: "link.csv", reason: "symlink" },
+				{ path: "node_modules", reason: "hidden" },
+			],
+		});
+	});
+
 	test("and says so when nothing else is there", async () => {
 		writeFileSync(join(dir, "id_rsa"), "x");
 		await expect(run({ dir })).rejects.toThrow(/no files to upload.*id_rsa \(secret\)/);

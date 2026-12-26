@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -20,7 +20,7 @@ vi.mock("../../src/lib/install-discovery.js", async (importOriginal) => {
 });
 
 // Dynamic import after mock so constants are built with mocked homedir
-const { addDoctorCommand, EXPECTED_SKILLS } = await import("../../src/commands/doctor.js");
+const { addDoctorCommand } = await import("../../src/commands/doctor.js");
 const { detectAllInstalls } = await import("../../src/lib/install-discovery.js");
 const { VERSION } = await import("../../src/lib/config.js");
 
@@ -207,10 +207,26 @@ describe("elnora doctor", () => {
 		capture.restore();
 	});
 
-	test("the expected skills are exactly the folders in skills/", () => {
-		const skills = new URL("../../skills/", import.meta.url);
-		const folders = readdirSync(skills).filter((name) => existsSync(new URL(`${name}/SKILL.md`, skills)));
-		expect(EXPECTED_SKILLS).toEqual(folders.sort());
+	test.each([
+		[
+			"passes with skills that this CLI does not know",
+			["elnora-bulk", "elnora-tasks"],
+			[],
+			/✓[^\n]*Skills installed.*2 skills/,
+		],
+		["fails for a skill without its file", ["elnora-tasks"], ["elnora-bulk"], /✗[^\n]*Skills installed.*elnora-bulk/],
+		["fails for a plugin without skills", [], [], /✗[^\n]*Skills installed.*none/],
+	])("skills check %s", async (_what, whole, broken, expected) => {
+		const root = join(TEST_HOME, ".claude", "plugins", "marketplaces", "elnora-plugins", "elnora", "skills");
+		for (const name of ["", ...whole, ...broken]) mkdirSync(join(root, name), { recursive: true });
+		for (const name of whole) writeFileSync(join(root, name, "SKILL.md"), "---\nname: x\n---\n");
+
+		const capture = captureStderr();
+		const program = new Command();
+		addDoctorCommand(program);
+		await program.parseAsync(["node", "elnora", "doctor"]);
+		expect(capture.getOutput()).toMatch(expected);
+		capture.restore();
 	});
 
 	test("fails plugin check when settings.json has legacy entry only", async () => {

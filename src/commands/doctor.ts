@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Command } from "commander";
@@ -18,18 +18,6 @@ interface CheckResult {
 	status: CheckStatus;
 	msg: string;
 }
-
-export const EXPECTED_SKILLS = [
-	"elnora-admin",
-	"elnora-agent",
-	"elnora-files",
-	"elnora-folders",
-	"elnora-orgs",
-	"elnora-platform",
-	"elnora-review",
-	"elnora-search",
-	"elnora-tasks",
-];
 
 /**
  * Run a check function, catching any thrown errors and reporting them as fail.
@@ -270,14 +258,15 @@ function checkSkillsInstalled(): CheckResult {
 			msg: "Skills installed       marketplace not registered — run 'elnora setup claude'",
 		};
 	}
-	const found = EXPECTED_SKILLS.filter((s) => existsSync(join(skillsDir, s, "SKILL.md")));
-	if (found.length === EXPECTED_SKILLS.length) {
-		return { status: "pass", msg: `Skills installed       ${found.length} skills` };
+	// The plugin has its own releases, so its folders say which skills belong to it.
+	const skills = readdirSync(skillsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+	const broken = skills.filter(({ name }) => !existsSync(join(skillsDir, name, "SKILL.md"))).map(({ name }) => name);
+	if (skills.length > 0 && broken.length === 0) {
+		return { status: "pass", msg: `Skills installed       ${skills.length} skills` };
 	}
-	const missing = EXPECTED_SKILLS.filter((s) => !found.includes(s));
 	return {
 		status: "fail",
-		msg: `Skills installed       ${found.length}/${EXPECTED_SKILLS.length} — missing: ${missing.join(", ")}`,
+		msg: `Skills installed       ${broken.length > 0 ? `without SKILL.md: ${broken.join(", ")}` : "none"} — update the plugin`,
 	};
 }
 

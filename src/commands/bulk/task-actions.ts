@@ -62,5 +62,5 @@ export const bulkTasksUnarchive = taskBulkCommand(
 		await ctx.client.post("task_unarchive", {}, { pathParams: { id: taskId } });
 		return { taskId, unarchived: true };
 	},
-	{ mcpScopes: ["tasks:write"] },
+	{ mcpScopes: ["tasks:read", "tasks:write"] },
 );

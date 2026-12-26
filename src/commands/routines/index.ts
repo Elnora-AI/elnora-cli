@@ -104,7 +104,7 @@ export const routinesUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = 
 	stdinField: "instructions",
 	inputSchema: updateInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["routines:write"] },
+	annotations: { mcpScopes: ["routines:read", "routines:write"] },
 
 	async execute(input, ctx) {
 		const { routineId, ...fields } = input;
@@ -212,7 +212,7 @@ export const routinesTakeOver: ElnoraCommand<RoutineIdInput> = {
 	description: "Take over a routine whose owner left the organization (Owner or Admin only)",
 	inputSchema: routineIdInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["routines:write"] },
+	annotations: { mcpScopes: ["routines:read", "routines:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.post("routine_take_over", undefined, { pathParams: { id: input.routineId } });

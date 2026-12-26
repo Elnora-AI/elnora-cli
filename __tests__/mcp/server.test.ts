@@ -176,6 +176,20 @@ describe("createElnoraServer", () => {
 		}
 	});
 
+	// The platform asks for both scopes on the routes of these commands.
+	test.each([
+		["files", ["files.update", "files.edit", "review.approve", "review.reject"]],
+		["files", ["bulk.reviewApprove", "bulk.reviewReject"]],
+		["tasks", ["tasks.update", "tasks.unarchive", "bulk.tasksUnarchive"]],
+		["routines", ["routines.update", "routines.takeOver"]],
+	])("a change of %s that needs read and write: %j", (scope, names) => {
+		const commands = buildRegistry().all();
+		for (const name of names) {
+			const command = commands.find((c) => c.name === name);
+			expect(command && resolveCommandScopes(command), name).toEqual([`${scope}:read`, `${scope}:write`]);
+		}
+	});
+
 	test("a command that returns nothing gives a success answer", async () => {
 		const command: ElnoraCommand = { ...makeTestCommand("test.silent", "test"), execute: async () => undefined };
 		command.annotations = { mcpScopes: [] };

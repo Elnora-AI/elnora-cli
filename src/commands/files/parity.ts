@@ -157,7 +157,7 @@ export const filesEdit: ElnoraCommand<z.infer<typeof editInput>> = {
 	stdinField: "ops",
 	inputSchema: editInput,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["files:write"] },
+	annotations: { mcpScopes: ["files:read", "files:write"] },
 	async execute(input, ctx) {
 		let ops: unknown = input.ops;
 		if (typeof ops === "string") {

@@ -29,7 +29,7 @@ function reviewBulkCommand(
 		description,
 		inputSchema,
 		outputSchema: z.any(),
-		annotations: { mcpScopes: ["files:write"] },
+		annotations: { mcpScopes: ["files:read", "files:write"] },
 
 		async execute(input, ctx) {
 			return runBulk({

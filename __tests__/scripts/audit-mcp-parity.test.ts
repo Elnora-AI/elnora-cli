@@ -183,6 +183,22 @@ describe("audit-mcp-parity", () => {
 			expect(tools[0].params).toEqual(["folderId", "items"]);
 		});
 
+		it("takes the actions of actionsOf() from the server's scope table", () => {
+			const src = `server.registerTool("elnora_design", { inputSchema: { action: z.enum(actionsOf("elnora_design")) } }, withGuard(...));`;
+			const table = `
+const TOOL_ACTION_SCOPES = {
+  elnora_design: {
+    get: ["design:read"],
+    update: ["design:write"],
+  },
+  elnora_models: {
+    list: ["models:read"],
+  },
+};`;
+			expect(parseMcpServerSource(src, table)[0].actions).toEqual(["get", "update"]);
+			expect(() => parseMcpServerSource(src, "")).toThrow("elnora_design");
+		});
+
 		it("extracts tool names from a registerTool() call", () => {
 			const src = `
 				server.registerTool(

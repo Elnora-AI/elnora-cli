@@ -12,7 +12,7 @@
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { z } from "zod";
 import { buildRegistry } from "../src/core/build-registry.js";
 
@@ -136,7 +136,8 @@ export function buildCliToolList(): ToolInfo[] {
 		});
 }
 
-export function parseMcpServerSource(src: string): ToolInfo[] {
+/** `scopeTable` is the source of the server's `scope-guard.ts`, where `actionsOf("tool")` takes its actions from. */
+export function parseMcpServerSource(src: string, scopeTable = ""): ToolInfo[] {
 	const tools: ToolInfo[] = [];
 	const toolRegex = /server\.registerTool\s*\(\s*"([^"]+)"\s*,\s*(\{[\s\S]*?\})\s*,\s*withGuard/g;
 
@@ -147,7 +148,7 @@ export function parseMcpServerSource(src: string): ToolInfo[] {
 		const descMatch = configBlock.match(/description:\s*(?:"((?:\\.|[^"\\])*)"|`([^`]*)`)/);
 		const description = (descMatch?.[1] ?? descMatch?.[2] ?? "").replace(/\\"/g, '"');
 		const params = extractInputSchemaParams(configBlock);
-		const actions = extractActionEnum(configBlock);
+		const actions = extractActionEnum(configBlock, scopeTable);
 		tools.push({ name, description, params: params.sort(), ...(actions.length > 0 ? { actions } : {}) });
 		match = toolRegex.exec(src);
 	}
@@ -155,7 +156,13 @@ export function parseMcpServerSource(src: string): ToolInfo[] {
 	return tools;
 }
 
-function extractActionEnum(configBlock: string): string[] {
+function extractActionEnum(configBlock: string, scopeTable: string): string[] {
+	const fromTable = /action:\s*z\.enum\(actionsOf\("([^"]+)"\)\)/.exec(configBlock);
+	if (fromTable) {
+		const actions = new RegExp(`\\n {2}${fromTable[1]}: \\{\\n([\\s\\S]*?)\\n {2}\\},`).exec(scopeTable);
+		if (!actions) throw new Error(`No action table for ${fromTable[1]} in the MCP server's scope-guard.ts.`);
+		return [...actions[1].matchAll(/^ {4}(\w+):/gm)].map((x) => x[1]);
+	}
 	const m = /action:\s*z\.enum\(\[([\s\S]*?)\]\)/.exec(configBlock);
 	if (!m) return [];
 	return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
@@ -191,9 +198,12 @@ function extractInputSchemaParams(configBlock: string): string[] {
 
 export function parseMcpServerSibling(rootDir: string): ToolInfo[] {
 	const tools: ToolInfo[] = [];
-	for (const file of walkTsFiles(rootDir)) {
+	const files = walkTsFiles(rootDir);
+	const table = files.find((file) => file.endsWith(`${sep}scope-guard.ts`));
+	const scopeTable = table ? readFileSync(table, "utf-8") : "";
+	for (const file of files) {
 		const src = readFileSync(file, "utf-8");
-		tools.push(...parseMcpServerSource(src));
+		tools.push(...parseMcpServerSource(src, scopeTable));
 	}
 	return tools;
 }

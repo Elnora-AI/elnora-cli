@@ -788,6 +788,15 @@ describe("Credential scrubbing", () => {
 
 		expect(sanitizeErrorMessage(escapedJson)).not.toContain("MySuperSecret99!");
 
+		// Double-quoted values ending in backslash and escaped-JSON values containing escaped quotes
+		const trailingBackslash = 'password="Regr3ssionPw\\" next=ok';
+		expect(scrub(trailingBackslash)).toBe("[REDACTED] next=ok");
+		expect(scrub(trailingBackslash, { isContent: true })).toBe('password="[REDACTED]" next=ok');
+		const escapedInnerQuote = '{\\"password\\":\\"p\\\\\\"wSecret99\\",\\"other\\":\\"ok\\"}';
+		expect(scrub(escapedInnerQuote)).not.toContain("wSecret99");
+		expect(scrub(escapedInnerQuote, { isContent: true })).not.toContain("wSecret99");
+		expect(scrub(escapedInnerQuote)).toContain('\\"other\\":\\"ok\\"');
+
 		// Short truncated PEM fragment (<8 base64 chars) and bare truncated header at EOF
 		expect(scrub("Intro\n-----BEGIN PRIVATE KEY-----\nMIIE")).toBe("Intro\n[REDACTED]");
 		expect(scrub("Intro\n-----BEGIN RSA PRIVATE KEY-----\n")).toBe("Intro\n[REDACTED]");

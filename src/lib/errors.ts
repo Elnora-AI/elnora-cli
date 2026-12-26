@@ -150,7 +150,7 @@ const SENSITIVE_QUERY_KEYS = new Set([
 	"awsaccesskeyid",
 ]);
 const SCRUB_KEY_VALUE_RE =
-	/(?<![A-Za-z0-9_.-])(\\?["']?)([A-Za-z0-9_.-]{0,64}(?:api[_-]?key|apikey|service[_-]?key|secret[_-]?(?:access[_-]?)?key(?:[_-]?base)?|access[_-]?key[_-]?id|(?:private|signing|encryption)[_-]?key|password|passwd|passphrase|secret|token)|authorization|set-cookie|cookie|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|signature)\1(\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(\[REDACTED\]|\\"(?:[^"\\\r\n]|\\[^"\r\n])+\\"|"(?:[^"\\\r\n]|\\.)+"|'[^'\r\n]+'|[^\s&,;)'"}\]]+)/gi;
+	/(?<![A-Za-z0-9_.-])(\\?["']?)([A-Za-z0-9_.-]{0,64}(?:api[_-]?key|apikey|service[_-]?key|secret[_-]?(?:access[_-]?)?key(?:[_-]?base)?|access[_-]?key[_-]?id|(?:private|signing|encryption)[_-]?key|password|passwd|passphrase|secret|token)|authorization|set-cookie|cookie|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|signature)\1(\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(\[REDACTED\]|\\"(?:[^"\\\r\n]|\\\\\\"|\\\\|\\[^"\\\r\n])+\\"|"(?:[^"\\\r\n]|\\.)+"|"[^"\r\n]+"|'[^'\r\n]+'|[^\s&,;)'"}\]]+)/gi;
 /** A value that no credential has: a literal of a programming language, a decimal, or a number below 1000. */
 const PLAIN_VALUE_RE = /^(?:none|null|nil|undefined|true|false|[+-]?(?:\d{1,3}|\d*\.\d+))$/i;
 /** A special token of a language model: [PAD], <mask>, CLS or "*". */

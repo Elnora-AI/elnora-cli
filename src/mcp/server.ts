@@ -79,7 +79,6 @@ const LEGACY_COMMAND_SCOPES: Record<string, readonly string[]> = {
 	"account.get": ["account:read"],
 	"account.update": ["account:write"],
 	"account.agreements": ["account:read"],
-	"account.acceptTerms": ["account:write"],
 	"api-keys.list": ["api-keys:read"],
 	"api-keys.getPolicy": ["api-keys:read"],
 	"audit.list": ["audit:read"],

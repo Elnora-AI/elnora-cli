@@ -116,7 +116,7 @@ elnora tasks send <task-id> --message "Focus on selectivity" --stream
 | `credits` | balance, notice, orders, top-up-options, billing-details, auto-top-up |
 | `limits` | get, me |
 | `orgs` | list, get, update, members, directory, billing, set-default, invitations, invitation-info, files, set-autotidy, sso, export-request, export-status, export-download |
-| `account` | get, update, agreements, accept-terms |
+| `account` | get, update, agreements |
 | `api-keys` | list, get-policy |
 | `audit` | list |
 | `feedback` | submit |

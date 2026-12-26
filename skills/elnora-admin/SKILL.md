@@ -147,11 +147,7 @@ $CLI --compact account agreements
 
 ### Accept Terms
 
-```bash
-$CLI --compact account accept-terms <DOCUMENT_VERSION_ID>
-```
-
-`<DOCUMENT_VERSION_ID>` is positional.
+Only the person can do this, in the web app.
 
 ### Delete Account
 
@@ -234,7 +230,6 @@ All commands in this skill are auto-registered as MCP tools. The mapping is `eln
 | `account get` | `elnora_account_get` |
 | `account update` | `elnora_account_update` |
 | `account agreements` | `elnora_account_agreements` |
-| `account accept-terms` | `elnora_account_acceptTerms` |
 | `audit list` | `elnora_audit_list` |
 | `feedback submit` | `elnora_feedback_submit` |
 | `health check` | `elnora_health_check` |

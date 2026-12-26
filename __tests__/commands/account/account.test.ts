@@ -1,5 +1,4 @@
 import { describe, expect, test, vi } from "vitest";
-import { accountAcceptTerms } from "../../../src/commands/account/accept-terms.js";
 import { accountAgreements } from "../../../src/commands/account/agreements.js";
 import { accountGet } from "../../../src/commands/account/get.js";
 import { registerAccountCommands } from "../../../src/commands/account/index.js";
@@ -109,28 +108,15 @@ describe("account.agreements", () => {
 });
 
 // ---------------------------------------------------------------------------
-// account.acceptTerms
-// ---------------------------------------------------------------------------
-
-describe("account.acceptTerms", () => {
-	test("has correct name and group", () => {
-		expect(accountAcceptTerms.name).toBe("account.acceptTerms");
-		expect(accountAcceptTerms.group).toBe("account");
-	});
-
-	test("calls POST user_agreement", async () => {
-		const ctx = mockContext({ postResult: {} });
-		await accountAcceptTerms.execute({ documentVersionId: "v1" }, ctx);
-		expect(ctx.client.post).toHaveBeenCalledWith("user_agreement", { documentVersionId: "v1" });
-	});
-});
-
-// ---------------------------------------------------------------------------
 // Registry
 // ---------------------------------------------------------------------------
 
 describe("registerAccountCommands", () => {
-	test("returns 4 API-callable commands (excludes admin-only and interactive-only routes)", () => {
-		expect(registerAccountCommands()).toHaveLength(4);
+	test("reads the legal documents but cannot accept them: only a person can, on the platform", () => {
+		expect(registerAccountCommands().map((command) => command.name)).toEqual([
+			"account.get",
+			"account.update",
+			"account.agreements",
+		]);
 	});
 });

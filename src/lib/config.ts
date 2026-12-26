@@ -252,7 +252,6 @@ export const ENDPOINTS: Record<string, string> = {
 	// Account & agreements
 	account_user: "/account/user/{id}",
 	user_agreements: "/userAgreement/userAgreements",
-	user_agreement: "/userAgreement/userAgreement",
 
 	// Health
 	health: "/health",

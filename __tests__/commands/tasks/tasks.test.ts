@@ -298,12 +298,17 @@ describe("tasks.send", () => {
 		);
 	});
 
-	test("filters out non-UUID strings from fileRefs", async () => {
+	test("refuses a file id that is not a UUID before anything is sent", async () => {
 		const ctx = mockContext({ postResult: {} });
-		await tasksSend.execute(
-			{ taskId: TASK_ID, message: "test", fileRefs: `${FILE_ID_1}, not-a-uuid, , ${FILE_ID_2}` },
-			ctx,
-		);
+		const fileRefs = `${FILE_ID_1}, not-a-uuid`;
+		await expect(tasksSend.execute({ taskId: TASK_ID, message: "test", fileRefs }, ctx)).rejects.toThrow("not-a-uuid");
+		await expect(tasksCreate.execute({ message: "test", fileRefs }, ctx)).rejects.toThrow("not-a-uuid");
+		expect(ctx.client.post).not.toHaveBeenCalled();
+	});
+
+	test("ignores empty parts of fileRefs", async () => {
+		const ctx = mockContext({ postResult: {} });
+		await tasksSend.execute({ taskId: TASK_ID, message: "test", fileRefs: `${FILE_ID_1}, , ${FILE_ID_2}` }, ctx);
 		expect(ctx.client.post).toHaveBeenCalledWith(
 			"task_messages",
 			{ content: "test", referencedFileIds: [FILE_ID_1, FILE_ID_2] },

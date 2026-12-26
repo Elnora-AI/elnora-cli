@@ -42,6 +42,12 @@ async function runSetup(platforms: PlatformName[], profileName: string): Promise
 
 	let anyFailed = false;
 	for (const platform of platforms) {
+		// Without a key, writing the config would replace a working one with an empty key.
+		if (platform !== "claude" && !apiKey) {
+			console.error(fail(`${platform}: no API key found. Run 'elnora auth login', then 'elnora setup ${platform}'.`));
+			anyFailed = true;
+			continue;
+		}
 		const setupFn = PLATFORM_SETUP[platform];
 		const success = await setupFn(apiKey ?? "");
 		if (!success) anyFailed = true;

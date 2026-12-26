@@ -9,17 +9,13 @@ import { addStandaloneCommands } from "./commands/standalone.js";
 import { buildRegistry } from "./core/build-registry.js";
 import { maybePrintBanner } from "./lib/banner.js";
 import { formatErrorForHuman, formatErrorPayload, getExitCode } from "./lib/errors.js";
+import { handlePipeError } from "./lib/pipe.js";
 import { registerUpdateCheck } from "./lib/update-check.js";
 
 // ---------------------------------------------------------------------------
 // Broken-pipe (EPIPE) safety + re-entry guarded crash handler
 // ---------------------------------------------------------------------------
 
-const handlePipeError = (err: NodeJS.ErrnoException) => {
-	if (err.code === "EPIPE") {
-		process.exit(0);
-	}
-};
 process.stdout.on("error", handlePipeError);
 process.stderr.on("error", handlePipeError);
 

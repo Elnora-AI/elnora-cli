@@ -231,6 +231,11 @@ describe("markdown format", () => {
 	});
 });
 
+test("CSV shows a nested value as JSON", () => {
+	const rows = [{ id: 1, member: { id: 7, name: "Ana" }, note: null }];
+	expect(formatOutput(rows, { format: "csv" }).trim()).toBe('id,member,note\n1,"{""id"":7,""name"":""Ana""}",');
+});
+
 describe("table hyperlinks (single-object view)", () => {
 	const saved: Record<string, string | undefined> = {};
 	beforeEach(() => {

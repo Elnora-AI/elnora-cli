@@ -429,6 +429,43 @@ describe("elnora run", () => {
 		expect(platform.routes()).toEqual([]);
 	});
 
+	test("a send whose answer is lost names the task, because the run may have started", async () => {
+		const platform = fakePlatform({
+			[SEND]: () => {
+				throw new TypeError("fetch failed");
+			},
+		});
+		const { err, exitCode } = await run(["--no-stream"]);
+		expect(platform.routes()).not.toContain(MESSAGES);
+		expect(err).toContain("Network error");
+		expect(exitCode).not.toBe(0);
+		expect(err).toContain(`Task ${TASK_ID} may still run.`);
+		expect(err).toContain(`elnora tasks cancel ${TASK_ID}`);
+	});
+
+	test("a refused send does not say that a task may run", async () => {
+		fakePlatform({ [SEND]: status(403) });
+		const { err, exitCode } = await run(["--no-stream"]);
+		expect(exitCode).toBe(1);
+		expect(err).not.toContain("may still run");
+	});
+
+	test("Ctrl+C names the task, writes the trace and ends with 130", async () => {
+		const trace = join(dir, "trace.json");
+		const before = process.listenerCount("SIGINT");
+		fakePlatform({
+			[MESSAGES]: () => {
+				process.emit("SIGINT", "SIGINT");
+				return saved("Done.");
+			},
+		});
+		const { err, exitCode } = await run(["--no-stream", "--trace-out", trace]);
+		expect(exitCode).toBe(130);
+		expect(err).toContain(`Task ${TASK_ID} may still run.`);
+		expect(JSON.parse(readFileSync(trace, "utf8"))).toMatchObject({ taskId: TASK_ID });
+		expect(process.listenerCount("SIGINT")).toBe(before);
+	});
+
 	describe("--download-outputs", () => {
 		let outDir: string;
 
@@ -438,6 +475,33 @@ describe("elnora run", () => {
 
 		const output = (id: string, fileName: string) => ({ fileId: id, fileName, referenceType: "output" });
 		const base = { [MESSAGES]: saved("Done."), [WHOAMI]: { scopes: ["*"] }, [ATTACHMENTS]: [] };
+
+		test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+			"a folder that cannot be made stops the command before a task is made",
+			async () => {
+				const parent = join(dir, "readonly");
+				mkdirSync(parent, { mode: 0o555 });
+				const platform = fakePlatform(base);
+				const { err, exitCode } = await run(["--no-stream", "--download-outputs", join(parent, "out")]);
+				expect(err).toContain("--download-outputs directory is not writable");
+				expect(exitCode).toBe(2);
+				expect(platform.routes()).toEqual([]);
+			},
+		);
+
+		test("the answer still comes out when the folder breaks during the run", async () => {
+			fakePlatform({
+				...base,
+				[TASK]: { fileReferences: [] },
+				[MESSAGES]: () => {
+					writeFileSync(outDir, "a file with the name of the folder");
+					return saved("The answer.");
+				},
+			});
+			const { out, exitCode } = await run(["--json", "--download-outputs", outDir]);
+			expect(JSON.parse(out)).toMatchObject({ content: "The answer.", failedDownloads: [{ fileName: outDir }] });
+			expect(exitCode).not.toBe(0);
+		});
 
 		/** Attach one local file with the text "original". */
 		async function runWithAttachment(routes: Record<string, unknown>, fileName = "protocol.md") {

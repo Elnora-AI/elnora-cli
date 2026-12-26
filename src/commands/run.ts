@@ -18,7 +18,9 @@ import {
 	formatErrorForHuman,
 	formatErrorPayload,
 	getExitCode,
+	NetworkError,
 	NotFoundError,
+	ServerError,
 	sanitizeErrorMessage,
 	scrub,
 	scrubData,
@@ -34,9 +36,10 @@ import {
 	writeContainedFileExclusiveSync,
 	writeFileAtomicNoFollowSync,
 } from "../lib/fs-safe.js";
+import { finishAfterClosedPipe } from "../lib/pipe.js";
 import { pollForResponse } from "../lib/poll.js";
 import { resolveApiKey } from "../lib/profiles.js";
-import { exitCodeOf, outcomeOf, type RunOutcome, withTaskStatus } from "../lib/run-outcome.js";
+import { exitCodeOf, metadataOf, outcomeOf, type RunOutcome, withTaskStatus } from "../lib/run-outcome.js";
 import { readStdin } from "../lib/stdin.js";
 import { resolveStreamAiServerUrl } from "../lib/stream.js";
 import { streamReply } from "../lib/stream-reply.js";
@@ -415,6 +418,7 @@ function validateOutputDirUpfront(dirPath: string): void {
 	const parsed = parse(resolved);
 	const segments = resolved.slice(parsed.root.length).split(sep).filter(Boolean);
 	let cur = parsed.root;
+	let existing = cur;
 	for (const seg of segments) {
 		cur = join(cur, seg);
 		try {
@@ -425,12 +429,18 @@ function validateOutputDirUpfront(dirPath: string): void {
 			if (!st.isDirectory()) {
 				throw new ValidationError(`--download-outputs path exists and is not a directory: '${cur}'.`);
 			}
+			existing = cur;
 		} catch (err) {
 			if (isErrnoCode(err, "ENOENT")) {
 				break;
 			}
 			throw err;
 		}
+	}
+	try {
+		accessSync(existing, fsConstants.W_OK);
+	} catch {
+		throw new ValidationError(`--download-outputs directory is not writable: '${existing}'.`);
 	}
 }
 
@@ -613,7 +623,7 @@ export async function downloadTaskOutputs(
 		? [...taskDetail.fileReferences]
 		: [];
 	// A file that the agent saved to the workspace is not in the task's own file list, only in its reply's sources.
-	const sources = (opts?.reply?.metadata as { sources?: unknown } | undefined)?.sources;
+	const { sources } = metadataOf(opts?.reply ?? {});
 	for (const source of (Array.isArray(sources) ? sources : []) as Record<string, unknown>[]) {
 		if (!source?.fileId || seenIds.has(String(source.fileId))) continue;
 		if (source.created === true || (await isWrittenByTask(client, String(source.fileId), taskId))) {
@@ -811,6 +821,20 @@ export function addRunCommand(program: Command): void {
 				printError(error);
 			};
 
+			finishAfterClosedPipe();
+			let messageSent = false;
+			const taskHint = () =>
+				`Task ${trace.taskId} may still run. Read it with: elnora tasks messages ${trace.taskId}. Stop it with: elnora tasks cancel ${trace.taskId}`;
+			const onSignal = (signal: NodeJS.Signals) => {
+				const exitCode = signal === "SIGINT" ? 130 : 143;
+				Object.assign(trace, { status: "cancelled", exitCode });
+				flushTrace();
+				if (messageSent) process.stderr.write(`\n${taskHint()}\n`);
+				process.exit(exitCode);
+			};
+			process.once("SIGINT", onSignal);
+			process.once("SIGTERM", onSignal);
+
 			try {
 				// 0. Validate local filesystem targets upfront before creating any remote task.
 				if (opts.traceOut) {
@@ -944,14 +968,21 @@ export function addRunCommand(program: Command): void {
 				trace.uploadedFiles = uploaded;
 
 				// 4. Send message
-				const sent = await client.post<Record<string, unknown>>(
-					"task_messages",
-					{
-						content: prompt,
-						...(uploaded.length > 0 ? { referencedFileIds: uploaded.map((u) => u.fileId) } : {}),
-					},
-					{ pathParams: { id: taskId } },
-				);
+				messageSent = true;
+				const sent = await client
+					.post<Record<string, unknown>>(
+						"task_messages",
+						{
+							content: prompt,
+							...(uploaded.length > 0 ? { referencedFileIds: uploaded.map((u) => u.fileId) } : {}),
+						},
+						{ pathParams: { id: taskId } },
+					)
+					.catch((err) => {
+						// Any other refusal is an answer: the message did not arrive.
+						messageSent = err instanceof NetworkError || err instanceof ServerError;
+						throw err;
+					});
 				const afterSeq = (sent?.sequence as number) ?? (sent?.sequenceNumber as number) ?? 0;
 
 				// 5. Stream or poll; the saved reply decides the text and the outcome
@@ -1055,7 +1086,12 @@ export function addRunCommand(program: Command): void {
 						attachments,
 						uploaded,
 						{ continuesTask: Boolean(opts.task), reply: finalMessage },
-					);
+					).catch((err) => ({
+						// The run is paid for, so its answer still comes out.
+						downloaded: [],
+						errors: [{ fileId: "", fileName: String(opts.downloadOutputs), error: sanitizeErrorMessage(err) }],
+						outputsMissing: true,
+					}));
 					downloaded = result.downloaded;
 					failedDownloads = [...unreadLists, ...result.errors];
 					outputsMissing = result.outputsMissing || unreadLists.length > 0;
@@ -1095,12 +1131,23 @@ export function addRunCommand(program: Command): void {
 				const code = getExitCode(error);
 				trace.status = code === 124 ? "timeout" : "failed";
 				trace.exitCode = code;
-				trace.error = formatErrorPayload(error);
+				const payload = formatErrorPayload(error);
+				const shown =
+					messageSent && !payload.suggestion?.includes(String(trace.taskId))
+						? new ElnoraError(error.message, {
+								code: payload.code,
+								suggestion: [payload.suggestion, taskHint()].filter(Boolean).join(" "),
+							})
+						: error;
+				trace.error = formatErrorPayload(shown);
 				const traceError = flushTrace();
 				if (traceError) process.stderr.write(`Warning: ${traceError.message}\n`);
 
-				printError(error);
+				printError(shown);
 				process.exit(code);
+			} finally {
+				process.off("SIGINT", onSignal);
+				process.off("SIGTERM", onSignal);
 			}
 		});
 	attachGlobalOptions(runCmd);

@@ -97,6 +97,24 @@ describe("elnora doctor", () => {
 		}
 	});
 
+	test("checks the profile that the user names, and exits 1 when a check fails", async () => {
+		const exitCodeBefore = process.exitCode;
+		vi.stubEnv("ELNORA_API_KEY", undefined);
+		vi.stubEnv("ELNORA_MCP_API_KEY", undefined);
+		const capture = captureStderr();
+		const program = new Command();
+		addDoctorCommand(program);
+		try {
+			await program.parseAsync(["node", "elnora", "doctor", "--profile", "uni"]);
+			expect(capture.getOutput()).toContain("Profile 'uni' not found");
+			expect(process.exitCode).toBe(1);
+		} finally {
+			capture.restore();
+			vi.unstubAllEnvs();
+			process.exitCode = exitCodeBefore;
+		}
+	});
+
 	test("renders three sections (CLI, Claude Code, MCP)", async () => {
 		const capture = captureStderr();
 		const program = new Command();

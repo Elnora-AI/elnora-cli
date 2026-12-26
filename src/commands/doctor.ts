@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
-import { attachGlobalOptions } from "../adapters/cli.js";
+import { attachGlobalOptions, resolveGlobalOptions } from "../adapters/cli.js";
 import { ElnoraApiClient } from "../lib/client.js";
 import { AI_SERVER_URL, MCP_URL, VERSION } from "../lib/config.js";
 import { detectAllInstalls, uninstallCommandFor } from "../lib/install-discovery.js";
@@ -54,13 +54,13 @@ async function checkApiReachable(): Promise<CheckResult> {
 	return { status: "fail", msg: `API unreachable       platform.elnora.ai (HTTP ${res.status})` };
 }
 
-async function checkAuthenticated(): Promise<CheckResult> {
-	const key = resolveApiKey();
+async function checkAuthenticated(profile: string): Promise<CheckResult> {
+	const key = resolveApiKey(profile);
 	const client = new ElnoraApiClient(key);
 	const count = await probeOrganizationCount(client);
 	return {
 		status: "pass",
-		msg: `Authenticated         profile: default (${count} organization${count === 1 ? "" : "s"} accessible)`,
+		msg: `Authenticated         profile: ${profile} (${count} organization${count === 1 ? "" : "s"} accessible)`,
 	};
 }
 
@@ -343,7 +343,8 @@ export function addDoctorCommand(program: Command): void {
 	const doctorCmd = program
 		.command("doctor")
 		.description("Check Elnora CLI configuration and connectivity")
-		.action(async () => {
+		.action(async (_opts, cmd: Command) => {
+			const profile = resolveGlobalOptions(cmd).profile ?? "default";
 			const color = isColorEnabled();
 			const ok = (msg: string) => (color ? `  ${pc.green("✓")} ${msg}` : `  ✓ ${msg}`);
 			const fail = (msg: string) => (color ? `  ${pc.red("✗")} ${msg}` : `  ✗ ${msg}`);
@@ -397,7 +398,7 @@ export function addDoctorCommand(program: Command): void {
 			console.error(section("CLI"));
 			const cliChecks = [
 				await runCheck(() => checkApiReachable()),
-				await runCheck(() => checkAuthenticated()),
+				await runCheck(() => checkAuthenticated(profile)),
 				await runCheck(() => checkVersionCurrent()),
 				await runCheck(() => checkConfigPermissions()),
 				await runCheck(() => checkAiServerReachable()),
@@ -433,6 +434,7 @@ export function addDoctorCommand(program: Command): void {
 			console.error("");
 
 			// ------ Summary ------
+			if (failed > 0) process.exitCode = 1;
 			// Report passed / skipped / warnings / failed separately so the score
 			// reflects what was actually verified and stays consistent across
 			// platforms (skips no longer masquerade as passes).

@@ -65,7 +65,7 @@ function toCsv(rows: Record<string, unknown>[]): string {
 		}
 	}
 	const csvEscape = (v: unknown): string => {
-		const raw = String(v ?? "");
+		const raw = cellString(v);
 		const s = typeof v !== "number" && /^[=+\-@\t\r\n]/.test(raw) ? `'${raw}` : raw;
 		return s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")
 			? `"${s.replace(/"/g, '""')}"`

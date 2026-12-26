@@ -38,7 +38,7 @@ export function exitCodeOf(outcome: RunOutcome): number {
 }
 
 /** A message's metadata, which the API sends as an object or as a JSON string. */
-function metadataOf(message: Record<string, unknown>): Record<string, unknown> {
+export function metadataOf(message: Record<string, unknown>): Record<string, unknown> {
 	let meta = message.metadata;
 	if (typeof meta === "string") {
 		try {

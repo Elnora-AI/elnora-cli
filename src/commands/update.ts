@@ -140,8 +140,16 @@ async function installBinaryUpdate(latest: string): Promise<void> {
 			const installDir = process.env.ELNORA_INSTALL_DIR ?? join(process.env.HOME ?? "", ".local", "bin");
 			mkdirSync(installDir, { recursive: true });
 			const dest = join(installDir, "elnora");
-			copyFileSync(join(tmp, target), dest);
-			chmodSync(dest, 0o755);
+			// Put the new file in place of the old one. Writing into the program that runs fails on Linux, and
+			// macOS then kills every later start.
+			const next = `${dest}.new-${process.pid}`;
+			try {
+				copyFileSync(join(tmp, target), next);
+				chmodSync(next, 0o755);
+				renameSync(next, dest);
+			} finally {
+				rmSync(next, { force: true });
+			}
 		}
 
 		const done = color ? `${pc.green("✓")} Updated to v${latest}` : `✓ Updated to v${latest}`;

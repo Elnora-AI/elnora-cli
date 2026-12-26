@@ -1,6 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+	copyFileSync,
+	linkSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -89,6 +99,23 @@ describe("binary self-update", () => {
 		expect(process.exitCode).toBe(1);
 		expect(readdirSync(testDir)).toEqual([]);
 	});
+
+	test.skipIf(process.platform === "win32")(
+		"puts the new program in place and never writes into the old one",
+		async () => {
+			const bin = join(testDir, "bin");
+			mkdirSync(bin);
+			writeFileSync(join(bin, "elnora"), "old");
+			// A second name for the old file shows whether somebody wrote into it.
+			linkSync(join(bin, "elnora"), join(testDir, "running"));
+			vi.mocked(copyFileSync).mockImplementation((_from, to) => writeFileSync(to, "new"));
+			mockDownloads(() => new Response(digest));
+			await runUpdate();
+			expect(readFileSync(join(bin, "elnora"), "utf8")).toBe("new");
+			expect(readFileSync(join(testDir, "running"), "utf8")).toBe("old");
+			expect(readdirSync(bin)).toEqual(["elnora"]);
+		},
+	);
 
 	test("extracts a verified archive from a private, randomly named directory", async () => {
 		let stagingDirs: string[] = [];

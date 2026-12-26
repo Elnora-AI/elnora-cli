@@ -9,8 +9,8 @@ import type { CommandRegistry } from "../core/registry.js";
 import { resolveApiKey } from "../lib/profiles.js";
 import { createElnoraServer } from "./server.js";
 
-export async function startStdioServer(registry: CommandRegistry): Promise<void> {
-	const apiKey = resolveApiKey();
+export async function startStdioServer(registry: CommandRegistry, profileName?: string): Promise<void> {
+	const apiKey = resolveApiKey(profileName);
 	const getContext = () => ({
 		apiKey,
 		clientId: "stdio",

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
+import { fileNameOf } from "../../lib/client.js";
 import {
 	bulkConcurrencyInput,
 	bulkDryRunInput,
@@ -30,16 +31,6 @@ function safeBaseName(raw: string | undefined, fallback: string): string {
 		.join("")
 		.trim();
 	return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : fallback;
-}
-
-function contentDispositionName(contentDisposition: string | null): string | undefined {
-	const match = contentDisposition?.match(/filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i);
-	if (!match) return undefined;
-	try {
-		return decodeURIComponent(match[1].replace(/"$/, ""));
-	} catch {
-		return match[1].replace(/"$/, "");
-	}
 }
 
 function uniqueName(preferred: string, fileId: string, outDir: string, used: Set<string>): string {
@@ -80,7 +71,7 @@ export const bulkFilesDownload: ElnoraCommand<Input> = {
 				const { bytes, contentType, contentDisposition } = await ctx.client.getBytes("file_download", {
 					pathParams: { id: fileId },
 				});
-				const preferred = safeBaseName(contentDispositionName(contentDisposition), fileId);
+				const preferred = safeBaseName(fileNameOf(contentDisposition), fileId);
 				const fileName = uniqueName(preferred, fileId, input.outDir, usedNames);
 				const savedTo = join(input.outDir, fileName);
 				writeFileSync(savedTo, bytes, { flag: "wx" });

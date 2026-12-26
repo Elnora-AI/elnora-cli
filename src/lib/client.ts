@@ -58,6 +58,23 @@ function isLoopbackUrl(url: string): boolean {
  * - HTTPS required for all remote hosts; plaintext HTTP permitted ONLY for loopback
  *   addresses (localhost, 127.0.0.1, [::1]) for local development
  */
+/**
+ * The file name in a Content-Disposition header. `filename*` holds the real name. A plain `filename` beside it
+ * has "_" for every letter outside ASCII.
+ */
+export function fileNameOf(contentDisposition: string | null | undefined): string | undefined {
+	const encoded = contentDisposition?.match(/filename\*\s*=\s*UTF-8''([^;\s]+)/i)?.[1];
+	if (encoded) {
+		try {
+			return decodeURIComponent(encoded);
+		} catch {
+			// Not valid: use the plain name.
+		}
+	}
+	const plain = contentDisposition?.match(/filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\r\n]+))/i);
+	return plain?.[1]?.replace(/\\(.)/g, "$1") ?? plain?.[2]?.trim();
+}
+
 export function validateBaseUrl(url: string): URL {
 	let parsed: URL;
 	try {

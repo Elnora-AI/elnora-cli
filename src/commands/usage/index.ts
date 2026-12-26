@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { z } from "zod";
 import type { CommandContext, ElnoraCommand } from "../../core/command.js";
+import { fileNameOf } from "../../lib/client.js";
 import { ValidationError } from "../../lib/errors.js";
 import type { OutputFormat } from "../../lib/output.js";
 
@@ -23,17 +24,6 @@ function parseQueryJson(value: string): Record<string, unknown> {
 	return parsed as Record<string, unknown>;
 }
 
-function csvFileName(contentDisposition: string | null): string | undefined {
-	const match = contentDisposition?.match(/filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i);
-	if (!match) return undefined;
-	const raw = match[1].replace(/"$/, "");
-	try {
-		return basename(decodeURIComponent(raw));
-	} catch {
-		return basename(raw);
-	}
-}
-
 async function fetchCsv(
 	ctx: CommandContext,
 	endpoint: string,
@@ -45,7 +35,8 @@ async function fetchCsv(
 		queryParams,
 		maxBytes: ctx.mode === "mcp" ? maxInlineMcpBytes : undefined,
 	});
-	const fileName = csvFileName(contentDisposition);
+	const name = fileNameOf(contentDisposition);
+	const fileName = name && basename(name);
 	if (exceededLimit || (ctx.mode === "mcp" && bytes.byteLength > maxInlineMcpBytes)) {
 		return {
 			fileName,

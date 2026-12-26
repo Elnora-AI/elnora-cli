@@ -4,7 +4,7 @@
  */
 
 import type { Command } from "commander";
-import { attachGlobalOptions } from "../../adapters/cli.js";
+import { attachGlobalOptions, resolveGlobalOptions } from "../../adapters/cli.js";
 import type { CommandRegistry } from "../../core/registry.js";
 
 function requireEnv(name: string): string {
@@ -26,10 +26,10 @@ export function addMcpCommands(program: Command, registry: CommandRegistry): voi
 		.option("--stdio", "stdio transport (for local MCP clients)")
 		.option("--port <port>", "HTTP port", process.env.PORT ?? "3000")
 		.option("--host <host>", "HTTP bind address (default: 127.0.0.1)", process.env.HOST ?? "127.0.0.1")
-		.action(async (opts) => {
+		.action(async (opts, command: Command) => {
 			if (opts.stdio) {
 				const { startStdioServer } = await import("../../mcp/stdio-server.js");
-				await startStdioServer(registry);
+				await startStdioServer(registry, resolveGlobalOptions(command).profile);
 			} else {
 				const { startHttpServer } = await import("../../mcp/http-server.js");
 				await startHttpServer(registry, {

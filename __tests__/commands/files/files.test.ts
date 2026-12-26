@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { buildProgram, zodToCommanderOptions } from "../../../src/adapters/cli.js";
+import { bulkFilesDownload } from "../../../src/commands/bulk/files-download.js";
 import { filesArchive } from "../../../src/commands/files/archive.js";
 import { filesCommit } from "../../../src/commands/files/commit.js";
 import { filesConfirmUpload } from "../../../src/commands/files/confirm-upload.js";
@@ -37,6 +38,7 @@ import { filesVersions } from "../../../src/commands/files/versions.js";
 import { filesWorkingCopy } from "../../../src/commands/files/working-copy.js";
 import type { CommandContext } from "../../../src/core/command.js";
 import { CommandRegistry } from "../../../src/core/registry.js";
+import { fileNameOf } from "../../../src/lib/client.js";
 import { ValidationError } from "../../../src/lib/errors.js";
 import { captureOutput, fakePlatform } from "../fake-platform.js";
 
@@ -391,6 +393,45 @@ describe("files.download", () => {
 			content: raw.toString("base64"),
 			sizeBytes: raw.byteLength,
 		});
+	});
+});
+
+describe("the file name of a download", () => {
+	// The first header is what ASP.NET sends for "β-actin 10µM.csv".
+	test.each([
+		[`attachment; filename="_-actin 10_M.csv"; filename*=UTF-8''%CE%B2-actin%2010%C2%B5M.csv`, "β-actin 10µM.csv"],
+		[`attachment; filename="a;b.csv"; filename*=UTF-8''a%3Bb.csv`, "a;b.csv"],
+		['attachment; filename="a;b.csv"', "a;b.csv"],
+		['attachment; filename="say \\"hi\\".txt"', 'say "hi".txt'],
+		['attachment; filename="50%.csv"', "50%.csv"],
+		["attachment; filename=plain.txt; size=3", "plain.txt"],
+		[`attachment; filename*=UTF-8''%E0%A4%A; filename="fallback.txt"`, "fallback.txt"],
+		["attachment", undefined],
+		[null, undefined],
+	])("%s", (header, name) => {
+		expect(fileNameOf(header)).toBe(name);
+	});
+
+	test("bulk files-download saves two Greek names under their own names", async () => {
+		const outDir = mkdtempSync(join(tmpdir(), "elnora-names-"));
+		try {
+			const names = ["α.txt", "β.txt"];
+			const getBytes = vi.fn(async () => {
+				const name = names.shift() ?? "";
+				const contentDisposition = `attachment; filename="_.txt"; filename*=UTF-8''${encodeURIComponent(name)}`;
+				return { bytes: Buffer.from(name), contentType: "text/plain", contentDisposition };
+			});
+			const input = bulkFilesDownload.inputSchema.parse({
+				fileIds: `${FILE_ID},22222222-2222-4222-8222-222222222222`,
+				outDir,
+				concurrency: 1,
+			});
+			const ctx = mockContext({});
+			await bulkFilesDownload.execute(input, { ...ctx, client: { ...ctx.client, getBytes } as never });
+			expect(readdirSync(outDir).sort()).toEqual(["α.txt", "β.txt"]);
+		} finally {
+			rmSync(outDir, { recursive: true, force: true });
+		}
 	});
 });
 

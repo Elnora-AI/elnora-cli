@@ -23,6 +23,7 @@ import {
 	downloadTaskOutputs,
 	isSensitiveWorkdirFile,
 	uploadLocalFile,
+	uploadNames,
 	validateOutputFileName,
 	writeTraceFileSafely,
 } from "../../src/commands/run.js";
@@ -36,6 +37,10 @@ const SEND = `POST /tasks/${TASK_ID}/messages`;
 const TASK = `GET /tasks/${TASK_ID}`;
 const ATTACHMENTS = `GET /tasks/${TASK_ID}/attachments`;
 const WHOAMI = "GET /auth/whoami";
+const UPLOAD = {
+	"POST /files/upload": { fileId: "f1", versionId: "v1", uploadUrl: "https://bucket.s3.amazonaws.com/x" },
+	"POST /files/f1/upload/confirm": {},
+};
 
 describe("elnora run", () => {
 	const exitCodeBefore = process.exitCode;
@@ -348,6 +353,70 @@ describe("elnora run", () => {
 		fakePlatform({ [MESSAGES]: saved("Done.") });
 		const { err } = await run(["--no-stream", "--workdir", workdir]);
 		expect(err).toContain("because the name looks like a secret: client_secret[2J.csv.");
+	});
+
+	const uploads = (platform: ReturnType<typeof fakePlatform>) =>
+		platform.requests.filter((r) => r.route === "POST /files/upload").map((r) => r.body);
+
+	test("skips the --workdir files that Elnora cannot take, before anything is sent", async () => {
+		vi.spyOn(ElnoraApiClient.prototype, "putPresignedBytes").mockResolvedValue();
+		const workdir = join(dir, "inputs");
+		mkdirSync(workdir);
+		writeFileSync(join(workdir, "__init__.py"), "");
+		writeFileSync(join(workdir, "setup.exe"), "MZ");
+		writeFileSync(join(workdir, "plate.csv"), "a,b");
+		const platform = fakePlatform({ [MESSAGES]: saved("Done."), ...UPLOAD });
+		const { err, exitCode } = await run(["--no-stream", "--workdir", workdir]);
+		expect(err).toContain("because the file is empty: __init__.py.\n");
+		expect(err).toContain("because Elnora does not accept files of this type: setup.exe.\n");
+		expect(uploads(platform)).toMatchObject([{ fileName: "plate.csv" }]);
+		expect(exitCode).toBe(0);
+	});
+
+	test.each([
+		["empty.csv", "", "Cannot attach empty 0-byte file 'empty.csv'."],
+		["setup.exe", "MZ", "Elnora does not accept files of this type: 'setup.exe'."],
+	])("refuses --attach %s before a task is made", async (name, text, message) => {
+		writeFileSync(join(dir, name), text);
+		const platform = fakePlatform({});
+		const { err, exitCode } = await run(["--no-stream", "--attach", join(dir, name)]);
+		expect(err).toContain(message);
+		expect(exitCode).toBe(2);
+		expect(platform.routes()).toEqual([]);
+	});
+
+	test("files with the same name keep their folder in the name, and stderr says so", async () => {
+		vi.spyOn(ElnoraApiClient.prototype, "putPresignedBytes").mockResolvedValue();
+		const workdir = join(dir, "inputs");
+		for (const plate of ["plate1", "plate2"]) {
+			mkdirSync(join(workdir, plate), { recursive: true });
+			writeFileSync(join(workdir, plate, "data.csv"), plate);
+		}
+		writeFileSync(join(workdir, "notes.md"), "x");
+		const platform = fakePlatform({ [MESSAGES]: saved("Done."), ...UPLOAD });
+		const { err } = await run(["--no-stream", "--workdir", workdir]);
+		const names = uploads(platform).map((body) => body.fileName);
+		expect(names).toEqual(["notes.md", "plate1_data.csv", "plate2_data.csv"]);
+		expect(err).toMatch(/Attached .*plate2.data\.csv as plate2_data\.csv/);
+		expect(err).not.toContain("notes.md");
+	});
+
+	test("a file named by --attach and found in --workdir is sent once", async () => {
+		vi.spyOn(ElnoraApiClient.prototype, "putPresignedBytes").mockResolvedValue();
+		const workdir = realpathSync(dir);
+		const file = join(workdir, "plate.csv");
+		writeFileSync(file, "a,b");
+		const platform = fakePlatform({ [MESSAGES]: saved("Done."), ...UPLOAD });
+		await run(["--no-stream", "--attach", file, "--attach", file, "--workdir", workdir]);
+		expect(uploads(platform)).toMatchObject([{ fileName: "plate.csv" }]);
+	});
+
+	test.each(["30m", "60s", "1e", "10.5"])("refuses --timeout %s instead of guessing", async (value) => {
+		const platform = fakePlatform({});
+		const { err, exitCode } = await run(["--no-stream", "--timeout", value]);
+		expect(err).toContain("whole number of seconds");
+		expect(exitCode).toBe(2);
+		expect(platform.routes()).toEqual([]);
 	});
 
 	describe("--download-outputs", () => {
@@ -805,6 +874,23 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 			"sample.csv",
 			"secretion_assay.csv",
 		]);
+	});
+
+	test.each([
+		[
+			["/a/x/d.csv", "/b/x/d.csv"],
+			["a_x_d.csv", "b_x_d.csv"],
+		],
+		[
+			["/w/p1/d.csv", "/w/p2/D.csv", "/w/p1_d.csv"],
+			["w_p1_d.csv", "p2_D.csv", "w_p1_d-2.csv"],
+		],
+		[
+			["C:\\w\\p1\\d.csv", "C:\\w\\p2\\d.csv"],
+			["p1_d.csv", "p2_d.csv"],
+		],
+	])("uploadNames %j", (paths, expected) => {
+		expect(uploadNames(paths)).toEqual(expected);
 	});
 
 	test("collectFilesFromDir rejects symlinked workdir root and enforces file-count and byte caps", () => {

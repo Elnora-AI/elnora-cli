@@ -696,7 +696,8 @@ function scrubDataInternal(obj: unknown, options: ScrubOptions | undefined, seen
 		const result: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(rec)) {
 			const scrubbedKey = scrub(k, options);
-			if (options?.rawFields?.includes(k)) {
+			// A paging marker looks like a key, and the next page needs it whole.
+			if (options?.rawFields?.includes(k) || k === "nextCursor") {
 				result[k] = v;
 			} else if (isSensitiveObjectKey(k)) {
 				const holdsText = v !== undefined && v !== null && typeof v !== "boolean" && typeof v !== "number";

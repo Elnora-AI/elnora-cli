@@ -84,9 +84,11 @@ export interface CollectedModelCalls {
 	pagesFetched: number;
 }
 
+type SkipReason = "secret" | "hardlink" | "empty" | "blocked";
+
 export interface CollectWorkdirOptions {
-	/** Called for every file that stays out because it looks like a secret or has hard links. */
-	onSkip?: (path: string, reason: "secret" | "hardlink") => void;
+	/** Called for every file that stays out. */
+	onSkip?: (path: string, reason: SkipReason) => void;
 	maxFiles?: number;
 	maxFileBytes?: number;
 	maxTotalBytes?: number;
@@ -261,9 +263,9 @@ export function collectFilesFromDir(dir: string, opts?: CollectWorkdirOptions): 
 				if (relDir === ".config/gcloud" || relDir === "config/gcloud") continue;
 				walk(full);
 			} else if (st.isFile()) {
-				const isSecret = isSensitiveWorkdirFile(entry.name);
-				if (isSecret || st.nlink > 1) {
-					opts?.onSkip?.(relative(realRoot, full), isSecret ? "secret" : "hardlink");
+				const reason = skipReason(entry.name, st);
+				if (reason) {
+					opts?.onSkip?.(relative(realRoot, full), reason);
 					continue;
 				}
 				const realFile = realpathSync(full);
@@ -290,6 +292,40 @@ export function collectFilesFromDir(dir: string, opts?: CollectWorkdirOptions): 
 
 	walk(realRoot);
 	return files.sort();
+}
+
+function skipReason(name: string, file: { size: number; nlink: number }): SkipReason | undefined {
+	if (isSensitiveWorkdirFile(name)) return "secret";
+	if (file.nlink > 1) return "hardlink";
+	if (isHazardFilename(name)) return "blocked";
+	return file.size === 0 ? "empty" : undefined;
+}
+
+/**
+ * The name that each file gets on the platform. The agent opens an attached file by its name, so files with the
+ * same name also get the names of their folders: `plate1_data.csv` and `plate2_data.csv`.
+ */
+export function uploadNames(paths: readonly string[]): string[] {
+	const nameAt = (path: string, folders: number) =>
+		path
+			.split(/[\\/]/)
+			.filter(Boolean)
+			.slice(-1 - folders)
+			.join("_");
+	const names = paths.map((path) => nameAt(path, 0));
+	const count = (name: string) => names.filter((other) => other.toLowerCase() === name.toLowerCase()).length;
+	for (let folders = 1; folders <= 5 && names.some((name) => count(name) > 1); folders++) {
+		const same = names.map((name) => count(name) > 1);
+		for (const [i, path] of paths.entries()) if (same[i]) names[i] = nameAt(path, folders);
+	}
+	// "p1/d.csv" and "p1_d.csv" still share a name.
+	const taken = new Set<string>();
+	return names.map((name) => {
+		let unique = name;
+		for (let n = 2; taken.has(unique.toLowerCase()); n++) unique = name.replace(/(\.[^.]*)?$/, `-${n}$1`);
+		taken.add(unique.toLowerCase());
+		return unique;
+	});
 }
 
 /**
@@ -652,7 +688,7 @@ async function isWrittenByTask(client: Pick<ElnoraApiClient, "get">, id: string,
 export async function uploadLocalFile(
 	client: Pick<ElnoraApiClient, "post" | "putPresignedBytes">,
 	localPath: string,
-	opts: { folderId?: string; enforceSecretDenylist?: boolean },
+	opts: { folderId?: string; enforceSecretDenylist?: boolean; uploadName?: string },
 ): Promise<UploadedArtifact> {
 	const safePath = assertNoSymlinkSegments(localPath, { allowMissingLeaf: false, label: "--attach" });
 	const fileName = basename(safePath);
@@ -673,7 +709,7 @@ export async function uploadLocalFile(
 	const { folderId } = opts;
 	const endpoint = folderId ? "folder_upload" : "file_upload";
 	const body: Record<string, unknown> = {
-		fileName,
+		fileName: opts.uploadName ?? fileName,
 		contentType: mime,
 		fileSizeBytes: bytes.byteLength,
 		...(folderId ? { folderId } : {}),
@@ -699,7 +735,7 @@ export async function uploadLocalFile(
 	return {
 		fileId,
 		versionId,
-		fileName,
+		fileName: opts.uploadName ?? fileName,
 		localPath: safePath,
 		sizeBytes: bytes.byteLength,
 		sha256: sha256(bytes),
@@ -794,23 +830,33 @@ export function addRunCommand(program: Command): void {
 					if (st.nlink > 1) {
 						throw new ValidationError(`Refusing hardlinked --attach file (nlink=${st.nlink} > 1): '${rawAttach}'.`);
 					}
+					if (st.size === 0) throw new ValidationError(`Cannot attach empty 0-byte file '${basename(safePath)}'.`);
+					if (isHazardFilename(basename(safePath))) {
+						throw new ValidationError(`Elnora does not accept files of this type: '${basename(safePath)}'.`);
+					}
 					explicitAttachPaths.push(safePath);
 				}
-				const skipped = { secret: [] as string[], hardlink: [] as string[] };
+				const skipped: Record<SkipReason, string[]> = { secret: [], hardlink: [], empty: [], blocked: [] };
 				const workdirPaths = opts.workdir
 					? collectFilesFromDir(opts.workdir as string, { onSkip: (path, reason) => skipped[reason].push(path) })
 					: [];
-				const reportSkipped = (paths: string[], why: string, advice: string) => {
+				const reportSkipped = (paths: string[], why: string, advice = "") => {
 					if (paths.length === 0) return;
 					process.stderr.write(
-						`Not attached from --workdir, because ${why}: ${stripControlChars(paths.join(", "))}. ${advice}\n`,
+						`Not attached from --workdir, because ${why}: ${stripControlChars(paths.join(", "))}. ${advice}`
+							.trimEnd()
+							.concat("\n"),
 					);
 				};
 				reportSkipped(skipped.secret, "the name looks like a secret", "Use --attach for a file that is safe to send.");
 				reportSkipped(skipped.hardlink, "the file has hard links", "Attach a copy of it instead.");
+				reportSkipped(skipped.empty, "the file is empty");
+				reportSkipped(skipped.blocked, "Elnora does not accept files of this type");
 				const attachItems = [
-					...explicitAttachPaths.map((path) => ({ path, fromWorkdir: false })),
-					...workdirPaths.map((path) => ({ path, fromWorkdir: true })),
+					...[...new Set(explicitAttachPaths)].map((path) => ({ path, fromWorkdir: false })),
+					...workdirPaths
+						.filter((path) => !explicitAttachPaths.includes(path))
+						.map((path) => ({ path, fromWorkdir: true })),
 				];
 
 				// 1. Resolve prompt text
@@ -845,9 +891,9 @@ export function addRunCommand(program: Command): void {
 					throw new ValidationError(`--title exceeds ${MAX_TITLE_CHARS} characters (got ${givenTitle.length}).`);
 				}
 
-				const timeoutSec = Number.parseInt(String(opts.timeout ?? "1800"), 10);
-				if (!Number.isFinite(timeoutSec) || timeoutSec < 10 || timeoutSec > 86_400) {
-					throw new ValidationError("--timeout must be between 10 and 86400 seconds.");
+				const timeoutSec = Number(opts.timeout ?? 1800);
+				if (!Number.isInteger(timeoutSec) || timeoutSec < 10 || timeoutSec > 86_400) {
+					throw new ValidationError("--timeout must be a whole number of seconds between 10 and 86400.");
 				}
 				const timeoutMs = timeoutSec * 1000;
 
@@ -880,13 +926,18 @@ export function addRunCommand(program: Command): void {
 
 				// 3. Upload validated --attach / --workdir inputs
 				const uploaded: UploadedArtifact[] = [];
-				for (const item of attachItems) {
+				const names = uploadNames(attachItems.map((item) => item.path));
+				for (const [i, item] of attachItems.entries()) {
+					if (names[i] !== basename(item.path)) {
+						process.stderr.write(`${stripControlChars(`Attached ${item.path} as ${names[i]}`)}\n`);
+					}
 					// No task id here: the platform would file the upload as an output of the task. The message below
 					// names the files in referencedFileIds, which links them as inputs.
 					uploaded.push(
 						await uploadLocalFile(client, item.path, {
 							folderId: opts.folder as string | undefined,
 							enforceSecretDenylist: item.fromWorkdir,
+							uploadName: names[i],
 						}),
 					);
 				}

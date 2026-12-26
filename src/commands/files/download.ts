@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
+import { fileNameOf } from "../../lib/client.js";
 import type { OutputFormat } from "../../lib/output.js";
 import { deliverFile, inlineLimit, outputFileInput } from "./_raw-output.js";
 
@@ -30,21 +31,12 @@ export const filesDownload: ElnoraCommand<Input> = {
 			pathParams: { id: input.fileId },
 			maxBytes: inlineLimit(ctx),
 		});
-		const match = file.contentDisposition?.match(/filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i);
-		let fileName: string | undefined;
-		if (match) {
-			const rawName = match[1].replace(/"$/, "");
-			try {
-				fileName = basename(decodeURIComponent(rawName));
-			} catch {
-				fileName = basename(rawName);
-			}
-		}
+		const name = fileNameOf(file.contentDisposition);
 
 		return deliverFile(
 			ctx,
 			{ fileId: input.fileId },
-			{ ...file, fileName },
+			{ ...file, fileName: name && basename(name) },
 			{
 				outputFile: input.outputFile,
 				encoding: input.encoding,

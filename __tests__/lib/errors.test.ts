@@ -185,6 +185,11 @@ describe("formatErrorForHuman", () => {
 	});
 });
 
+test("a paging marker stays whole, because the next page needs it", () => {
+	const nextCursor = Buffer.from("638712345678901234|3f2b8c1e-7a4d-4e5f-9b6a-1c2d3e4f5a6b").toString("base64");
+	expect(scrubData({ hasMore: true, nextCursor })).toEqual({ hasMore: true, nextCursor });
+});
+
 describe("Credential scrubbing", () => {
 	test("scrubs elnora_live_ tokens", () => {
 		const input = "key is elnora_live_orgA_abcdefgh12345678";

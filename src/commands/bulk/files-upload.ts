@@ -64,7 +64,17 @@ export const bulkFilesUpload: ElnoraCommand<Input> = {
 		"Upload many local files with bounded concurrency, recursive directory support, hazard checks, MIME detection, and upload confirmation",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:write"] },
+	annotations: {
+		usesLocalFilesystem: true,
+		hostedMcpExcluded: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/files/upload" },
+		additionalApiRoutes: [
+			{ method: "POST", path: "/folders/{id}/files/upload" },
+			{ method: "POST", path: "/files/{id}/upload/confirm" },
+		],
+		sensitiveParams: ["filePaths"],
+	},
 
 	async execute(input, ctx) {
 		const hasPaths = input.filePaths !== undefined;

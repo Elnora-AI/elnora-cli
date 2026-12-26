@@ -14,7 +14,13 @@ export const orgsInvitationInfo: ElnoraCommand<Input> = {
 	description: "Get information about an invitation by token",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: [],
+		apiRoute: { method: "GET", path: "/invitations/{token}" },
+		sensitiveParams: ["token"],
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("invitation_info", {

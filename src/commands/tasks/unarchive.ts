@@ -14,7 +14,11 @@ export const tasksUnarchive: ElnoraCommand<Input> = {
 	description: "Unarchive a task so it reappears in the default task list",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["tasks:write"],
+		apiRoute: { method: "POST", path: "/tasks/{id}/unarchive" },
+	},
 
 	async execute(input, ctx) {
 		await ctx.client.post("task_unarchive", {}, { pathParams: { id: input.taskId } });

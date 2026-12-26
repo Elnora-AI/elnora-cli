@@ -14,7 +14,12 @@ export const filesGet: ElnoraCommand<Input> = {
 	description: "Get details of a specific file",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/{id}" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("file", {

@@ -31,7 +31,12 @@ export const tasksCreate: ElnoraCommand<Input> = {
 	stdinField: "message",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["tasks:write"] },
+	annotations: {
+		mcpScopes: ["tasks:write"],
+		apiRoute: { method: "POST", path: "/tasks" },
+		additionalApiRoutes: [{ method: "POST", path: "/tasks/{id}/messages" }],
+		sensitiveParams: ["title", "message"],
+	},
 
 	async execute(input, ctx) {
 		const result = (await ctx.client.post("tasks", {

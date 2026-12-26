@@ -19,7 +19,12 @@ export const tasksWithdrawQueued: ElnoraCommand<z.infer<typeof withdrawQueuedInp
 	description: "Withdraw a queued follow-up message before the agent processes it",
 	inputSchema: withdrawQueuedInput,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true, idempotentHint: true, mcpScopes: ["tasks:write", "messages:write"] },
+	annotations: {
+		destructiveHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:write", "messages:write"],
+		apiRoute: { method: "DELETE", path: "/tasks/{id}/queued-messages/{queuedId}" },
+	},
 	async execute(input, ctx) {
 		await ctx.client.del("task_queued_message", { pathParams: { id: input.taskId, queuedId: input.queuedId } });
 		return { withdrawn: true, taskId: input.taskId, queuedId: input.queuedId };
@@ -38,7 +43,12 @@ export const tasksDeleteAttachment: ElnoraCommand<z.infer<typeof deleteAttachmen
 	description: "Remove an attachment from a task",
 	inputSchema: deleteAttachmentInput,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true, idempotentHint: true, mcpScopes: ["tasks:write", "files:write"] },
+	annotations: {
+		destructiveHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:write", "files:write"],
+		apiRoute: { method: "DELETE", path: "/tasks/{id}/attachments/{aid}" },
+	},
 	async execute(input, ctx) {
 		await ctx.client.del("task_attachment", { pathParams: { id: input.taskId, aid: input.attachmentId } });
 		return { deleted: true, taskId: input.taskId, attachmentId: input.attachmentId };
@@ -60,7 +70,13 @@ export const tasksModelCalls: ElnoraCommand<z.infer<typeof modelCallsInput>> = {
 	description: "Inspect served-model call ledger for a task (benchmark provenance)",
 	inputSchema: modelCallsInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:read"],
+		apiRoute: { method: "GET", path: "/tasks/{id}/model-calls" },
+		sensitiveParams: ["ids"],
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("task_model_calls", {
 			pathParams: { id: input.taskId },
@@ -78,7 +94,12 @@ export const tasksUsage: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	description: "Get aggregated token, model, and credit usage for a task",
 	inputSchema: taskOnlyInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:read"],
+		apiRoute: { method: "GET", path: "/tasks/{id}/usage" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("task_usage", { pathParams: { id: input.taskId } });
 	},
@@ -91,7 +112,12 @@ export const tasksWorkRecord: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	description: "Get structured execution work record (tool calls, steps, artifacts, subagents) for a task",
 	inputSchema: taskOnlyInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:read"],
+		apiRoute: { method: "GET", path: "/tasks/{id}/work-record" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("task_work_record", { pathParams: { id: input.taskId } });
 	},
@@ -104,7 +130,11 @@ export const tasksCancel: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	description: "Cancel the active agent run for a task",
 	inputSchema: taskOnlyInput,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true, mcpScopes: ["tasks:write"] },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["tasks:write"],
+		apiRoute: { method: "POST", path: "/tasks/{id}/cancel" },
+	},
 	async execute(input, ctx) {
 		return (
 			(await ctx.client.post("task_cancel", {}, { pathParams: { id: input.taskId } })) ?? {
@@ -122,7 +152,12 @@ export const tasksAgents: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	description: "List active or recent subagents running inside a task",
 	inputSchema: taskOnlyInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read", "messages:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:read", "messages:read"],
+		apiRoute: { method: "GET", path: "/tasks/{id}/agents" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("task_agents", { pathParams: { id: input.taskId } });
 	},
@@ -140,7 +175,12 @@ export const tasksStopAgents: ElnoraCommand<z.infer<typeof stopAgentsInput>> = {
 	description: "Stop running subagent(s) inside a task",
 	inputSchema: stopAgentsInput,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true, mcpScopes: ["tasks:write"] },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["tasks:write"],
+		apiRoute: { method: "POST", path: "/tasks/{id}/agents/stop" },
+		additionalApiRoutes: [{ method: "GET", path: "/tasks/{id}/agents" }],
+	},
 	async execute(input, ctx) {
 		if (input.agent) {
 			return (
@@ -183,7 +223,12 @@ export const tasksJobs: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	description: "List background compute/GPU jobs running for a task",
 	inputSchema: taskOnlyInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:read"],
+		apiRoute: { method: "GET", path: "/tasks/{id}/jobs" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("task_jobs", { pathParams: { id: input.taskId } });
 	},
@@ -201,7 +246,11 @@ export const tasksCancelJobs: ElnoraCommand<z.infer<typeof cancelJobsInput>> = {
 	description: "Cancel running background compute/GPU job(s) for a task",
 	inputSchema: cancelJobsInput,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true, mcpScopes: ["tasks:write"] },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["tasks:write"],
+		apiRoute: { method: "POST", path: "/tasks/{id}/jobs/cancel" },
+	},
 	async execute(input, ctx) {
 		return (
 			(await ctx.client.post("task_jobs_cancel", input.job ? { ids: [input.job] } : {}, {
@@ -218,7 +267,12 @@ export const tasksRunLimits: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	description: "Inspect live run limits, budget remaining, and active big-job plans for a task",
 	inputSchema: taskOnlyInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:read"],
+		apiRoute: { method: "GET", path: "/tasks/{id}/run-limits" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("task_run_limits", { pathParams: { id: input.taskId } });
 	},
@@ -241,7 +295,10 @@ export const tasksRenderedUpload: ElnoraCommand<z.infer<typeof renderedUploadInp
 	description: "Initiate upload of a rendered deliverable file linked to a task",
 	inputSchema: renderedUploadInput,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["tasks:write", "files:write"] },
+	annotations: {
+		mcpScopes: ["tasks:write", "files:write"],
+		apiRoute: { method: "POST", path: "/tasks/{id}/files/rendered" },
+	},
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = { fileName: input.fileName };
 		if (input.contentType) body.contentType = input.contentType;
@@ -267,7 +324,11 @@ export const tasksRenderedConfirm: ElnoraCommand<z.infer<typeof renderedConfirmI
 	description: "Confirm upload of a rendered deliverable file for a task",
 	inputSchema: renderedConfirmInput,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true, mcpScopes: ["tasks:write", "files:write"] },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["tasks:write", "files:write"],
+		apiRoute: { method: "POST", path: "/tasks/{id}/files/rendered/{fileId}/confirm" },
+	},
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = { versionId: input.versionId };
 		if (input.extract !== undefined) body.extract = input.extract;

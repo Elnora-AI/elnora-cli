@@ -12,7 +12,12 @@ export const orgsList: ElnoraCommand<Input> = {
 	description: "List all organizations the current user belongs to",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: [],
+		apiRoute: { method: "GET", path: "/organizations" },
+	},
 
 	async execute(_input, ctx) {
 		return ctx.client.get("organizations");

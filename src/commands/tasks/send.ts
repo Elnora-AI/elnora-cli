@@ -33,7 +33,11 @@ export const tasksSend: ElnoraCommand<Input> = {
 	stdinField: "message",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["messages:write"] },
+	annotations: {
+		mcpScopes: ["messages:write"],
+		apiRoute: { method: "POST", path: "/tasks/{id}/messages" },
+		sensitiveParams: ["message", "fileRefs"],
+	},
 
 	async execute(input, ctx) {
 		let referencedFileIds: string[] | undefined;

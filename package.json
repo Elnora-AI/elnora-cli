@@ -7,6 +7,13 @@
 		"elnora": "dist/cli.js"
 	},
 	"main": "dist/cli.js",
+	"exports": {
+		".": "./dist/cli.js",
+		"./registry": {
+			"types": "./dist/registry.d.ts",
+			"import": "./dist/registry.js"
+		}
+	},
 	"files": [
 		"dist/",
 		"scripts/postinstall.mjs",
@@ -25,6 +32,8 @@
 		"build:binary": "node scripts/build.mjs --pkg",
 		"dev": "tsx src/cli.ts",
 		"audit:mcp-parity": "tsx scripts/audit-mcp-parity.ts",
+		"manifest:verify": "tsx scripts/verify-manifest-sync.ts",
+		"skills:generate": "tsx scripts/gen-skills.ts",
 		"docs:reference": "tsx scripts/gen-docs-reference.ts",
 		"test": "vitest run",
 		"test:watch": "vitest",
@@ -56,6 +65,14 @@
 		"express-rate-limit": "^8.7.6",
 		"picocolors": "^1.1.1",
 		"zod": "^4.6.7"
+	},
+	"peerDependencies": {
+		"zod": "^4.0.0"
+	},
+	"peerDependenciesMeta": {
+		"zod": {
+			"optional": true
+		}
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.10",

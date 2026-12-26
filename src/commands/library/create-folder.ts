@@ -16,6 +16,10 @@ export const libraryCreateFolder: ElnoraCommand<Input> = {
 	description: "Create a folder in the organization library",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: {
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/organizations/{orgId}/library/folders" },
+	},
 
 	async execute(input, ctx) {
 		const body: Record<string, string> = { name: input.name };

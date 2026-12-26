@@ -15,7 +15,13 @@ export const orgsDirectory: ElnoraCommand<Input> = {
 	description: "Search organization members by name or email (Share-modal typeahead)",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["orgs:read"],
+		apiRoute: { method: "GET", path: "/organizations/{orgId}/members/directory" },
+		sensitiveParams: ["query"],
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("org_member_directory", {

@@ -14,7 +14,11 @@ export const orgsSetDefault: ElnoraCommand<Input> = {
 	description: "Set an organization as the default",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["orgs:write"],
+		apiRoute: { method: "PUT", path: "/organizations/{id}/set-default" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.put("organization_set_default", undefined, {

@@ -15,7 +15,12 @@ export const orgsSso: ElnoraCommand<z.infer<typeof orgOnlyInput>> = {
 	description: "Read SSO configuration status for an organization",
 	inputSchema: orgOnlyInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["orgs:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["orgs:read"],
+		apiRoute: { method: "GET", path: "/organizations/{orgId}/sso" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("org_sso", { pathParams: { orgId: input.orgId } });
 	},
@@ -33,7 +38,17 @@ export const orgsExportRequest: ElnoraCommand<z.infer<typeof exportRequestInput>
 	description: "Request a compliance data export for an organization (requires orgs:export)",
 	inputSchema: exportRequestInput,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["orgs:export"] },
+	annotations: {
+		mcpScopes: ["orgs:export"],
+		mcpGroup: {
+			tool: "elnora_orgs_export",
+			action: "request",
+			description:
+				"Request, check status, or download a compliance data export for an organization (requires orgs:export).",
+		},
+		apiRoute: { method: "POST", path: "/organizations/{orgId}/exports" },
+		sensitiveParams: ["reason"],
+	},
 	async execute(input, ctx) {
 		return ctx.client.post(
 			"org_exports",
@@ -58,7 +73,13 @@ export const orgsExportStatus: ElnoraCommand<z.infer<typeof exportStatusInput>> 
 	description: "Check status of an organization compliance export job",
 	inputSchema: exportStatusInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["orgs:export"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["orgs:export"],
+		mcpGroup: { tool: "elnora_orgs_export", action: "status" },
+		apiRoute: { method: "GET", path: "/organizations/{orgId}/exports/{jobId}" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("org_export", { pathParams: { orgId: input.orgId, jobId: input.jobId } });
 	},
@@ -78,7 +99,15 @@ export const orgsExportDownload: ElnoraCommand<z.infer<typeof exportDownloadInpu
 	description: "Download a completed organization compliance export archive (binary-safe)",
 	inputSchema: exportDownloadInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["orgs:export"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["orgs:export"],
+		mcpGroup: { tool: "elnora_orgs_export", action: "download" },
+		apiRoute: { method: "GET", path: "/organizations/{orgId}/exports/{jobId}/download" },
+		maxOutputChars: 8 * 1024 * 1024,
+		sensitiveParams: ["reason"],
+	},
 	async execute(input, ctx) {
 		const maxInline = 2 * 1024 * 1024;
 		const { bytes, contentType, exceededLimit, sizeBytes } = await ctx.client.getBytesFollowingStorageRedirect(

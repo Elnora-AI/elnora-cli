@@ -45,7 +45,17 @@ export const skillsList: ElnoraCommand<z.infer<typeof listInputSchema>> = {
 	description: "List saved skills and workflows for the user or organization scope",
 	inputSchema: listInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["skills:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["skills:read"],
+		mcpGroup: {
+			tool: "elnora_skills",
+			action: "list",
+			description:
+				"Manage personal and organization skills/workflows. Actions: list, get, members, memberGet (skills:read); update, restore, publish, memberPublish, delete (skills:write).",
+		},
+		apiRoute: { method: "GET", path: "/skills" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("skills", { queryParams: { scope: input.scope } });
@@ -67,7 +77,12 @@ export const skillsGet: ElnoraCommand<SkillInput> = {
 	description: "Get one saved skill or workflow",
 	inputSchema: skillInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["skills:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["skills:read"],
+		mcpGroup: { tool: "elnora_skills", action: "get" },
+		apiRoute: { method: "GET", path: "/skills/{scope}/{slug}" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("skill", { pathParams: { scope: input.scope, slug: input.slug } });
@@ -94,7 +109,12 @@ export const skillsUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 	stdinField: "instructions",
 	inputSchema: updateInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["skills:write"] },
+	annotations: {
+		mcpScopes: ["skills:write"],
+		mcpGroup: { tool: "elnora_skills", action: "update" },
+		apiRoute: { method: "PATCH", path: "/skills/{scope}/{slug}" },
+		sensitiveParams: ["description", "instructions", "note", "paramsJson", "checksJson"],
+	},
 
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = {};
@@ -126,7 +146,12 @@ export const skillsRestore: ElnoraCommand<z.infer<typeof restoreInputSchema>> = 
 	description: "Restore an earlier version of a skill or workflow as the newest version",
 	inputSchema: restoreInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["skills:write"] },
+	annotations: {
+		mcpScopes: ["skills:write"],
+		mcpGroup: { tool: "elnora_skills", action: "restore" },
+		apiRoute: { method: "POST", path: "/skills/{scope}/{slug}/restore" },
+		sensitiveParams: ["note"],
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.post(
@@ -149,7 +174,11 @@ export const skillsPublish: ElnoraCommand<z.infer<typeof publishInputSchema>> = 
 	description: "Publish one of your skills or workflows to the active organization",
 	inputSchema: publishInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["skills:write"] },
+	annotations: {
+		mcpScopes: ["skills:write"],
+		mcpGroup: { tool: "elnora_skills", action: "publish" },
+		apiRoute: { method: "POST", path: "/skills/user/{slug}/publish" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.post("skill_publish", undefined, { pathParams: { slug: input.slug } });
@@ -164,7 +193,12 @@ export const skillsDelete: ElnoraCommand<SkillInput> = {
 	description: "Delete a saved skill or workflow",
 	inputSchema: skillInputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true, mcpScopes: ["skills:write"] },
+	annotations: {
+		destructiveHint: true,
+		mcpScopes: ["skills:write"],
+		mcpGroup: { tool: "elnora_skills", action: "delete" },
+		apiRoute: { method: "DELETE", path: "/skills/{scope}/{slug}" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.del("skill", { pathParams: { scope: input.scope, slug: input.slug } });
@@ -181,7 +215,12 @@ export const skillsMembers: ElnoraCommand<z.infer<typeof emptyInputSchema>> = {
 	description: "List each organization member's own skills and workflows (Owner or Admin only)",
 	inputSchema: emptyInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["skills:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["skills:read"],
+		mcpGroup: { tool: "elnora_skills", action: "members" },
+		apiRoute: { method: "GET", path: "/skills/members" },
+	},
 
 	async execute(_input, ctx) {
 		return ctx.client.get("skills_members");
@@ -203,7 +242,12 @@ export const skillsMemberGet: ElnoraCommand<MemberSkillInput> = {
 	description: "Get a member's own skill or workflow (Owner or Admin only)",
 	inputSchema: memberSkillInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["skills:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["skills:read"],
+		mcpGroup: { tool: "elnora_skills", action: "memberGet" },
+		apiRoute: { method: "GET", path: "/skills/members/{userId}/{slug}" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("skill_member", {
@@ -220,7 +264,11 @@ export const skillsMemberPublish: ElnoraCommand<MemberSkillInput> = {
 	description: "Publish a member's own skill or workflow to the organization (Owner or Admin only)",
 	inputSchema: memberSkillInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["skills:write"] },
+	annotations: {
+		mcpScopes: ["skills:write"],
+		mcpGroup: { tool: "elnora_skills", action: "memberPublish" },
+		apiRoute: { method: "POST", path: "/skills/members/{userId}/{slug}/publish" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.post("skill_member_publish", undefined, {

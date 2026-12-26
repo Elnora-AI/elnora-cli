@@ -33,7 +33,17 @@ export const filesUploadBatch: ElnoraCommand<Input> = {
 		"Upload up to 50 files in parallel with 449-format MIME detection, hazard checks, and versionId confirmation",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:write"] },
+	annotations: {
+		usesLocalFilesystem: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/files/upload/batch" },
+		additionalApiRoutes: [
+			{ method: "POST", path: "/files/upload" },
+			{ method: "POST", path: "/folders/{id}/files/upload" },
+			{ method: "POST", path: "/files/{id}/upload/confirm" },
+		],
+		sensitiveParams: ["filePaths"],
+	},
 
 	async execute(input, ctx) {
 		const paths = input.filePaths

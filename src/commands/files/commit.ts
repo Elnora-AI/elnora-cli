@@ -14,6 +14,11 @@ export const filesCommit: ElnoraCommand<Input> = {
 	description: "Commit a file's working copy",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/files/{id}/commit" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.post("file_commit", undefined, {

@@ -17,7 +17,12 @@ export const orgsUpdate: ElnoraCommand<Input> = {
 	description: "Update an existing organization",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["orgs:write"],
+		apiRoute: { method: "PUT", path: "/organizations/{id}" },
+		sensitiveParams: ["description"],
+	},
 
 	async execute(input, ctx) {
 		const { orgId, ...fields } = input;

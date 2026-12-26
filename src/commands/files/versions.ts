@@ -16,7 +16,12 @@ export const filesVersions: ElnoraCommand<Input> = {
 	description: "List versions of a file",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/{id}/versions" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("file_versions", {

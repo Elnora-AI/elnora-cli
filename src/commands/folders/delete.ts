@@ -19,7 +19,13 @@ export const foldersDelete: ElnoraCommand<Input, Output> = {
 	description: "Delete a folder (Knowledge Base folders are archived)",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true },
+	annotations: {
+		destructiveHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/folders/{id}/archive" },
+		additionalApiRoutes: [{ method: "DELETE", path: "/folders/{id}" }],
+	},
 
 	async execute(input, ctx) {
 		const opts = { pathParams: { id: input.folderId } };

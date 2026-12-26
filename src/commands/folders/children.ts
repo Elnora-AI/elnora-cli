@@ -14,7 +14,12 @@ export const foldersChildren: ElnoraCommand<Input> = {
 	description: "List the child folders of a Knowledge Base folder",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/folders/{id}/children" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("folder_children", {

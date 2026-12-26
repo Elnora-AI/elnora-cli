@@ -52,7 +52,17 @@ export const designGet: ElnoraCommand<z.infer<typeof getInputSchema>> = {
 	description: "Read the organization design profile",
 	inputSchema: getInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["design:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["design:read"],
+		mcpGroup: {
+			tool: "elnora_design",
+			action: "get",
+			description:
+				"Manage the organization's brand design profile and deliverable logo. Actions: get (design:read); update, reset, uploadLogo, deleteLogo (design:write).",
+		},
+		apiRoute: { method: "GET", path: "/design-profile" },
+	},
 
 	async execute(_input, ctx) {
 		return ctx.client.get("design_profile");
@@ -72,7 +82,12 @@ export const designUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 	inputSchema: updateInputSchema,
 	outputSchema: z.any(),
 	stdinField: "content",
-	annotations: { mcpScopes: ["design:write"] },
+	annotations: {
+		mcpScopes: ["design:write"],
+		mcpGroup: { tool: "elnora_design", action: "update" },
+		apiRoute: { method: "PUT", path: "/design-profile" },
+		sensitiveParams: ["content"],
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.put("design_profile", { content: input.content });
@@ -89,7 +104,12 @@ export const designReset: ElnoraCommand<z.infer<typeof emptyInputSchema>> = {
 	description: "Reset the organization design profile to the platform default",
 	inputSchema: emptyInputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true, mcpScopes: ["design:write"] },
+	annotations: {
+		destructiveHint: true,
+		mcpScopes: ["design:write"],
+		mcpGroup: { tool: "elnora_design", action: "reset" },
+		apiRoute: { method: "DELETE", path: "/design-profile" },
+	},
 
 	async execute(_input, ctx) {
 		return ctx.client.del("design_profile");
@@ -110,7 +130,13 @@ export const designUploadLogo: ElnoraCommand<z.infer<typeof uploadLogoInputSchem
 	description: "Upload the organization logo as a PNG, JPEG, or WebP image (at most 1 MB)",
 	inputSchema: uploadLogoInputSchema,
 	outputSchema: z.any(),
-	annotations: { usesLocalFilesystem: true, mcpScopes: ["design:write"] },
+	annotations: {
+		usesLocalFilesystem: true,
+		mcpScopes: ["design:write"],
+		mcpGroup: { tool: "elnora_design", action: "uploadLogo" },
+		apiRoute: { method: "PUT", path: "/design-profile/logo" },
+		sensitiveParams: ["data"],
+	},
 
 	async execute(input, ctx) {
 		let mime: string;
@@ -147,7 +173,12 @@ export const designDeleteLogo: ElnoraCommand<z.infer<typeof emptyInputSchema>> =
 	description: "Remove the organization logo",
 	inputSchema: emptyInputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true, mcpScopes: ["design:write"] },
+	annotations: {
+		destructiveHint: true,
+		mcpScopes: ["design:write"],
+		mcpGroup: { tool: "elnora_design", action: "deleteLogo" },
+		apiRoute: { method: "DELETE", path: "/design-profile/logo" },
+	},
 
 	async execute(_input, ctx) {
 		return ctx.client.del("design_profile_logo");

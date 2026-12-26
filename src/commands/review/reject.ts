@@ -14,6 +14,7 @@ export const reviewReject: ElnoraCommand<Input> = {
 	description: "Reject a Knowledge Base review item without applying its change",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: { mcpScopes: ["files:write"], apiRoute: { method: "POST", path: "/kb-review-items/{id}/reject" } },
 
 	async execute(input, ctx) {
 		return ctx.client.post("kb_review_reject", {}, { pathParams: { id: input.itemId } });

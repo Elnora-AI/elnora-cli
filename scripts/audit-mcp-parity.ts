@@ -1,7 +1,7 @@
 /**
  * MCP parity audit — compares CLI command registry against elnora-mcp-server tools,
- * supporting both 1:1 tools AND token-efficient consolidated domain action tools
- * (e.g. `elnora_routines(action=...)` <-> `routines.*` CLI commands).
+ * reading consolidated `mcpGroup` and `hostedMcpExcluded` metadata directly from the
+ * canonical CommandRegistry (single source of truth, zero hardcoded command maps).
  *
  * Usage:
  *   tsx scripts/audit-mcp-parity.ts --sibling-path ../elnora-mcp-server
@@ -14,12 +14,15 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { buildRegistry } from "../src/core/build-registry.js";
+import { getMcpToolDescriptor } from "../src/registry/index.js";
 
 export interface ToolInfo {
 	name: string;
 	description: string;
 	params: string[];
 	actions?: string[];
+	mcpGroup?: { tool: string; action: string };
+	hostedMcpExcluded?: boolean;
 }
 
 export interface Diff {
@@ -30,61 +33,29 @@ export interface Diff {
 }
 
 const IGNORED_PARAMS = new Set(["compact", "fields"]);
-// Standalone CLI commands exposed as MCP tools (e.g. `elnora whoami` -> `elnora_whoami`)
+// Standalone CLI commands (wired directly to Commander, not CommandRegistry) that also expose MCP tools.
 const STANDALONE_CLI_TO_MCP = new Set(["elnora_whoami"]);
-// CLI-only local filesystem bulk commands that have inline MCP equivalents (`filesUploadContent`)
-const CLI_LOCAL_FS_ONLY = new Set(["elnora_bulk_filesUpload", "elnora_bulk_filesDownload"]);
 
-/**
- * Map CLI command names (`elnora_<group>_<subName>`) to consolidated MCP tool + action pairs
- * so the parity auditor verifies 100% action-level coverage without forcing token-bloated 1:1 MCP tools.
- */
-const CONSOLIDATED_CLI_TO_MCP: Record<string, { tool: string; action: string }> = {
-	// Orgs export
-	elnora_orgs_exportRequest: { tool: "elnora_orgs_export", action: "request" },
-	elnora_orgs_exportStatus: { tool: "elnora_orgs_export", action: "status" },
-	elnora_orgs_exportDownload: { tool: "elnora_orgs_export", action: "download" },
-	// Credits + Usage + Limits -> elnora_credits_usage
-	elnora_credits_balance: { tool: "elnora_credits_usage", action: "balance" },
-	elnora_credits_notice: { tool: "elnora_credits_usage", action: "notice" },
-	elnora_credits_orders: { tool: "elnora_credits_usage", action: "orders" },
-	elnora_credits_topUpOptions: { tool: "elnora_credits_usage", action: "topUpOptions" },
-	elnora_credits_billingDetails: { tool: "elnora_credits_usage", action: "billingDetails" },
-	elnora_credits_autoTopUp: { tool: "elnora_credits_usage", action: "autoTopUp" },
-	elnora_usage_summary: { tool: "elnora_credits_usage", action: "summary" },
-	elnora_usage_events: { tool: "elnora_credits_usage", action: "events" },
-	elnora_usage_eventsCsv: { tool: "elnora_credits_usage", action: "eventsCsv" },
-	elnora_usage_query: { tool: "elnora_credits_usage", action: "query" },
-	elnora_usage_queryCsv: { tool: "elnora_credits_usage", action: "queryCsv" },
-	elnora_usage_activity: { tool: "elnora_credits_usage", action: "activity" },
-	elnora_usage_activityCsv: { tool: "elnora_credits_usage", action: "activityCsv" },
-	elnora_usage_activityRow: { tool: "elnora_credits_usage", action: "activityRow" },
-	elnora_usage_meQuery: { tool: "elnora_credits_usage", action: "myQuery" },
-	elnora_usage_meQueryCsv: { tool: "elnora_credits_usage", action: "myQueryCsv" },
-	elnora_usage_meActivity: { tool: "elnora_credits_usage", action: "myActivity" },
-	elnora_usage_meActivityCsv: { tool: "elnora_credits_usage", action: "myActivityCsv" },
-	elnora_usage_meActivityRow: { tool: "elnora_credits_usage", action: "myActivityRow" },
-	elnora_usage_money: { tool: "elnora_credits_usage", action: "money" },
-	elnora_usage_views: { tool: "elnora_credits_usage", action: "views" },
-	elnora_usage_createView: { tool: "elnora_credits_usage", action: "createView" },
-	elnora_usage_updateView: { tool: "elnora_credits_usage", action: "updateView" },
-	elnora_usage_deleteView: { tool: "elnora_credits_usage", action: "deleteView" },
-	elnora_limits_get: { tool: "elnora_credits_usage", action: "limits" },
-	elnora_limits_me: { tool: "elnora_credits_usage", action: "myLimits" },
-	// Secrets -> elnora_secrets
-	elnora_secrets_list: { tool: "elnora_secrets", action: "listOrg" },
-	elnora_secrets_mine: { tool: "elnora_secrets", action: "listMine" },
-};
+let cachedGroupMap: Map<string, { tool: string; action: string }> | undefined;
 
-const CONSOLIDATED_GROUPS = new Set(["routines", "skills", "sources", "connections", "models", "design", "bulk"]);
+function getRegistryGroupMap(): Map<string, { tool: string; action: string }> {
+	if (!cachedGroupMap) {
+		cachedGroupMap = new Map();
+		for (const cmd of buildRegistry().all()) {
+			if (cmd.annotations?.mcpGroup) {
+				const cliName = `elnora_${cmd.name.replace(/\./g, "_")}`;
+				cachedGroupMap.set(cliName, {
+					tool: cmd.annotations.mcpGroup.tool,
+					action: cmd.annotations.mcpGroup.action,
+				});
+			}
+		}
+	}
+	return cachedGroupMap;
+}
 
 export function mapCliToConsolidated(cliName: string): { tool: string; action: string } | null {
-	if (CONSOLIDATED_CLI_TO_MCP[cliName]) return CONSOLIDATED_CLI_TO_MCP[cliName];
-	const m = /^elnora_([a-z]+)_(.+)$/.exec(cliName);
-	if (m && CONSOLIDATED_GROUPS.has(m[1])) {
-		return { tool: `elnora_${m[1]}`, action: m[2] };
-	}
-	return null;
+	return getRegistryGroupMap().get(cliName) ?? null;
 }
 
 export function buildCliToolList(): ToolInfo[] {
@@ -98,12 +69,26 @@ export function buildCliToolList(): ToolInfo[] {
 			const params = Object.keys(jsonSchema.properties ?? {})
 				.filter((p) => !IGNORED_PARAMS.has(p))
 				.sort();
-			return { name, description: cmd.description, params };
+			return {
+				name,
+				description: cmd.description,
+				params,
+				...(cmd.annotations?.mcpGroup
+					? {
+							mcpGroup: {
+								tool: cmd.annotations.mcpGroup.tool,
+								action: cmd.annotations.mcpGroup.action,
+							},
+						}
+					: {}),
+				...(cmd.annotations?.hostedMcpExcluded ? { hostedMcpExcluded: true } : {}),
+			};
 		});
 }
 
 export function parseMcpServerSource(src: string): ToolInfo[] {
 	const tools: ToolInfo[] = [];
+	const seen = new Set<string>();
 	const toolRegex = /server\.registerTool\s*\(\s*"([^"]+)"\s*,\s*(\{[\s\S]*?\})\s*,\s*withGuard/g;
 
 	let match: RegExpExecArray | null = toolRegex.exec(src);
@@ -115,7 +100,38 @@ export function parseMcpServerSource(src: string): ToolInfo[] {
 		const params = extractInputSchemaParams(configBlock);
 		const actions = extractActionEnum(configBlock);
 		tools.push({ name, description, params: params.sort(), ...(actions.length > 0 ? { actions } : {}) });
+		seen.add(name);
 		match = toolRegex.exec(src);
+	}
+
+	const catalogRegex = /registerFromCatalog\s*\(\s*server\s*,\s*"([^"]+)"/g;
+	let cMatch: RegExpExecArray | null = catalogRegex.exec(src);
+	while (cMatch !== null) {
+		const name = cMatch[1];
+		if (!seen.has(name)) {
+			const descriptor = getMcpToolDescriptor(name);
+			if (descriptor) {
+				const jsonSchema = z.toJSONSchema(descriptor.inputSchema) as {
+					properties?: Record<string, { enum?: string[] }>;
+				};
+				const params = Object.keys(jsonSchema.properties ?? {})
+					.filter((p) => !IGNORED_PARAMS.has(p))
+					.sort();
+				const actions = descriptor.actions
+					? [...descriptor.actions]
+					: jsonSchema.properties?.action?.enum;
+				tools.push({
+					name,
+					description: descriptor.description,
+					params,
+					...(actions && actions.length > 0 ? { actions } : {}),
+				});
+			} else {
+				tools.push({ name, description: "", params: [] });
+			}
+			seen.add(name);
+		}
+		cMatch = catalogRegex.exec(src);
 	}
 
 	return tools;
@@ -218,7 +234,7 @@ export function diffToolSets(cli: ToolInfo[], mcp: ToolInfo[]): Diff {
 	const descriptionMismatches: Diff["descriptionMismatches"] = [];
 
 	for (const c of cli) {
-		if (CLI_LOCAL_FS_ONLY.has(c.name)) continue;
+		if (c.hostedMcpExcluded) continue;
 		const exact = mcpByName.get(c.name);
 		if (exact) {
 			matchedMcp.add(c.name);
@@ -232,7 +248,7 @@ export function diffToolSets(cli: ToolInfo[], mcp: ToolInfo[]): Diff {
 			}
 			continue;
 		}
-		const consolidated = mapCliToConsolidated(c.name);
+		const consolidated = c.mcpGroup ?? mapCliToConsolidated(c.name);
 		if (consolidated) {
 			const target = mcpByName.get(consolidated.tool);
 			if (target && (!target.actions || target.actions.includes(consolidated.action))) {

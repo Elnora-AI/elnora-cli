@@ -15,7 +15,11 @@ export const filesMove: ElnoraCommand<Input> = {
 	description: "Move a file to a different Knowledge Base folder",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "PATCH", path: "/files/{id}/move" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.patch(

@@ -12,7 +12,12 @@ export const keysList: ElnoraCommand<Input> = {
 	description: "List all API keys",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["api-keys:read"],
+		apiRoute: { method: "GET", path: "/api-keys" },
+	},
 
 	async execute(_input, ctx) {
 		return ctx.client.get("api_keys");

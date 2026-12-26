@@ -16,6 +16,11 @@ export const feedbackSubmit: ElnoraCommand<Input> = {
 	stdinField: "description",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: {
+		mcpScopes: ["feedback:write"],
+		apiRoute: { method: "POST", path: "/feedback" },
+		sensitiveParams: ["title", "description"],
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.post("feedback", {

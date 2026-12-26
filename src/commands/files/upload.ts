@@ -28,7 +28,15 @@ export const filesUpload: ElnoraCommand<Input> = {
 		"Upload any supported file format (three-stage: initiate, verified presigned PUT, confirm with versionId)",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:write"] },
+	annotations: {
+		usesLocalFilesystem: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/files/upload" },
+		additionalApiRoutes: [
+			{ method: "POST", path: "/folders/{id}/files/upload" },
+			{ method: "POST", path: "/files/{id}/upload/confirm" },
+		],
+	},
 
 	async execute(input, ctx) {
 		const fileName = input.fileName ?? basename(input.filePath);

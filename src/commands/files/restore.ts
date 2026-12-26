@@ -15,7 +15,12 @@ export const filesRestore: ElnoraCommand<Input> = {
 	description: "Restore an archived file (or restore a specific historical version when --version-id is passed)",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/files/{id}/restore" },
+		additionalApiRoutes: [{ method: "POST", path: "/files/{id}/versions/{vid}/restore" }],
+	},
 
 	async execute(input, ctx) {
 		if (input.versionId) {

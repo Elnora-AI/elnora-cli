@@ -15,7 +15,11 @@ export const filesConfirmUpload: ElnoraCommand<Input> = {
 	description: "Confirm a completed presigned file upload (passes required ?versionId=)",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/files/{id}/upload/confirm" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.post("file_upload_confirm", undefined, {

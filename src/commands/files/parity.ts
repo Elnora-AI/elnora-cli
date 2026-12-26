@@ -18,7 +18,12 @@ export const filesFormats: ElnoraCommand<z.infer<typeof formatsInput>> = {
 	description: `List supported file format catalog (${FORMAT_COUNT} formats, compounds, hazard denylist, default-accept opaque binary policy)`,
 	inputSchema: formatsInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: [] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: [],
+		apiRoute: { method: "GET", path: "/formats" },
+	},
 	async execute(input, ctx) {
 		if (input.live) return ctx.client.get("formats");
 		return { catalogCount: FORMAT_COUNT, defaultPolicy: "accept-opaque-binary" };
@@ -42,7 +47,15 @@ export const filesUploadContent: ElnoraCommand<z.infer<typeof uploadContentInput
 	stdinField: "content",
 	inputSchema: uploadContentInput,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["files:write"] },
+	annotations: {
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/files/upload" },
+		additionalApiRoutes: [
+			{ method: "POST", path: "/folders/{id}/files/upload" },
+			{ method: "POST", path: "/files/{id}/upload/confirm" },
+		],
+		sensitiveParams: ["content"],
+	},
 	async execute(input, ctx) {
 		if (isHazardFilename(input.fileName)) {
 			throw new ValidationError(`File extension '${extractExtension(input.fileName)}' is blocked by hazard policy.`);
@@ -101,7 +114,12 @@ export const filesArchived: ElnoraCommand<z.infer<typeof archivedInput>> = {
 	description: "List archived files you can restore",
 	inputSchema: archivedInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/archived" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("file_archived", { queryParams: { limit: input.limit } });
 	},
@@ -119,7 +137,11 @@ export const filesRestoreVersion: ElnoraCommand<z.infer<typeof restoreVersionInp
 	description: "Restore a file to a specific historical version",
 	inputSchema: restoreVersionInput,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/files/{id}/versions/{vid}/restore" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.post("file_version_restore", undefined, {
 			pathParams: { id: input.fileId, vid: input.versionId },
@@ -144,7 +166,11 @@ export const filesEdit: ElnoraCommand<z.infer<typeof editInput>> = {
 	stdinField: "opsJson",
 	inputSchema: editInput,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["files:write"] },
+	annotations: {
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/files/{id}/edits" },
+		sensitiveParams: ["opsJson"],
+	},
 	async execute(input, ctx) {
 		let ops: unknown;
 		try {
@@ -179,7 +205,12 @@ export const filesOfficeText: ElnoraCommand<z.infer<typeof officeTextInput>> = {
 	description: "Extract structured editable text runs from an Office document (DOCX/PPTX/XLSX)",
 	inputSchema: officeTextInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/{id}/office-text" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("file_office_text", {
 			pathParams: { id: input.fileId },
@@ -200,7 +231,7 @@ export const filesCopy: ElnoraCommand<z.infer<typeof copyInput>> = {
 	description: "Copy a file into a destination Knowledge Base folder",
 	inputSchema: copyInput,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["files:write"] },
+	annotations: { mcpScopes: ["files:write"], apiRoute: { method: "POST", path: "/files/{id}/copy" } },
 	async execute(input, ctx) {
 		return ctx.client.post(
 			"file_copy",
@@ -222,7 +253,13 @@ export const filesSearch: ElnoraCommand<z.infer<typeof nameSearchInput>> = {
 	description: "Fast filename search across accessible KB and task files",
 	inputSchema: nameSearchInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/search" },
+		sensitiveParams: ["q"],
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("file_search", { queryParams: { q: input.q, limit: input.limit } });
 	},
@@ -235,7 +272,13 @@ export const filesSearchAttachments: ElnoraCommand<z.infer<typeof nameSearchInpu
 	description: "Search legacy task attachments by filename",
 	inputSchema: nameSearchInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/attachments/search" },
+		sensitiveParams: ["q"],
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("attachments_search", { queryParams: { q: input.q, limit: input.limit } });
 	},
@@ -250,7 +293,12 @@ export const filesAccess: ElnoraCommand<z.infer<typeof fileOnlyInput>> = {
 	description: "Inspect effective ACL / permissions for a file",
 	inputSchema: fileOnlyInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/{id}/access" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("file_access", { pathParams: { id: input.fileId } });
 	},
@@ -263,7 +311,12 @@ export const filesExtraction: ElnoraCommand<z.infer<typeof fileOnlyInput>> = {
 	description: "Get text/OCR/Docling extraction status for an uploaded file",
 	inputSchema: fileOnlyInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/{id}/extraction" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.get("file_extraction", { pathParams: { id: input.fileId } });
 	},
@@ -276,7 +329,11 @@ export const filesRetryExtraction: ElnoraCommand<z.infer<typeof fileOnlyInput>> 
 	description: "Re-queue failed text/OCR extraction for a file",
 	inputSchema: fileOnlyInput,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/files/{id}/extraction/retry" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.post("file_extraction_retry", {}, { pathParams: { id: input.fileId } });
 	},
@@ -299,7 +356,7 @@ function normalizeRunLanguage(raw: string): string {
 
 const runFileInput = z.object({
 	fileId: z.string().uuid().describe("Code file UUID"),
-	task: z.string().uuid().describe("Task UUID providing the E2B sandbox"),
+	task: z.string().uuid().describe("Task UUID providing the isolated sandbox"),
 	language: z.string().min(1).max(64).describe("Script language (Python, R, or Shell)"),
 	version: z.string().uuid().optional().describe("Optional file version UUID (defaults to head)"),
 });
@@ -307,10 +364,13 @@ const runFileInput = z.object({
 export const filesRun: ElnoraCommand<z.infer<typeof runFileInput>> = {
 	name: "files.run",
 	group: "files",
-	description: "Execute a script/code file inside a task's E2B sandbox (requires files:write + messages:write)",
+	description: "Execute a script/code file inside a task's isolated sandbox (requires files:write + messages:write)",
 	inputSchema: runFileInput,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["files:write", "messages:write"] },
+	annotations: {
+		mcpScopes: ["files:write", "messages:write"],
+		apiRoute: { method: "POST", path: "/files/{id}/run" },
+	},
 	async execute(input, ctx) {
 		return ctx.client.post(
 			"file_run",

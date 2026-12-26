@@ -14,6 +14,12 @@ export const orgsGet: ElnoraCommand<Input> = {
 	description: "Get details of a specific organization",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["orgs:read"],
+		apiRoute: { method: "GET", path: "/organizations/{id}" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("organization", {

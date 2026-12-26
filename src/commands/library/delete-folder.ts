@@ -16,7 +16,12 @@ export const libraryDeleteFolder: ElnoraCommand<Input, Output> = {
 	description: "Delete a folder from the organization library",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true },
+	annotations: {
+		destructiveHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "DELETE", path: "/organizations/{orgId}/library/folders/{id}" },
+	},
 
 	async execute(input, ctx) {
 		await ctx.client.del("library_folder", {

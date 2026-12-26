@@ -19,6 +19,15 @@ export const foldersMove: ElnoraCommand<Input> = {
 	description: "Move a folder to a new parent (or to root)",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "PATCH", path: "/folders/{id}/move" },
+		additionalApiRoutes: [
+			{ method: "PUT", path: "/folders/{id}/move" },
+			{ method: "PATCH", path: "/folders/{id}" },
+		],
+	},
 
 	async execute(input, ctx) {
 		const isRoot = input.parentId === "root";

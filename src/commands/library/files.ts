@@ -16,7 +16,12 @@ export const libraryFiles: ElnoraCommand<Input> = {
 	description: "List files in the organization library",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/organizations/{orgId}/library/files" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("library_files", {

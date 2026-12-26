@@ -74,18 +74,27 @@ describe("elnora run", () => {
 	}
 
 	describe("reports how the run ended", () => {
-		const cases: [string, Record<string, unknown>, Record<string, unknown>, number][] = [
+		const cases: [string, Record<string, unknown>, Record<string, unknown>, number, string?][] = [
 			[
 				"exits 1 with status failed when the saved reply has status error",
 				{ status: "error" },
 				{ status: "failed", partial: false },
 				1,
+				"TASK_FAILED",
 			],
 			[
 				"exits 7 with status needs_input when the agent asks a question",
 				{ status: "awaiting_input" },
 				{ status: "needs_input", partial: false },
 				7,
+				"TASK_AWAITING_INPUT",
+			],
+			[
+				"exits 7 with status needs_input when the agent waits for an approval",
+				{ status: "awaiting_approval" },
+				{ status: "needs_input", partial: false },
+				7,
+				"TASK_AWAITING_APPROVAL",
 			],
 			[
 				"exits 1 with status partial when the reply was cut off",
@@ -107,7 +116,7 @@ describe("elnora run", () => {
 			],
 		];
 
-		test.each(cases)("%s", async (_name, metadata, expected, expectedExit) => {
+		test.each(cases)("%s", async (_name, metadata, expected, expectedExit, code = "") => {
 			const routes = {
 				// The stream ends normally in every case: only the saved reply knows how the run ended.
 				[STREAM]: sse({ type: "token", content: "Some text." }, { type: "completed" }),
@@ -116,6 +125,7 @@ describe("elnora run", () => {
 			fakePlatform(routes);
 			const json = await run(["--json"]);
 			expect(JSON.parse(json.out)).toMatchObject({ ...expected, content: "Some text." });
+			expect(json.err).toContain(code);
 			expect(json.exitCode).toBe(expectedExit);
 
 			process.exitCode = undefined;
@@ -143,6 +153,7 @@ describe("elnora run", () => {
 	test.each([
 		["a question", { type: "ask_user" }, { status: "completed" }, 7, "TASK_AWAITING_INPUT"],
 		["an approval", { type: "approval_required" }, {}, 7, "TASK_AWAITING_APPROVAL"],
+		["a wait for an answer", { type: "awaiting_input" }, {}, 7, "TASK_AWAITING_INPUT"],
 		["a wait for approval", { type: "awaiting_approval" }, {}, 7, "TASK_AWAITING_APPROVAL"],
 		["an error", { type: "error", content: "Pipeline crashed" }, {}, 1, "failed: Pipeline crashed"],
 	])(
@@ -152,9 +163,11 @@ describe("elnora run", () => {
 				[STREAM]: sse({ type: "token", content: "Some text." }, last),
 				[MESSAGES]: saved("Some text.", meta),
 			});
-			const { trace, exitCode } = await run([]);
+			const { trace, exitCode, err } = await run([]);
 			expect(exitCode).toBe(code);
+			expect(err).toContain(text);
 			expect(JSON.stringify(trace.error)).toContain(text);
+			expect(trace).toMatchObject({ status: code === 7 ? "needs_input" : "failed", exitCode: code });
 		},
 	);
 
@@ -1461,64 +1474,6 @@ describe("elnora run CLI end-to-end security & exit-code behavior", () => {
 		return Number(process.exitCode ?? 0);
 	}
 
-	test("exits non-zero when terminal assistant message has metadata.status === 'error'", async () => {
-		const { stderrChunks } = interceptExitAndOutput();
-		const tracePath = join(tmpDir, "error-trace.json");
-
-		globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL) => {
-			const url = String(input);
-			if (url.endsWith("/tasks")) {
-				return new Response(JSON.stringify({ id: "task-err-1" }), { status: 200 });
-			}
-			if (url.includes("/tasks/task-err-1/messages") && url.includes("limit=20")) {
-				return new Response(
-					JSON.stringify({
-						items: [
-							{
-								role: "assistant",
-								sequence: 2,
-								content: "Execution crashed with internal failure",
-								metadata: { status: "error" },
-							},
-						],
-					}),
-					{ status: 200 },
-				);
-			}
-			if (url.includes("/tasks/task-err-1/messages")) {
-				return new Response(JSON.stringify({ sequence: 1 }), { status: 200 });
-			}
-			if (url.includes("/tasks/task-err-1/model-calls")) {
-				return new Response(JSON.stringify({ items: [], hasMore: false }), { status: 200 });
-			}
-			if (url.includes("/tasks/task-err-1/attachments")) {
-				return new Response(JSON.stringify({ items: [] }), { status: 200 });
-			}
-			if (url.includes("/tasks/task-err-1")) {
-				return new Response(JSON.stringify({ id: "task-err-1", isRunning: false, status: "active" }), { status: 200 });
-			}
-			return new Response(JSON.stringify({}), { status: 200 });
-		}) as typeof fetch;
-
-		const program = buildRunProgram();
-		const exitCode = await exitCodeOf(program, [
-			"node",
-			"elnora",
-			"run",
-			"Run experiment",
-			"--no-stream",
-			"--json",
-			"--trace-out",
-			tracePath,
-		]);
-
-		expect(exitCode).toBe(1);
-		expect(stderrChunks.join("")).toContain("TASK_FAILED");
-		const trace = JSON.parse(readFileSync(tracePath, "utf-8")) as Record<string, unknown>;
-		expect(trace.status).toBe("failed");
-		expect(trace.exitCode).toBe(1);
-	});
-
 	test("rejects symlinked --attach and symlinked --trace-out before any fetch", async () => {
 		interceptExitAndOutput();
 		const fetchSpy = vi.fn();
@@ -1936,69 +1891,6 @@ describe("elnora run CLI end-to-end security & exit-code behavior", () => {
 		}
 	});
 
-	test("exits non-zero with distinct status when run ends in awaiting_input or awaiting_approval", async () => {
-		for (const [status, expectedCode] of [
-			["awaiting_input", "TASK_AWAITING_INPUT"],
-			["awaiting_approval", "TASK_AWAITING_APPROVAL"],
-		] as const) {
-			const { stderrChunks } = interceptExitAndOutput();
-			const tracePath = join(tmpDir, `${status}.json`);
-
-			globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL) => {
-				const url = String(input);
-				if (url.endsWith("/tasks")) return new Response(JSON.stringify({ id: `task-${status}` }), { status: 200 });
-				if (url.includes(`/tasks/task-${status}/messages`) && url.includes("limit=20")) {
-					return new Response(
-						JSON.stringify({
-							items: [
-								{
-									role: "assistant",
-									sequence: 2,
-									content: `Paused for ${status}`,
-									metadata: { status },
-								},
-							],
-						}),
-						{ status: 200 },
-					);
-				}
-				if (url.includes(`/tasks/task-${status}/messages`)) {
-					return new Response(JSON.stringify({ sequence: 1 }), { status: 200 });
-				}
-				if (url.includes(`/tasks/task-${status}/model-calls`)) {
-					return new Response(JSON.stringify({ items: [], hasMore: false }), { status: 200 });
-				}
-				if (url.includes(`/tasks/task-${status}/attachments`)) {
-					return new Response(JSON.stringify({ items: [] }), { status: 200 });
-				}
-				if (url.includes(`/tasks/task-${status}`)) {
-					return new Response(JSON.stringify({ id: `task-${status}`, isRunning: false, status: "active" }), {
-						status: 200,
-					});
-				}
-				return new Response(JSON.stringify({}), { status: 200 });
-			}) as typeof fetch;
-
-			const program = buildRunProgram();
-			const exitCode = await exitCodeOf(program, [
-				"node",
-				"elnora",
-				"run",
-				"Interactive workflow",
-				"--no-stream",
-				"--json",
-				"--trace-out",
-				tracePath,
-			]);
-
-			expect(exitCode).toBe(7);
-			expect(stderrChunks.join("")).toContain(expectedCode);
-			const trace = JSON.parse(readFileSync(tracePath, "utf-8")) as Record<string, unknown>;
-			expect(trace.status).toBe("needs_input");
-			expect(trace.exitCode).toBe(7);
-		}
-	});
-
 	test("E2E --workdir uploads life-sciences files (secretion_assay.csv, secretory_pathway.md, tokenizer_config.json) and skips secrets and hardlinks", async () => {
 		interceptExitAndOutput();
 		vi.spyOn(ElnoraApiClient.prototype, "putPresignedBytes").mockResolvedValue();
@@ -2063,71 +1955,6 @@ describe("elnora run CLI end-to-end security & exit-code behavior", () => {
 		await program.parseAsync(["node", "elnora", "run", "Analyze assay", "--workdir", workdir, "--no-stream", "--json"]);
 
 		expect(uploadedNames.sort()).toEqual(["secretion_assay.csv", "secretory_pathway.md", "tokenizer_config.json"]);
-	});
-
-	test("default streaming path exits non-zero when SSE emits awaiting_input or awaiting_approval", async () => {
-		for (const [evType, expectedCode] of [
-			["awaiting_input", "TASK_AWAITING_INPUT"],
-			["awaiting_approval", "TASK_AWAITING_APPROVAL"],
-		] as const) {
-			const { stderrChunks } = interceptExitAndOutput();
-			const tracePath = join(tmpDir, `stream-${evType}.json`);
-
-			globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL) => {
-				const url = String(input);
-				if (url.endsWith("/tasks")) return new Response(JSON.stringify({ id: `task-s-${evType}` }), { status: 200 });
-				if (url.includes("/auth/stream-token")) {
-					return new Response(JSON.stringify({ token: "mock-stream-jwt" }), { status: 200 });
-				}
-				if (url.includes(`/tasks/task-s-${evType}/stream`)) {
-					const sse =
-						`data: ${JSON.stringify({ type: "token", content: `Waiting for ${evType}` })}\n\n` +
-						`data: ${JSON.stringify({ type: evType })}\n\n`;
-					return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
-				}
-				if (url.includes(`/tasks/task-s-${evType}/messages`) && url.includes("limit=20")) {
-					return new Response(
-						JSON.stringify({
-							items: [
-								{ role: "assistant", sequence: 2, content: `Waiting for ${evType}`, metadata: { status: evType } },
-							],
-						}),
-						{ status: 200 },
-					);
-				}
-				if (url.includes(`/tasks/task-s-${evType}/messages`)) {
-					return new Response(JSON.stringify({ sequence: 1 }), { status: 200 });
-				}
-				if (url.includes(`/tasks/task-s-${evType}/model-calls`)) {
-					return new Response(JSON.stringify({ items: [], hasMore: false }), { status: 200 });
-				}
-				if (url.includes(`/tasks/task-s-${evType}/attachments`)) {
-					return new Response(JSON.stringify({ items: [] }), { status: 200 });
-				}
-				if (url.includes(`/tasks/task-s-${evType}`)) {
-					return new Response(JSON.stringify({ id: `task-s-${evType}`, isRunning: false, status: "active" }), {
-						status: 200,
-					});
-				}
-				return new Response(JSON.stringify({}), { status: 200 });
-			}) as typeof fetch;
-
-			const program = buildRunProgram();
-			const exitCode = await exitCodeOf(program, [
-				"node",
-				"elnora",
-				"run",
-				"Needs interaction",
-				"--trace-out",
-				tracePath,
-			]);
-
-			expect(exitCode).toBe(7);
-			expect(stderrChunks.join("")).toContain(expectedCode);
-			const trace = JSON.parse(readFileSync(tracePath, "utf-8")) as Record<string, unknown>;
-			expect(trace.status).toBe("needs_input");
-			expect(trace.exitCode).toBe(7);
-		}
 	});
 
 	test("fails closed non-zero after SSE completed when /messages or /model-calls returns 500, reply is missing, or status is non-terminal", async () => {

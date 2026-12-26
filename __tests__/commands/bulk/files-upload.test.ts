@@ -1,0 +1,77 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { bulkFilesUpload } from "../../../src/commands/bulk/files-upload.js";
+import type { CommandContext } from "../../../src/core/command.js";
+
+const FILE = "11111111-1111-4111-8111-111111111111";
+const VERSION = "22222222-2222-4222-8222-222222222222";
+
+describe("bulk files-upload --dir leaves secret files out", () => {
+	let dir: string;
+	const post = vi.fn();
+	const putPresignedBytes = vi.fn();
+
+	beforeEach(() => {
+		dir = realpathSync(mkdtempSync(join(tmpdir(), "elnora-bulk-dir-")));
+		post.mockReset().mockResolvedValue({
+			fileId: FILE,
+			versionId: VERSION,
+			uploadUrl: "https://bucket.s3.amazonaws.com/up",
+		});
+		putPresignedBytes.mockReset();
+	});
+
+	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+	function run(input: Record<string, unknown>) {
+		const client = { post, putPresignedBytes } as unknown as CommandContext["client"];
+		return bulkFilesUpload.execute(bulkFilesUpload.inputSchema.parse(input), {
+			client,
+			profileName: "default",
+			mode: "cli",
+			output: { format: "json", compact: false },
+		});
+	}
+
+	test.each([true, false])("and names each of them (dry run: %s)", async (dryRun) => {
+		mkdirSync(join(dir, "keys"));
+		const secrets = ["api_key.txt", "credentials.json", "id_rsa", "keys/server.pem", "secrets.yaml"];
+		for (const name of ["plate.csv", ...secrets]) writeFileSync(join(dir, name), "x");
+
+		expect(await run({ dir, dryRun })).toMatchObject({
+			total: 1,
+			succeededCount: 1,
+			failedCount: 0,
+			results: [{ item: "plate.csv", success: true }],
+			skipped: secrets.map((path) => ({ path: join(path), reason: "secret" })),
+		});
+		const uploaded = post.mock.calls.map(([, body]) => body?.fileName).filter(Boolean);
+		expect(uploaded).toEqual(dryRun ? [] : ["plate.csv"]);
+	});
+
+	test("and says so when nothing else is there", async () => {
+		writeFileSync(join(dir, "id_rsa"), "x");
+		await expect(run({ dir })).rejects.toThrow(/no files to upload.*id_rsa \(secret\)/);
+		expect(post).not.toHaveBeenCalled();
+	});
+
+	test("and does not follow a symlinked directory", async () => {
+		const link = `${dir}-link`;
+		symlinkSync(dir, link);
+		try {
+			await expect(run({ dir: link })).rejects.toThrow(/--dir/);
+		} finally {
+			rmSync(link);
+		}
+	});
+
+	test("but uploads a file that is named on purpose", async () => {
+		const named = join(dir, "api_key.txt");
+		writeFileSync(named, "x");
+		const summary = await run({ filePaths: named, dryRun: true });
+		expect(summary).toMatchObject({ succeededCount: 1 });
+		expect(summary).not.toHaveProperty("skipped");
+	});
+});

@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { statSync } from "node:fs";
+import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ElnoraError, ValidationError } from "../../lib/errors.js";
 import { contentTypeFor, extensionOf, isRejectedFormat, MAX_UPLOAD_BYTES } from "../../lib/formats.generated.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
 import { confirmUpload } from "../_shared/confirm-upload.js";
+import { collectFilesFromDir, type SkipReason } from "../run.js";
 import { bulkConcurrencyInput, bulkDryRunInput, formatBulkOutput, parseCsvValues, runBulk } from "./_shared.js";
 
 const inputSchema = z.object({
@@ -20,20 +21,22 @@ const inputSchema = z.object({
 
 type Input = z.infer<typeof inputSchema>;
 
-const IGNORED_DIR_NAMES = new Set(["node_modules", "__pycache__"]);
+interface SkippedFile {
+	path: string;
+	reason: SkipReason;
+}
 
-function collectDirectoryFiles(dir: string): string[] {
-	const files: string[] = [];
-	const visit = (current: string) => {
-		for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-			if (entry.name.startsWith(".") || entry.isSymbolicLink() || IGNORED_DIR_NAMES.has(entry.name)) continue;
-			const path = join(current, entry.name);
-			if (entry.isDirectory()) visit(path);
-			else if (entry.isFile()) files.push(path);
-		}
-	};
-	visit(dir);
-	return files;
+/** The files of a directory. Its secrets stay out, by the rules of `run --workdir`; `runBulk` checks count and size. */
+function collectDirectoryFiles(dir: string): { files: string[]; skipped: SkippedFile[] } {
+	const skipped: SkippedFile[] = [];
+	const files = collectFilesFromDir(dir, {
+		label: "--dir",
+		maxFiles: Number.POSITIVE_INFINITY,
+		maxFileBytes: Number.POSITIVE_INFINITY,
+		maxTotalBytes: Number.POSITIVE_INFINITY,
+		onSkip: (path, reason) => skipped.push({ path, reason }),
+	});
+	return { files, skipped: skipped.sort((a, b) => a.path.localeCompare(b.path)) };
 }
 
 function assertUploadable(fileName: string): void {
@@ -62,7 +65,7 @@ export const bulkFilesUpload: ElnoraCommand<Input> = {
 	name: "bulk.filesUpload",
 	group: "bulk",
 	description:
-		"Upload many local files with bounded concurrency, recursive directory support, hazard checks, MIME detection, and upload confirmation",
+		"Upload many local files with bounded concurrency, recursive directory support (secret files stay out), hazard checks, MIME detection, and upload confirmation",
 	inputSchema,
 	outputSchema: z.any(),
 	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:write"] },
@@ -73,14 +76,18 @@ export const bulkFilesUpload: ElnoraCommand<Input> = {
 		if (hasPaths === hasDir) {
 			throw new ValidationError("Pass exactly one of --file-paths or --dir.");
 		}
-		const paths = hasPaths
-			? parseCsvValues(input.filePaths ?? "", "file-paths")
+		const { files: paths, skipped } = hasPaths
+			? { files: parseCsvValues(input.filePaths ?? "", "file-paths"), skipped: [] }
 			: collectDirectoryFiles(input.dir ?? "");
 		if (paths.length === 0) {
-			throw new ValidationError("The directory contains no regular files to upload.");
+			const left = skipped.map(({ path, reason }) => `${path} (${reason})`).join(", ");
+			throw new ValidationError(
+				`The directory has no files to upload.${left ? ` Left out: ${left}.` : ""}`,
+				left ? "Use --file-paths for a file that is safe to send." : undefined,
+			);
 		}
 
-		return runBulk({
+		const summary = await runBulk({
 			action: "bulk.filesUpload",
 			items: paths,
 			concurrency: input.concurrency,
@@ -91,6 +98,8 @@ export const bulkFilesUpload: ElnoraCommand<Input> = {
 				const fileName = basename(filePath);
 				assertUploadable(fileName);
 				const fileBuffer = readBoundedFileSync(filePath, MAX_UPLOAD_BYTES, {
+					// The scan refused links: refuse a file that was swapped for one since.
+					...(hasDir ? { rejectSymlinks: true, rejectHardlinks: true, label: "--dir" } : {}),
 					emptyMessage: "Cannot upload an empty 0-byte file.",
 					tooLargeMessage: (size) => `File is ${size} bytes; the platform upload maximum is ${MAX_UPLOAD_BYTES} bytes.`,
 				});
@@ -132,6 +141,7 @@ export const bulkFilesUpload: ElnoraCommand<Input> = {
 				};
 			},
 		});
+		return skipped.length > 0 ? { ...summary, skipped } : summary;
 	},
 
 	formatOutput: formatBulkOutput,

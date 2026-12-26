@@ -86,9 +86,11 @@ export interface CollectedModelCalls {
 	pagesFetched: number;
 }
 
-type SkipReason = "secret" | "hardlink" | "empty" | "blocked";
+export type SkipReason = "secret" | "hardlink" | "empty" | "blocked";
 
 export interface CollectWorkdirOptions {
+	/** The option that named the directory, for the error messages. */
+	label?: string;
 	/** Called for every file that stays out. */
 	onSkip?: (path: string, reason: SkipReason) => void;
 	maxFiles?: number;
@@ -227,7 +229,7 @@ export function isSensitiveWorkdirFile(fileName: string): boolean {
 }
 
 /**
- * Recursively collect regular, non-sensitive files inside `--workdir`.
+ * Recursively collect regular, non-sensitive files inside `--workdir` (or `bulk files-upload --dir`).
  * Rejects symlinked workdir roots, skips internal symlinks/dotfiles/secret files/ignored dirs,
  * and enforces file-count, per-file byte, and total byte limits.
  */
@@ -235,11 +237,12 @@ export function collectFilesFromDir(dir: string, opts?: CollectWorkdirOptions): 
 	const maxFiles = opts?.maxFiles ?? MAX_WORKDIR_FILES;
 	const maxFileBytes = opts?.maxFileBytes ?? MAX_UPLOAD_BYTES;
 	const maxTotalBytes = opts?.maxTotalBytes ?? MAX_WORKDIR_TOTAL_BYTES;
+	const label = opts?.label ?? "--workdir";
 
-	const safeRoot = assertNoSymlinkSegments(dir, { allowMissingLeaf: false, label: "--workdir" });
+	const safeRoot = assertNoSymlinkSegments(dir, { allowMissingLeaf: false, label });
 	const rootStat = lstatSync(safeRoot);
 	if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-		throw new ValidationError(`--workdir must be a real directory (symlinks are not allowed): '${dir}'.`);
+		throw new ValidationError(`${label} must be a real directory (symlinks are not allowed): '${dir}'.`);
 	}
 	const realRoot = realpathSync(safeRoot);
 	const realRootPrefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
@@ -276,17 +279,17 @@ export function collectFilesFromDir(dir: string, opts?: CollectWorkdirOptions): 
 				if (!realFile.startsWith(realRootPrefix)) continue;
 
 				if (files.length >= maxFiles) {
-					throw new ValidationError(`--workdir exceeds maximum file limit (${maxFiles} files).`);
+					throw new ValidationError(`${label} exceeds maximum file limit (${maxFiles} files).`);
 				}
 				if (st.size > maxFileBytes) {
 					throw new ValidationError(
-						`File '${entry.name}' in --workdir exceeds the per-file size limit (${st.size} > ${maxFileBytes} bytes).`,
+						`File '${entry.name}' in ${label} exceeds the per-file size limit (${st.size} > ${maxFileBytes} bytes).`,
 					);
 				}
 				totalBytes += st.size;
 				if (totalBytes > maxTotalBytes) {
 					throw new ValidationError(
-						`--workdir total size exceeds maximum limit (${totalBytes} > ${maxTotalBytes} bytes).`,
+						`${label} total size exceeds maximum limit (${totalBytes} > ${maxTotalBytes} bytes).`,
 					);
 				}
 				files.push(full);

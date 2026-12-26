@@ -301,6 +301,26 @@ describe("elnora doctor", () => {
 		capture.restore();
 	});
 
+	test("checks the platform that ELNORA_API_URL names, not production", async () => {
+		installFetchMock();
+		vi.stubEnv("ELNORA_API_URL", "http://localhost:5325/api/v1");
+		vi.resetModules();
+		const { addDoctorCommand: addLocalDoctorCommand } = await import("../../src/commands/doctor.js");
+		const capture = captureStderr();
+		const program = new Command();
+		addLocalDoctorCommand(program);
+		await program.parseAsync(["node", "elnora", "doctor"]);
+		const output = capture.getOutput();
+		capture.restore();
+		vi.unstubAllEnvs();
+		vi.resetModules();
+
+		expect(output).toMatch(/✓[^\n]*API reachable.*localhost \(200/);
+		const urls = vi.mocked(globalThis.fetch).mock.calls.map(([url]) => String(url));
+		expect(urls).toContain("http://localhost:5325/health");
+		expect(urls.filter((url) => new URL(url).hostname === "platform.elnora.ai")).toEqual([]);
+	});
+
 	test("PATH check warns when neither install dir in PATH", async () => {
 		const origPath = process.env.PATH;
 		process.env.PATH = "/usr/local/bin:/usr/bin:/bin";

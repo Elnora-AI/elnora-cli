@@ -5,7 +5,7 @@ import type { Command } from "commander";
 import pc from "picocolors";
 import { attachGlobalOptions, resolveGlobalOptions } from "../adapters/cli.js";
 import { ElnoraApiClient } from "../lib/client.js";
-import { AI_SERVER_URL, MCP_URL, VERSION } from "../lib/config.js";
+import { AI_SERVER_URL, BASE_URL, MCP_URL, VERSION } from "../lib/config.js";
 import { detectAllInstalls, uninstallCommandFor } from "../lib/install-discovery.js";
 import { PROFILES_FILE, resolveApiKey } from "../lib/profiles.js";
 import { CLAUDE_DIR, CLAUDE_SETTINGS_FILE, MARKETPLACE_NAME, PLUGIN_ID } from "../lib/setup/common.js";
@@ -48,10 +48,11 @@ async function runCheck(fn: () => Promise<CheckResult> | CheckResult): Promise<C
 
 async function checkApiReachable(): Promise<CheckResult> {
 	const start = Date.now();
-	const res = await fetch("https://platform.elnora.ai/health", { signal: AbortSignal.timeout(5000) });
+	const { origin, hostname } = new URL(BASE_URL);
+	const res = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(5000) });
 	const ms = Date.now() - start;
-	if (res.ok) return { status: "pass", msg: `API reachable         platform.elnora.ai (${res.status} OK, ${ms}ms)` };
-	return { status: "fail", msg: `API unreachable       platform.elnora.ai (HTTP ${res.status})` };
+	if (res.ok) return { status: "pass", msg: `API reachable         ${hostname} (${res.status} OK, ${ms}ms)` };
+	return { status: "fail", msg: `API unreachable       ${hostname} (HTTP ${res.status})` };
 }
 
 async function checkAuthenticated(profile: string): Promise<CheckResult> {

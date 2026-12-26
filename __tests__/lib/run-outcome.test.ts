@@ -83,6 +83,8 @@ describe("maps each saved status to an outcome and exit code", () => {
 			withTaskStatus(outcomeOf({ content: "Done", metadata }, TASK_ID), task, TASK_ID).status;
 		expect(ended({ status: "failed" })).toBe("failed");
 		expect(ended({ status: "active" })).toBe("completed");
+		expect(ended({ status: "cancelled" })).toBe("cancelled");
+		expect(ended({ status: "archived" })).toBe("completed");
 		expect(ended(null)).toBe("completed");
 		expect(ended({ status: "failed" }, { status: "awaiting_input" })).toBe("needs_input");
 	});
@@ -116,6 +118,7 @@ describe("maps each saved status to an outcome and exit code", () => {
 		const reasonOf = (message: Record<string, unknown>) => outcomeOf(message, TASK_ID).reason;
 		expect(reasonOf({ metadata: { status: "error", error: "Out of memory" }, error: "other" })).toBe("Out of memory");
 		expect(reasonOf({ status: "failed", error: "Quota exceeded" })).toBe("Quota exceeded");
+		expect(reasonOf({ metadata: { status: "cancelled", error: "Stopped by an admin" } })).toBe("Stopped by an admin");
 		expect(reasonOf({ metadata: { status: "error" } })).toBeUndefined();
 	});
 

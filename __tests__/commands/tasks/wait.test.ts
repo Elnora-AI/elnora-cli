@@ -137,6 +137,14 @@ describe("tasks create and tasks send wait for the reply", () => {
 			expect(exitCode).toBe(1);
 		});
 
+		test("a stream address on another host does not matter without --stream", async () => {
+			fakePlatform({ [MESSAGES]: saved("The answer.") });
+			vi.stubEnv("ELNORA_AI_SERVER_URL", "https://other.example/ai-server");
+			const { out, exitCode } = await run([...args, "--wait"]);
+			expect(JSON.parse(out)).toMatchObject({ content: "The answer." });
+			expect(exitCode).toBeUndefined();
+		});
+
 		test("--stream reports a run that never started as a timeout", async () => {
 			fakePlatform({ [STREAM]: sse({ type: "timeout" }) });
 			const { out, err, exitCode } = await run([...args, "--stream"]);
@@ -188,6 +196,26 @@ describe("tasks create and tasks send wait for the reply", () => {
 			output.restore();
 		}
 		expect(process.exitCode).toBeUndefined();
+	});
+
+	test("MCP mode reads the saved reply when the stream address is refused", async () => {
+		fakePlatform({ [MESSAGES]: saved("The answer.") });
+		vi.stubEnv("ELNORA_AI_SERVER_URL", "https://other.example/ai-server");
+		const output = captureOutput();
+		const ctx: CommandContext = {
+			client: new ElnoraApiClient("test-key"),
+			mcpApiKey: "test-key",
+			profileName: "default",
+			mode: "mcp",
+			output: { format: "json", compact: false },
+		};
+		const input = { message: "Hello", timeout: 10, wait: false, stream: true };
+		try {
+			expect(await tasksSend.execute({ ...input, taskId: TASK_ID }, ctx)).toMatchObject({ content: "The answer." });
+			expect(await tasksCreate.execute(input, ctx)).toMatchObject({ content: "The answer." });
+		} finally {
+			output.restore();
+		}
 	});
 
 	test("MCP mode logs a stream error without escape codes or secrets", async () => {

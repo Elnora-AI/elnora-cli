@@ -61,6 +61,12 @@ describe("StreamRenderer", () => {
 		expect(written(stdoutWrite)).toBe("Let me check.\nWhich cell line?\n");
 	});
 
+	test.each(["awaiting_input", "awaiting_approval"] as const)("a terminal shows the text of %s", (type) => {
+		process.stdout.isTTY = true;
+		new StreamRenderer({ scrubLineBuffered: true }).renderEvent({ type, content: "May I start?" });
+		expect(written(stdoutWrite)).toBe("May I start?\n");
+	});
+
 	test("a piped question is printed once", () => {
 		const renderer = new StreamRenderer();
 		renderer.renderEvent({ type: "approval_required", content: "Approve this?" });

@@ -90,4 +90,20 @@ describe("env-var URL overrides", () => {
 		expect(fresh.deriveAiServerUrl("https://staging.elnora.ai/api/v1")).toBe("https://staging.elnora.ai/ai-server");
 		expect(fresh.deriveAiServerUrl("http://localhost:8080")).toBe("http://localhost:8080/ai-server");
 	});
+
+	test("AI_SERVER_URL honors ELNORA_AI_SERVER_URL", async () => {
+		vi.resetModules();
+		process.env.ELNORA_API_URL = "http://127.0.0.1:5345/api/v1";
+		process.env.ELNORA_AI_SERVER_URL = "http://127.0.0.1:8000";
+		const fresh = await import("../../src/lib/config.js");
+		expect(fresh.AI_SERVER_URL).toBe("http://127.0.0.1:8000");
+	});
+
+	test("a path before /api/v1 is kept, and a broken ELNORA_API_URL does not stop the import", async () => {
+		vi.resetModules();
+		process.env.ELNORA_API_URL = "not a url";
+		const fresh = await import("../../src/lib/config.js");
+		expect(fresh.AI_SERVER_URL).toBe("https://platform.elnora.ai/ai-server");
+		expect(fresh.deriveAiServerUrl("https://lab.example/elnora/api/v1")).toBe("https://lab.example/elnora/ai-server");
+	});
 });

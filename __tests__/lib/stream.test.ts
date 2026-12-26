@@ -119,6 +119,25 @@ describe("streamTask", () => {
 		).toBe("https://ai.staging.elnora.ai");
 	});
 
+	test("one local address does not open the other one to a remote host", () => {
+		const resolve = (api: string, ai: string) => () => resolveStreamAiServerUrl(api, { aiServerBaseUrl: ai });
+		expect(resolve("http://localhost:8000/api/v1", "https://evil.example")).toThrow(/does not match API origin/);
+		expect(resolve("https://platform.elnora.ai/api/v1", "http://localhost:8000")).toThrow(/does not match API origin/);
+	});
+
+	test.each([
+		["1", true],
+		["true", true],
+		["0", false],
+		["false", false],
+	])("ELNORA_ALLOW_CROSS_ORIGIN_STREAM=%s", (value, allowed) => {
+		process.env.ELNORA_ALLOW_CROSS_ORIGIN_STREAM = value;
+		const aiServerBaseUrl = "https://ai.staging.elnora.ai";
+		const resolve = () => resolveStreamAiServerUrl("https://staging.elnora.ai/api/v1", { aiServerBaseUrl });
+		if (allowed) expect(resolve()).toBe(aiServerBaseUrl);
+		else expect(resolve).toThrow(/does not match API origin/);
+	});
+
 	test("blocks redirects during API-key stream token exchange", async () => {
 		const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 302 });
 		globalThis.fetch = fetchMock;
@@ -204,7 +223,8 @@ describe("streamTask", () => {
 		expect(events[0].type).toBe("error");
 	});
 
-	test.each(["ask_user", "approval_required"])("%s ends the stream and carries its question", async (type) => {
+	const questions = ["ask_user", "approval_required", "awaiting_input", "awaiting_approval"];
+	test.each(questions)("%s ends the stream and carries its question", async (type) => {
 		const fetchMock = mockFetchSSE([
 			sseEvent({ type: "token", content: "", replace: true }),
 			sseEvent({ type, content: "Which cell line?" }),

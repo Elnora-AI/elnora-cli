@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -282,6 +282,22 @@ describe("files.upload", () => {
 			folderId: FOLDER_ID,
 			filePath: "/tmp/file.txt",
 		});
+	});
+
+	test("uploads a file that has hard links", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "elnora-upload-"));
+		try {
+			const filePath = join(dir, "plate.csv");
+			writeFileSync(filePath, "a,b");
+			linkSync(filePath, join(dir, "copy.csv"));
+			const ctx = mockContext({
+				postResult: { fileId: FILE_ID, versionId: VERSION_ID, uploadUrl: "https://bucket.s3.amazonaws.com/up" },
+			});
+			Object.assign(ctx.client, { putPresignedBytes: vi.fn() });
+			expect(await filesUpload.execute({ filePath }, ctx)).toMatchObject({ fileId: FILE_ID, sizeBytes: 3 });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 

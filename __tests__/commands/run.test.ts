@@ -134,11 +134,18 @@ describe("elnora run", () => {
 			const { err } = await run(["--no-stream"]);
 			expect(err).toContain(`Reply with: elnora tasks send ${TASK_ID} --message`);
 		});
+
+		test("says on stderr that the reply was cut off", async () => {
+			fakePlatform({ [MESSAGES]: saved("Half.", { status: "completed", partial: true }) });
+			const { err } = await run(["--no-stream"]);
+			expect(err).toBe("The reply was cut off.\n");
+		});
 	});
 
 	test.each([
 		["a question", { type: "ask_user" }, { status: "completed" }, 7, "TASK_AWAITING_INPUT"],
 		["an approval", { type: "approval_required" }, {}, 7, "TASK_AWAITING_APPROVAL"],
+		["a wait for approval", { type: "awaiting_approval" }, {}, 7, "TASK_AWAITING_APPROVAL"],
 		["an error", { type: "error", content: "Pipeline crashed" }, {}, 1, "failed: Pipeline crashed"],
 	])(
 		"%s at the end of the stream counts when the saved reply does not name it",
@@ -193,6 +200,58 @@ describe("elnora run", () => {
 		expect(JSON.parse(traced.out)).toMatchObject({ status: "completed", content: "Done." });
 		expect(traced.trace).toMatchObject({ status: "failed", exitCode: 1, error: { code: "MODEL_CALLS_FAILED" } });
 		expect(traced.exitCode).toBe(1);
+	});
+
+	test("a question stays a question in the trace when the served models are unknown", async () => {
+		fakePlatform({
+			[MESSAGES]: saved("Which cell line?", { status: "awaiting_input" }),
+			[`GET /tasks/${TASK_ID}/model-calls`]: status(404),
+		});
+		const { trace, exitCode } = await run(["--json"]);
+		expect(trace).toMatchObject({ status: "needs_input", exitCode: 7, error: { code: "TASK_AWAITING_INPUT" } });
+		expect(exitCode).toBe(7);
+	});
+
+	test("says how to read the task when the saved reply cannot be read", async () => {
+		fakePlatform({
+			[STREAM]: sse({ type: "token", content: "The answer." }, { type: "completed" }),
+			[MESSAGES]: status(403),
+		});
+		const { out, err } = await run([]);
+		expect(out).toBe("The answer.\n");
+		expect(JSON.parse(err)).toMatchObject({
+			code: "PERSISTED_STATE_UNAVAILABLE",
+			suggestion: `Read the task with: elnora tasks messages ${TASK_ID}`,
+		});
+	});
+
+	test("a terminal gets the last line of a reply that breaks off", async () => {
+		fakePlatform({ [STREAM]: sse({ type: "token", content: "Step 1.\nStep 2" }, { type: "timeout" }) });
+		const { out, exitCode } = await run([], { terminal: true });
+		expect(out).toBe("Step 1.\nStep 2");
+		expect(exitCode).toBe(124);
+	});
+
+	test.each([
+		["a question keeps its exit code", saved("Which cell line?", { status: "awaiting_input" }), 7],
+		["a run that failed says it too", status(403), 1],
+	])("a trace that cannot be written: %s", async (_name, reply, expectedExit) => {
+		if (process.platform === "win32") return;
+		const traceDir = join(dir, "traces");
+		mkdirSync(traceDir);
+		const lock = () => {
+			chmodSync(traceDir, 0o555);
+			return reply;
+		};
+		fakePlatform({ [MESSAGES]: lock });
+		try {
+			const args = ["--no-stream", "--trace-out", join(traceDir, "trace.json")];
+			const { err, exitCode } = await run(args, { trace: false });
+			expect(err).toContain("Failed to write --trace-out file");
+			expect(exitCode).toBe(expectedExit);
+		} finally {
+			chmodSync(traceDir, 0o755);
+		}
 	});
 
 	test("a corrected reply is printed whole, not cut at the old length", async () => {
@@ -252,6 +311,12 @@ describe("elnora run", () => {
 		expect(exitCode).toBe(1);
 	});
 
+	test.each(["--no-stream", "--json"])("a stream address on another host does not matter with %s", async (flag) => {
+		fakePlatform({ [MESSAGES]: saved("Done.") });
+		vi.stubEnv("ELNORA_AI_SERVER_URL", "https://other.example/ai-server");
+		expect((await run([flag])).exitCode).toBe(0);
+	});
+
 	test("names the --workdir files with hard links that stay out", async () => {
 		const workdir = join(dir, "inputs");
 		mkdirSync(workdir);
@@ -272,6 +337,17 @@ describe("elnora run", () => {
 		expect(err).toContain(join("raw", "client_secret.csv"));
 		expect(platform.routes()).not.toContain("POST /files/upload");
 		expect(exitCode).toBe(0);
+	});
+
+	test("a --workdir secret with hard links is named as a secret, without escape codes", async () => {
+		if (process.platform === "win32") return;
+		const workdir = join(dir, "inputs");
+		mkdirSync(workdir);
+		writeFileSync(join(workdir, "client_secret\u001b[2J.csv"), "a,b");
+		linkSync(join(workdir, "client_secret\u001b[2J.csv"), join(dir, "copy.csv"));
+		fakePlatform({ [MESSAGES]: saved("Done.") });
+		const { err } = await run(["--no-stream", "--workdir", workdir]);
+		expect(err).toContain("because the name looks like a secret: client_secret[2J.csv.");
 	});
 
 	describe("--download-outputs", () => {
@@ -633,6 +709,9 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 			"clientsecret.json",
 			"authtoken.txt",
 			"mysecrets.txt",
+			"openai_api_key_old.txt",
+			"my-private-key-backup.txt",
+			"gcp-sa-key.json",
 		];
 		for (const name of blocked) {
 			expect(isSensitiveWorkdirFile(name), `expected ${name} to be blocked`).toBe(true);
@@ -667,6 +746,7 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 		mkdirSync(join(workdir, ".gnupg"), { recursive: true });
 		mkdirSync(join(workdir, ".kube"), { recursive: true });
 		mkdirSync(join(workdir, ".config", "gcloud"), { recursive: true });
+		mkdirSync(join(workdir, "config", "gcloud"), { recursive: true });
 		mkdirSync(join(workdir, "node_modules", "pkg"), { recursive: true });
 
 		// Secret files that MUST be skipped
@@ -699,6 +779,7 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 		writeFileSync(join(workdir, ".gnupg", "secring.gpg"), "gpg");
 		writeFileSync(join(workdir, ".kube", "config"), "kube");
 		writeFileSync(join(workdir, ".config", "gcloud", "credentials.db"), "db");
+		writeFileSync(join(workdir, "config", "gcloud", "adc.json"), "{}");
 		writeFileSync(join(workdir, "node_modules", "pkg", "index.js"), "module.exports = {}");
 
 		// External victim file symlinked AND hardlinked from inside workdir
@@ -760,6 +841,10 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 			);
 		}
 		expect(postSpy).not.toHaveBeenCalled();
+
+		const linkedPath = join(tmpDir, "linked.csv");
+		linkSync(join(tmpDir, "prod.env"), linkedPath);
+		await expect(uploadLocalFile(mockClient, linkedPath, {})).rejects.toThrow(/hardlinked/);
 
 		const bioPath = join(tmpDir, "secretion_assay.csv");
 		writeFileSync(bioPath, "well,conc\nA1,4.2\n");

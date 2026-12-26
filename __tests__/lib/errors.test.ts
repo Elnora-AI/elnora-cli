@@ -351,6 +351,73 @@ describe("Credential scrubbing", () => {
 		expect(scrub("db_password = J(@)HO7h")).toBe("[REDACTED])HO7h");
 	});
 
+	test("leaves a word after Basic alone, also when it decodes as base64", () => {
+		for (const text of ["Basic Oncology Research", "basic acylation buffer", "basic azobenzene in DMSO"]) {
+			expect(scrub(text), text).toBe(text);
+		}
+	});
+
+	test("hides each kind of key when it stands alone", () => {
+		for (const key of [
+			["ASIA", "IOSFODNN7EXAMPLE"].join(""),
+			["AIza", "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"].join(""),
+			["sk", "proj", "aB3dE5fG7hJ9kL1mN3pQ"].join("-"),
+			["elnora", "pair", "abc123"].join("_"),
+			["elnora", "rt", "abc123"].join("_"),
+			["ghs", "AbCd1234"].join("_"),
+		]) {
+			expect(scrub(`found ${key} here`)).toBe("found [REDACTED] here");
+		}
+	});
+
+	test("hides credentials in headers, signed links, cut keys and bare values", () => {
+		const awsSecret = [["wJalr", "XUtnFEMI"].join(""), "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
+		const cases: [string, string][] = [
+			["X-API-Key: abc123", "[REDACTED]"],
+			["Set-Cookie: sid=abc123", "[REDACTED]"],
+			['"signature":"0123abcd"', "[REDACTED]"],
+			[
+				"https://acct.blob.core.windows.net/c/f.pdf?sv=2024&sig=0123",
+				"https://acct.blob.core.windows.net/c/f.pdf?[REDACTED]",
+			],
+			["-----BEGIN PRIVATE KEY-----\nMIIBVwIBADANBgkqhkiG9w0BAQEF", "[REDACTED]"],
+			[`S3=${awsSecret}`, "S3=[REDACTED]"],
+			["leaked 9kL1/m3Np5QrS7/U9vW1xY3zA5bC7dE9/fG1hJ3k", "leaked [REDACTED]"],
+			["API_TOKEN=QWERTYUIOPAS", "[REDACTED]"],
+			["token: a1b2c3d4e5f6a7b8c9", "token: [REDACTED]"],
+			["secret: hunter2", "secret: [REDACTED]"],
+		];
+		for (const [text, expected] of cases) expect(scrub(text)).toBe(expected);
+	});
+
+	test("leaves prose, long sample names, paths and local links alone", () => {
+		for (const text of [
+			"The next token: hello",
+			"The secret: patience",
+			"Read Data/Cohort01/SampleSheets/RunB/Result42 first",
+			"2026-12-25_RNA-Seq_HEK293T-EGFP_Cohort-01_Replicate-B",
+			"hek293t_crisprknockoutscreen2026batch07plate3",
+			"http://localhost:3000/@vite/client",
+		]) {
+			expect(scrub(text), text).toBe(text);
+		}
+	});
+
+	test("scrubData knows camelCase names and names with a prefix", () => {
+		const data = { clientSecret: "s1", accessToken: "t1", dbPassword: "p1", openaiApiKey: "k1", slack_bot_token: "t2" };
+		expect(new Set(Object.values(scrubData(data) as object))).toEqual(new Set(["[REDACTED]"]));
+	});
+
+	test("scrubData keeps the token of the next page, and an empty value stays empty", () => {
+		const data = { nextPageToken: "page-2", apiKey: null };
+		expect(scrubData(data)).toEqual(data);
+	});
+
+	test("scrubData keeps base64 content that looks like a key", () => {
+		const data = { encoding: "base64", content: "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7d" };
+		expect(scrubData(data)).toEqual(data);
+	});
+
 	test("scrubData keeps a flag or a number under a name like token or key", () => {
 		const data = { hasApiKey: true, api_key: false, requires_token: false, price_per_token: 0.1, token: "tok_1" };
 		expect(scrubData(data)).toEqual({ ...data, token: "[REDACTED]" });

@@ -229,6 +229,73 @@ describe("elnora doctor", () => {
 		capture.restore();
 	});
 
+	describe("with a plugin that Claude Code installed", () => {
+		const plugins = join(TEST_HOME, ".claude", "plugins");
+		const checkout = join(plugins, "marketplaces", "elnora-plugins", "elnora");
+
+		/** A plugin folder with one whole skill for each name. */
+		function writePlugin(root: string, version: string, skills: string[]) {
+			mkdirSync(join(root, ".claude-plugin"), { recursive: true });
+			writeFileSync(join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ version }));
+			for (const name of skills) {
+				mkdirSync(join(root, "skills", name), { recursive: true });
+				writeFileSync(join(root, "skills", name, "SKILL.md"), "---\nname: x\n---\n");
+			}
+		}
+
+		async function doctor(installs: Record<string, unknown>[]) {
+			mkdirSync(plugins, { recursive: true });
+			writeFileSync(
+				join(plugins, "installed_plugins.json"),
+				JSON.stringify({ version: 2, plugins: { "elnora@elnora-plugins": installs } }),
+			);
+			const capture = captureStderr();
+			const program = new Command();
+			addDoctorCommand(program);
+			await program.parseAsync(["node", "elnora", "doctor"]);
+			capture.restore();
+			return capture.getOutput();
+		}
+
+		test("checks that copy, not the marketplace checkout", async () => {
+			const installed = join(plugins, "cache", "elnora-plugins", "elnora", "1.0.0");
+			writePlugin(installed, "1.0.0", ["elnora-tasks"]);
+			writePlugin(checkout, VERSION, ["elnora-tasks", "elnora-files"]);
+
+			const output = await doctor([{ scope: "user", installPath: installed }]);
+			expect(output).toMatch(/✓[^\n]*Skills installed.*1 skills/);
+			expect(output).toMatch(/![^\n]*Plugin version.*v1\.0\.0 \(CLI is/);
+		});
+
+		test("prefers the copy of this project", async () => {
+			const cache = join(plugins, "cache", "elnora-plugins", "elnora");
+			writePlugin(join(cache, "1.0.0"), "1.0.0", ["elnora-tasks"]);
+			writePlugin(join(cache, "2.0.0"), "2.0.0", ["elnora-tasks", "elnora-files"]);
+
+			const output = await doctor([
+				{ scope: "project", projectPath: "/another/project", installPath: join(cache, "0.0.1") },
+				{ scope: "user", installPath: join(cache, "1.0.0") },
+				{ scope: "project", projectPath: TEST_PROJECT, installPath: join(cache, "2.0.0") },
+			]);
+			expect(output).toMatch(/✓[^\n]*Skills installed.*2 skills/);
+		});
+
+		test("falls back to the marketplace checkout when that copy is gone", async () => {
+			writePlugin(checkout, VERSION, ["elnora-tasks", "elnora-files"]);
+			const output = await doctor([{ scope: "user", installPath: join(plugins, "cache", "gone") }]);
+			expect(output).toMatch(/✓[^\n]*Skills installed.*2 skills/);
+		});
+
+		test("fails for a SKILL.md that is a folder", async () => {
+			const installed = join(plugins, "cache", "elnora-plugins", "elnora", "1.0.0");
+			writePlugin(installed, "1.0.0", ["elnora-tasks"]);
+			mkdirSync(join(installed, "skills", "elnora-files", "SKILL.md"), { recursive: true });
+
+			const output = await doctor([{ scope: "user", installPath: installed }]);
+			expect(output).toMatch(/✗[^\n]*Skills installed.*without SKILL\.md: elnora-files/);
+		});
+	});
+
 	test("fails plugin check when settings.json has legacy entry only", async () => {
 		const claude = join(TEST_HOME, ".claude");
 		mkdirSync(claude, { recursive: true });

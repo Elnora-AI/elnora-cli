@@ -239,11 +239,26 @@ function isMarketplaceRegistered(): boolean {
 	return false;
 }
 
+/** The plugin folder that Claude Code loads here, or the marketplace checkout when it has not installed one. */
+function pluginDir(): string {
+	try {
+		const installed = JSON.parse(readFileSync(join(CLAUDE_DIR, "plugins", "installed_plugins.json"), "utf-8")) as {
+			plugins?: Record<string, { projectPath?: string; installPath?: string }[]>;
+		};
+		const copies = installed.plugins?.[PLUGIN_ID] ?? [];
+		const copy = copies.find((c) => c.projectPath === process.cwd()) ?? copies.find((c) => !c.projectPath);
+		if (copy?.installPath && existsSync(copy.installPath)) return copy.installPath;
+	} catch {
+		/* no plugin installed yet, or a file that this version cannot read */
+	}
+	return join(CLAUDE_DIR, "plugins", "marketplaces", MARKETPLACE_NAME, "elnora");
+}
+
 function checkSkillsInstalled(): CheckResult {
 	if (!existsSync(CLAUDE_DIR)) {
 		return { status: "skip", msg: "Skills installed       (Claude Code not installed)" };
 	}
-	const skillsDir = join(CLAUDE_DIR, "plugins", "marketplaces", MARKETPLACE_NAME, "elnora", "skills");
+	const skillsDir = join(pluginDir(), "skills");
 	if (!existsSync(skillsDir)) {
 		// Distinguish "registered but pre-first-launch" (expected, self-resolving)
 		// from "never set up" (actionable) so customers stop chasing a non-problem.
@@ -260,7 +275,8 @@ function checkSkillsInstalled(): CheckResult {
 	}
 	// The plugin has its own releases, so its folders say which skills belong to it.
 	const skills = readdirSync(skillsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory());
-	const broken = skills.filter(({ name }) => !existsSync(join(skillsDir, name, "SKILL.md"))).map(({ name }) => name);
+	const isSkill = (name: string) => statSync(join(skillsDir, name, "SKILL.md"), { throwIfNoEntry: false })?.isFile();
+	const broken = skills.filter(({ name }) => !isSkill(name)).map(({ name }) => name);
 	if (skills.length > 0 && broken.length === 0) {
 		return { status: "pass", msg: `Skills installed       ${skills.length} skills` };
 	}
@@ -274,15 +290,7 @@ function checkPluginVersion(): CheckResult {
 	if (!existsSync(CLAUDE_DIR)) {
 		return { status: "skip", msg: "Plugin version         (Claude Code not installed)" };
 	}
-	const pluginJsonPath = join(
-		CLAUDE_DIR,
-		"plugins",
-		"marketplaces",
-		MARKETPLACE_NAME,
-		"elnora",
-		".claude-plugin",
-		"plugin.json",
-	);
+	const pluginJsonPath = join(pluginDir(), ".claude-plugin", "plugin.json");
 	if (!existsSync(pluginJsonPath)) {
 		return { status: "skip", msg: "Plugin version         (plugin not cloned yet)" };
 	}

@@ -59,6 +59,20 @@ describe("health.check command", () => {
 		expect(result.status).toBe("ok");
 	});
 
+	test("does not follow a redirect", async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValue(
+				new Response(null, { status: 302, headers: { location: "https://login.example.com/start?next=1" } }),
+			);
+		globalThis.fetch = fetchMock;
+		await expect(healthCheck.execute({}, {} as Parameters<typeof healthCheck.execute>[1])).rejects.toMatchObject({
+			code: "UNEXPECTED_REDIRECT",
+			message: "Unexpected redirect to login.example.com (blocked for security)",
+		});
+		expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: "manual" });
+	});
+
 	test("formatOutput compact returns just status", () => {
 		const output = { status: "ok", timestamp: "2026-04-02T00:00:00Z" };
 		expect(healthCheck.formatOutput(output, "compact")).toBe("ok");

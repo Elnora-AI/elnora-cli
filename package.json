@@ -50,7 +50,7 @@
 	"homepage": "https://platform.elnora.ai",
 	"packageManager": "pnpm@10.33.0",
 	"dependencies": {
-		"@modelcontextprotocol/sdk": "^1.32.2",
+		"@modelcontextprotocol/sdk": "^1.32.3",
 		"commander": "^15.1.0",
 		"express": "^5.3.0",
 		"express-rate-limit": "^8.7.6",
@@ -58,12 +58,12 @@
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.10",
+		"@biomejs/biome": "2.6.11",
 		"@types/express": "^5.0.6",
 		"@types/node": "^26.6.12",
 		"@yao-pkg/pkg": "^6.26.3",
 		"esbuild": "^0.28.2",
-		"tsx": "^4.23.15",
+		"tsx": "^4.23.16",
 		"typescript": "^6.0.3",
 		"vitest": "^5.1.1"
 	},

@@ -797,6 +797,26 @@ describe("Credential scrubbing", () => {
 		expect(scrub(escapedInnerQuote, { isContent: true })).not.toContain("wSecret99");
 		expect(scrub(escapedInnerQuote)).toContain('\\"other\\":\\"ok\\"');
 
+		// Escaped-JSON secret ending in a literal backslash (\\\\ before closing \") must not eat the adjacent key
+		const escapedTrailingBackslash = '"{\\"password\\":\\"S3cretPw9x\\\\\\\\\\",\\"api_key\\":\\"N3xtKey42abcQ\\"}"';
+		for (const out of [
+			scrub(escapedTrailingBackslash),
+			scrub(escapedTrailingBackslash, { isContent: true }),
+			sanitizeErrorMessage(escapedTrailingBackslash),
+		]) {
+			expect(out).not.toContain("S3cretPw9x");
+			expect(out).not.toContain("N3xtKey42abcQ");
+		}
+		// Double-quoted value ending in an escaped literal backslash (\\") must also leave adjacent keys intact
+		const quotedTrailingEscapedBackslash = '{"password":"S3cretPw9x\\\\","api_key":"N3xtKey42abcQ"}';
+		for (const out of [
+			scrub(quotedTrailingEscapedBackslash),
+			scrub(quotedTrailingEscapedBackslash, { isContent: true }),
+		]) {
+			expect(out).not.toContain("S3cretPw9x");
+			expect(out).not.toContain("N3xtKey42abcQ");
+		}
+
 		// Short truncated PEM fragment (<8 base64 chars) and bare truncated header at EOF
 		expect(scrub("Intro\n-----BEGIN PRIVATE KEY-----\nMIIE")).toBe("Intro\n[REDACTED]");
 		expect(scrub("Intro\n-----BEGIN RSA PRIVATE KEY-----\n")).toBe("Intro\n[REDACTED]");
@@ -813,6 +833,8 @@ describe("Credential scrubbing", () => {
 			"a.b.".repeat(25_000),
 			`a@${"b.".repeat(50_000)}`,
 			`https://example.com?${"a".repeat(100_000)}`,
+			`\\"password\\":\\"${"\\".repeat(100_000)}`,
+			`password="${"\\".repeat(100_000)}`,
 			"-----BEGIN PRIVATE KEY-----".repeat(4_000),
 		];
 		for (const payload of inputs) {

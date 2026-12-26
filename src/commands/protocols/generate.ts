@@ -10,7 +10,6 @@ import type { OutputFormat } from "../../lib/output.js";
 const inputSchema = z.object({
 	description: z.string().min(10).max(5000).describe("Protocol description"),
 	title: z.string().max(200).optional().describe("Task title (defaults to first 100 chars of description)"),
-	project: z.string().uuid().optional().describe("Project UUID to associate with"),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -27,7 +26,6 @@ export const protocolsGenerate: ElnoraCommand<Input> = {
 
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = { title: input.title || input.description.slice(0, 100) };
-		if (input.project) body.projectId = input.project;
 		const task = await ctx.client.post<{ id: string }>("tasks", body);
 		if (!task?.id) {
 			throw new Error("Task creation returned no ID");

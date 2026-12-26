@@ -7,6 +7,7 @@
  * `awaiting_input`, `completed`, and `done` terminal signals cleanly.
  */
 
+import { validateBaseUrl } from "./client.js";
 import { AI_SERVER_URL, BASE_URL, DEFAULT_HEADERS } from "./config.js";
 import { ElnoraError, sanitizeErrorMessage } from "./errors.js";
 
@@ -48,7 +49,9 @@ async function getStreamToken(
 	timeoutMs = 15_000,
 	signal?: AbortSignal,
 ): Promise<string> {
-	const url = `${apiBaseUrl ?? BASE_URL}/auth/stream-token`;
+	const resolvedBase = (apiBaseUrl ?? (process.env.ELNORA_API_URL || BASE_URL)).trim().replace(/\/+$/, "");
+	validateBaseUrl(resolvedBase);
+	const url = `${resolvedBase}/auth/stream-token`;
 	const response = await fetch(url, {
 		method: "POST",
 		headers: {
@@ -103,7 +106,10 @@ export async function* streamTask(
 	apiKey: string,
 	options?: StreamOptions,
 ): AsyncGenerator<StreamEvent> {
-	const baseUrl = (options?.aiServerBaseUrl ?? AI_SERVER_URL).replace(/\/+$/, "");
+	const baseUrl = (options?.aiServerBaseUrl ?? (process.env.ELNORA_AI_SERVER_URL || AI_SERVER_URL))
+		.trim()
+		.replace(/\/+$/, "");
+	validateBaseUrl(baseUrl);
 	const timeoutMs = options?.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
 	const deadline = Date.now() + timeoutMs;
 	let sawTerminal = false;

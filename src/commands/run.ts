@@ -7,8 +7,8 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { basename, extname, join, resolve } from "node:path";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { basename, extname, join, parse, resolve, sep } from "node:path";
 import type { Command } from "commander";
 import { attachGlobalOptions, resolveGlobalOptions } from "../adapters/cli.js";
 import { ElnoraApiClient } from "../lib/client.js";
@@ -23,7 +23,14 @@ import {
 	ValidationError,
 } from "../lib/errors.js";
 import { extractExtension, guessMimeType, isHazardFilename } from "../lib/formats.generated.js";
-import { readBoundedFileSync } from "../lib/fs-safe.js";
+import {
+	assertNoSymlinkSegments,
+	normalizeSystemRootAlias,
+	prepareSafeOutputDirSync,
+	readBoundedFileSync,
+	writeContainedFileExclusiveSync,
+	writeFileAtomicNoFollowSync,
+} from "../lib/fs-safe.js";
 import { pollForResponse } from "../lib/poll.js";
 import { resolveApiKey } from "../lib/profiles.js";
 import { readStdin } from "../lib/stdin.js";
@@ -31,8 +38,14 @@ import { streamTask } from "../lib/stream.js";
 import { StreamRenderer } from "../lib/stream-renderer.js";
 
 const MAX_PROMPT_CHARS = 100_000;
+export const MAX_UPLOAD_BYTES = 104_857_600; // 100 MB per file
+export const MAX_WORKDIR_FILES = 500;
+export const MAX_WORKDIR_TOTAL_BYTES = 524_288_000; // 500 MB total
+export const MAX_DOWNLOAD_FILE_BYTES = 104_857_600; // 100 MB per file
+export const MAX_DOWNLOAD_TOTAL_BYTES = 524_288_000; // 500 MB total
+export const MAX_MODEL_CALL_PAGES = 20;
 
-interface UploadedArtifact {
+export interface UploadedArtifact {
 	fileId: string;
 	versionId: string;
 	fileName: string;
@@ -41,7 +54,7 @@ interface UploadedArtifact {
 	sha256: string;
 }
 
-interface DownloadedArtifact {
+export interface DownloadedArtifact {
 	fileId: string;
 	fileName: string;
 	localPath: string;
@@ -50,62 +63,587 @@ interface DownloadedArtifact {
 	contentType: string;
 }
 
-const IGNORED_WORKDIR_DIRS = new Set(["node_modules", "__pycache__"]);
+export interface DownloadFailure {
+	id: string;
+	fileName: string;
+	error: string;
+}
 
-function collectFilesFromDir(dir: string): string[] {
+export interface CollectedModelCalls {
+	items: Record<string, unknown>[];
+	used: unknown;
+	servedModels: string[];
+	hasMore: boolean;
+	pagesFetched: number;
+}
+
+export interface CollectWorkdirOptions {
+	maxFiles?: number;
+	maxFileBytes?: number;
+	maxTotalBytes?: number;
+}
+
+export interface DownloadOutputsOptions {
+	maxFileBytes?: number;
+	maxTotalBytes?: number;
+}
+
+const IGNORED_WORKDIR_DIRS = new Set([".git", ".ssh", ".aws", ".gnupg", "node_modules", "__pycache__"]);
+
+const SENSITIVE_FILE_EXTENSIONS = new Set([".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ovpn"]);
+const SENSITIVE_EXACT_NAMES = new Set(["kubeconfig", "netrc", "_netrc", "htpasswd", "shadow", "master.key"]);
+
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const DANGEROUS_OUTPUT_NAMES = new Set(["desktop.ini", "autorun.inf"]);
+const UNICODE_BIDI_RE = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+const FAILED_RUN_STATUSES = new Set(["error", "failed", "cancelled", "canceled"]);
+
+function isErrnoCode(err: unknown, code: string): boolean {
+	return typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === code;
+}
+
+/**
+ * Explicit denylist for sensitive credential, key, and configuration files when
+ * scanning a local directory via `--workdir`.
+ */
+export function isSensitiveWorkdirFile(fileName: string): boolean {
+	const lower = fileName.toLowerCase();
+	if (lower === ".env" || lower.startsWith(".env.")) return true;
+	if (SENSITIVE_EXACT_NAMES.has(lower)) return true;
+	for (const ext of SENSITIVE_FILE_EXTENSIONS) {
+		if (lower.endsWith(ext)) return true;
+	}
+	if (
+		lower.startsWith("id_rsa") ||
+		lower.startsWith("id_ed25519") ||
+		lower.startsWith("id_ecdsa") ||
+		lower.startsWith("id_dsa")
+	) {
+		return true;
+	}
+	if (lower.includes("credential") || lower.includes("secret") || lower.includes("token")) {
+		return true;
+	}
+	if (lower.startsWith("gcloud") && lower.endsWith(".json")) {
+		return true;
+	}
+	if ((lower.startsWith("service-account") || lower.startsWith("service_account")) && lower.endsWith(".json")) {
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Recursively collect regular, non-sensitive files inside `--workdir`.
+ * Rejects symlinked workdir roots, skips internal symlinks/dotfiles/secret files/ignored dirs,
+ * and enforces file-count, per-file byte, and total byte limits.
+ */
+export function collectFilesFromDir(dir: string, opts?: CollectWorkdirOptions): string[] {
+	const maxFiles = opts?.maxFiles ?? MAX_WORKDIR_FILES;
+	const maxFileBytes = opts?.maxFileBytes ?? MAX_UPLOAD_BYTES;
+	const maxTotalBytes = opts?.maxTotalBytes ?? MAX_WORKDIR_TOTAL_BYTES;
+
+	const safeRoot = assertNoSymlinkSegments(dir, { allowMissingLeaf: false, label: "--workdir" });
+	const rootStat = lstatSync(safeRoot);
+	if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+		throw new ValidationError(`--workdir must be a real directory (symlinks are not allowed): '${dir}'.`);
+	}
+	const realRoot = realpathSync(safeRoot);
+	const realRootPrefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
+
 	const files: string[] = [];
+	let totalBytes = 0;
+
 	const walk = (cur: string) => {
 		for (const entry of readdirSync(cur, { withFileTypes: true })) {
-			if (entry.name.startsWith(".") || entry.isSymbolicLink() || IGNORED_WORKDIR_DIRS.has(entry.name)) continue;
+			const lowerName = entry.name.toLowerCase();
+			if (entry.name.startsWith(".") || entry.isSymbolicLink() || IGNORED_WORKDIR_DIRS.has(lowerName)) {
+				continue;
+			}
 			const full = join(cur, entry.name);
-			if (entry.isDirectory()) walk(full);
-			else if (entry.isFile()) files.push(full);
+			let st: ReturnType<typeof lstatSync>;
+			try {
+				st = lstatSync(full);
+			} catch {
+				continue;
+			}
+			if (st.isSymbolicLink()) continue;
+
+			if (st.isDirectory()) {
+				walk(full);
+			} else if (st.isFile()) {
+				if (isSensitiveWorkdirFile(entry.name)) continue;
+				const realFile = realpathSync(full);
+				if (!realFile.startsWith(realRootPrefix)) continue;
+
+				if (files.length >= maxFiles) {
+					throw new ValidationError(`--workdir exceeds maximum file limit (${maxFiles} files).`);
+				}
+				if (st.size > maxFileBytes) {
+					throw new ValidationError(
+						`File '${entry.name}' in --workdir exceeds the per-file size limit (${st.size} > ${maxFileBytes} bytes).`,
+					);
+				}
+				totalBytes += st.size;
+				if (totalBytes > maxTotalBytes) {
+					throw new ValidationError(
+						`--workdir total size exceeds maximum limit (${totalBytes} > ${maxTotalBytes} bytes).`,
+					);
+				}
+				files.push(full);
+			}
 		}
 	};
-	walk(resolve(dir));
+
+	walk(realRoot);
 	return files.sort();
 }
 
-function uniqueDestPath(
-	outDir: string,
-	desiredName: string,
-	usedNames: Set<string>,
-): { fileName: string; dest: string } {
+/**
+ * Strictly validate an output filename received from the API before writing inside `--download-outputs`.
+ * Rejects path traversal (`..`), path separators (`/` or `\`), dotfiles (`.bashrc`, `.env`, etc.),
+ * control characters, Unicode bidi overrides, Windows reserved names, and dangerous auto-run filenames.
+ */
+export function validateOutputFileName(raw: string): string {
+	if (typeof raw !== "string" || raw.length === 0) {
+		throw new ValidationError("Output filename is empty.");
+	}
+	if (Buffer.byteLength(raw, "utf-8") > 255) {
+		throw new ValidationError("Output filename exceeds 255 bytes.");
+	}
+	if (raw === "." || raw === ".." || raw.startsWith(".")) {
+		throw new ValidationError(`Refusing unsafe dotfile/hidden output filename: '${sanitizeErrorMessage(raw, 80)}'.`);
+	}
+	if (raw.includes("/") || raw.includes("\\") || raw.includes(":")) {
+		throw new ValidationError(
+			`Refusing output filename containing path separator or drive qualifier: '${sanitizeErrorMessage(raw, 80)}'.`,
+		);
+	}
+	if (raw.includes("..")) {
+		throw new ValidationError(`Refusing output filename containing '..': '${sanitizeErrorMessage(raw, 80)}'.`);
+	}
+	if (raw.endsWith(".") || raw.endsWith(" ") || raw.startsWith(" ")) {
+		throw new ValidationError(
+			`Refusing output filename with leading/trailing space or trailing dot: '${sanitizeErrorMessage(raw, 80)}'.`,
+		);
+	}
+	for (let i = 0; i < raw.length; i++) {
+		const code = raw.charCodeAt(i);
+		if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+			throw new ValidationError("Refusing output filename containing control characters.");
+		}
+	}
+	if (UNICODE_BIDI_RE.test(raw)) {
+		throw new ValidationError("Refusing output filename containing bidirectional control characters.");
+	}
+	if (WINDOWS_RESERVED_NAME_RE.test(raw) || DANGEROUS_OUTPUT_NAMES.has(raw.toLowerCase())) {
+		throw new ValidationError(`Refusing reserved or unsafe output filename: '${sanitizeErrorMessage(raw, 80)}'.`);
+	}
+	return raw;
+}
+
+function sanitizeFallbackId(id: string): string {
+	const cleaned = id.replace(/[^A-Za-z0-9_-]/g, "_").replace(/^\.+/, "");
+	return cleaned.length > 0 ? cleaned.slice(0, 120) : "output";
+}
+
+function resolveCandidateOutputName(rawName: unknown, fallbackId: string): string {
+	if (typeof rawName === "string" && rawName.length > 0) {
+		return validateOutputFileName(rawName);
+	}
+	return validateOutputFileName(`${sanitizeFallbackId(fallbackId)}.dat`);
+}
+
+function uniqueDestName(realOutDir: string, desiredName: string, usedNames: Set<string>): string {
 	const ext = extname(desiredName);
 	const stem = ext ? desiredName.slice(0, -ext.length) : desiredName;
 	let candidate = desiredName;
 	let n = 2;
-	while (usedNames.has(candidate.toLowerCase()) || existsSync(join(outDir, candidate))) {
+	while (true) {
+		const lower = candidate.toLowerCase();
+		let exists = usedNames.has(lower);
+		if (!exists) {
+			try {
+				const st = lstatSync(join(realOutDir, candidate));
+				if (st.isSymbolicLink()) {
+					throw new ValidationError(`Refusing to write output near existing symlink '${candidate}'.`);
+				}
+				exists = true;
+			} catch (err) {
+				if (!isErrnoCode(err, "ENOENT")) throw err;
+			}
+		}
+		if (!exists) break;
 		candidate = `${stem}-${n}${ext}`;
 		n++;
 	}
 	usedNames.add(candidate.toLowerCase());
-	return { fileName: candidate, dest: join(outDir, candidate) };
+	return candidate;
 }
 
-function safeFileName(raw: string, fallback: string): string {
-	const base = basename(raw || fallback);
-	let clean = "";
-	for (let i = 0; i < base.length; i++) {
-		const code = base.charCodeAt(i);
-		const ch = base[i];
-		clean += code < 32 || ch === "/" || ch === "\\" ? "_" : ch;
+function validateOutputDirUpfront(dirPath: string): void {
+	const resolved = normalizeSystemRootAlias(resolve(dirPath));
+	const parsed = parse(resolved);
+	const segments = resolved.slice(parsed.root.length).split(sep).filter(Boolean);
+	let cur = parsed.root;
+	for (const seg of segments) {
+		cur = join(cur, seg);
+		try {
+			const st = lstatSync(cur);
+			if (st.isSymbolicLink()) {
+				throw new ValidationError(`Refusing --download-outputs directory containing symlink '${cur}'.`);
+			}
+			if (!st.isDirectory()) {
+				throw new ValidationError(`--download-outputs path exists and is not a directory: '${cur}'.`);
+			}
+		} catch (err) {
+			if (isErrnoCode(err, "ENOENT")) {
+				break;
+			}
+			throw err;
+		}
 	}
-	return clean && clean !== "." && clean !== ".." ? clean : fallback;
 }
 
-const MAX_UPLOAD_BYTES = 104_857_600;
+export function validateTraceOutPathUpfront(tracePath: string): string {
+	const safePath = assertNoSymlinkSegments(tracePath, { allowMissingLeaf: true, label: "--trace-out" });
+	try {
+		const st = lstatSync(safePath);
+		if (st.isSymbolicLink()) {
+			throw new ValidationError(`Refusing to write --trace-out to symlink: '${safePath}'.`);
+		}
+		if (!st.isFile()) {
+			throw new ValidationError(`--trace-out exists and is not a regular file: '${safePath}'.`);
+		}
+	} catch (err) {
+		if (!isErrnoCode(err, "ENOENT")) throw err;
+	}
+	return safePath;
+}
+
+export function writeTraceFileSafely(tracePath: string, trace: Record<string, unknown>): string {
+	const scrubbed = scrubData(trace, { redactEmails: true });
+	return writeFileAtomicNoFollowSync(tracePath, JSON.stringify(scrubbed, null, 2), {
+		mode: 0o600,
+		label: "--trace-out",
+	});
+}
+
+/**
+ * Fetch paginated `/tasks/{id}/model-calls` ledger rows up to `maxPages` and extract
+ * deduplicated `items[].servedModel` strings (excluding tool/search entries in `used`).
+ */
+export async function collectTaskModelCalls(
+	client: Pick<ElnoraApiClient, "get">,
+	taskId: string,
+	maxPages = MAX_MODEL_CALL_PAGES,
+): Promise<CollectedModelCalls | null> {
+	const allItems: Record<string, unknown>[] = [];
+	const servedSet = new Set<string>();
+	const seenCursors = new Set<string>();
+	let used: unknown = null;
+	let cursor: string | undefined;
+	let pagesFetched = 0;
+	let hasMore = false;
+
+	for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+		let page: Record<string, unknown> | unknown[] | null;
+		try {
+			page = await client.get<Record<string, unknown>>("task_model_calls", {
+				pathParams: { id: taskId },
+				queryParams: {
+					used: pageIndex === 0 ? true : undefined,
+					limit: 100,
+					...(cursor ? { cursor } : {}),
+				},
+			});
+		} catch {
+			if (pageIndex === 0) return null;
+			hasMore = true;
+			break;
+		}
+
+		if (!page || typeof page !== "object") break;
+		pagesFetched++;
+
+		const pageObj = Array.isArray(page) ? { items: page } : (page as Record<string, unknown>);
+		if (pageIndex === 0 && "used" in pageObj) {
+			used = pageObj.used;
+		}
+
+		const pageItems = Array.isArray(pageObj.items) ? pageObj.items : [];
+		for (const rawItem of pageItems) {
+			if (!rawItem || typeof rawItem !== "object") continue;
+			const item = rawItem as Record<string, unknown>;
+			allItems.push(item);
+			const served = item.servedModel;
+			if (typeof served === "string") {
+				const trimmed = served.trim();
+				if (trimmed.length > 0) servedSet.add(trimmed);
+			}
+		}
+
+		const nextCursor =
+			typeof pageObj.nextCursor === "string" && pageObj.nextCursor.length > 0 ? pageObj.nextCursor : undefined;
+		const pageHasMore = pageObj.hasMore === true;
+
+		if (!pageHasMore || !nextCursor || seenCursors.has(nextCursor)) {
+			hasMore = false;
+			break;
+		}
+
+		seenCursors.add(nextCursor);
+		cursor = nextCursor;
+		hasMore = pageIndex + 1 >= maxPages;
+	}
+
+	return {
+		items: allItems,
+		used,
+		servedModels: [...servedSet],
+		hasMore,
+		pagesFetched,
+	};
+}
+
+function extractRecordStatus(record: Record<string, unknown> | null | undefined): string | undefined {
+	if (!record || typeof record !== "object") return undefined;
+	const meta = record.metadata;
+	if (
+		meta &&
+		typeof meta === "object" &&
+		"status" in meta &&
+		typeof (meta as { status?: unknown }).status === "string"
+	) {
+		return (meta as { status: string }).status.toLowerCase();
+	}
+	if (typeof meta === "string") {
+		try {
+			const parsed = JSON.parse(meta) as { status?: unknown };
+			if (typeof parsed.status === "string") return parsed.status.toLowerCase();
+		} catch {
+			/* ignore */
+		}
+	}
+	if (typeof record.status === "string") return record.status.toLowerCase();
+	return undefined;
+}
+
+/**
+ * Inspect final assistant message, task detail, and stream error state.
+ * Returns a structured failure when the run ended in error/failed/cancelled state
+ * so `elnora run` never exits 0 as "completed" on server-side errors.
+ */
+export function extractTerminalFailure(
+	finalMessage: Record<string, unknown> | undefined,
+	taskDetail: Record<string, unknown> | null | undefined,
+	streamError?: string,
+): { status: string; message: string } | null {
+	const msgStatus = extractRecordStatus(finalMessage);
+	if (msgStatus && FAILED_RUN_STATUSES.has(msgStatus)) {
+		const meta =
+			finalMessage?.metadata && typeof finalMessage.metadata === "object"
+				? (finalMessage.metadata as Record<string, unknown>)
+				: undefined;
+		const detail =
+			(typeof meta?.error === "string" && meta.error) ||
+			(typeof finalMessage?.error === "string" && finalMessage.error) ||
+			(typeof finalMessage?.content === "string" && finalMessage.content.trim()) ||
+			streamError ||
+			`Agent run ended with status '${msgStatus}'`;
+		return { status: msgStatus, message: sanitizeErrorMessage(detail) };
+	}
+
+	const taskStatus = extractRecordStatus(taskDetail);
+	if (taskStatus && FAILED_RUN_STATUSES.has(taskStatus)) {
+		const detail =
+			(typeof taskDetail?.error === "string" && taskDetail.error) ||
+			(typeof finalMessage?.content === "string" && finalMessage.content.trim()) ||
+			streamError ||
+			`Task ended with status '${taskStatus}'`;
+		return { status: taskStatus, message: sanitizeErrorMessage(detail) };
+	}
+
+	if (
+		streamError &&
+		(!msgStatus || !["completed", "done", "awaiting_input", "awaiting_approval"].includes(msgStatus))
+	) {
+		return { status: "error", message: sanitizeErrorMessage(streamError) };
+	}
+
+	return null;
+}
+
+/**
+ * Download all task outputs and non-uploaded attachments into a symlink-safe,
+ * contained directory with strict filename validation, streaming byte caps,
+ * and fail-closed error tracking.
+ */
+export async function downloadTaskOutputs(
+	client: Pick<ElnoraApiClient, "get" | "getBytes" | "getPresignedBytes">,
+	taskId: string,
+	outDir: string,
+	taskDetail: Record<string, unknown> | null,
+	attachments: unknown,
+	uploadedIds: ReadonlySet<string>,
+	opts?: DownloadOutputsOptions,
+): Promise<{ downloaded: DownloadedArtifact[]; errors: DownloadFailure[] }> {
+	const maxFileBytes = opts?.maxFileBytes ?? MAX_DOWNLOAD_FILE_BYTES;
+	const maxTotalBytes = opts?.maxTotalBytes ?? MAX_DOWNLOAD_TOTAL_BYTES;
+	const realOutDir = prepareSafeOutputDirSync(outDir, "--download-outputs");
+
+	const downloaded: DownloadedArtifact[] = [];
+	const errors: DownloadFailure[] = [];
+	const seenIds = new Set<string>();
+	const usedNames = new Set<string>();
+	let totalDownloadedBytes = 0;
+
+	const fileRefs = Array.isArray(taskDetail?.fileReferences)
+		? (taskDetail.fileReferences as Record<string, unknown>[])
+		: [];
+	for (const ref of fileRefs) {
+		const refType = String(ref.referenceType ?? "").toLowerCase();
+		if (refType && refType !== "output") continue;
+		const fid = String(ref.fileId ?? ref.id ?? "");
+		if (!fid || uploadedIds.has(fid) || seenIds.has(fid)) continue;
+		seenIds.add(fid);
+
+		const rawName = ref.fileName ?? ref.name;
+		let cleanName: string;
+		try {
+			cleanName = resolveCandidateOutputName(rawName, fid);
+		} catch (err) {
+			errors.push({ id: fid, fileName: String(rawName ?? fid), error: sanitizeErrorMessage(err) });
+			continue;
+		}
+
+		const remainingTotal = maxTotalBytes - totalDownloadedBytes;
+		if (remainingTotal <= 0) {
+			errors.push({
+				id: fid,
+				fileName: cleanName,
+				error: `Output download total byte limit (${maxTotalBytes} bytes) exceeded.`,
+			});
+			continue;
+		}
+		const limit = Math.min(maxFileBytes, remainingTotal);
+
+		try {
+			const res = await client.getBytes("file_download", { pathParams: { id: fid }, maxBytes: limit });
+			if (res.exceededLimit || res.bytes.byteLength > limit) {
+				throw new ValidationError(
+					`Output '${cleanName}' exceeds download size limit (${res.sizeBytes ?? res.bytes.byteLength} > ${limit} bytes).`,
+				);
+			}
+			const fileName = uniqueDestName(realOutDir, cleanName, usedNames);
+			const dest = writeContainedFileExclusiveSync(realOutDir, fileName, res.bytes);
+			totalDownloadedBytes += res.bytes.byteLength;
+			downloaded.push({
+				fileId: fid,
+				fileName,
+				localPath: dest,
+				sizeBytes: res.bytes.byteLength,
+				sha256: createHash("sha256").update(res.bytes).digest("hex"),
+				contentType: res.contentType,
+			});
+		} catch (err) {
+			errors.push({ id: fid, fileName: cleanName, error: sanitizeErrorMessage(err) });
+		}
+	}
+
+	const attList = Array.isArray(attachments)
+		? attachments
+		: attachments && typeof attachments === "object"
+			? (((attachments as Record<string, unknown>).items as unknown[]) ?? [])
+			: [];
+	for (const item of attList) {
+		const rec = item as Record<string, unknown>;
+		const aid = String(rec.id ?? rec.attachmentId ?? "");
+		const linkedFileId = rec.fileId ? String(rec.fileId) : "";
+		if (!aid || (linkedFileId && (uploadedIds.has(linkedFileId) || seenIds.has(linkedFileId)))) continue;
+		if (seenIds.has(aid)) continue;
+		seenIds.add(aid);
+
+		const rawName = rec.filename ?? rec.fileName ?? rec.name;
+		let cleanName: string;
+		try {
+			cleanName = resolveCandidateOutputName(rawName, aid);
+		} catch (err) {
+			errors.push({ id: linkedFileId || aid, fileName: String(rawName ?? aid), error: sanitizeErrorMessage(err) });
+			continue;
+		}
+
+		const remainingTotal = maxTotalBytes - totalDownloadedBytes;
+		if (remainingTotal <= 0) {
+			errors.push({
+				id: linkedFileId || aid,
+				fileName: cleanName,
+				error: `Output download total byte limit (${maxTotalBytes} bytes) exceeded.`,
+			});
+			continue;
+		}
+		const limit = Math.min(maxFileBytes, remainingTotal);
+
+		try {
+			const contentMeta = await client.get<{ downloadUrl?: string }>("task_attachment_content", {
+				pathParams: { id: taskId, aid },
+			});
+			let bytes: Buffer;
+			let contentType = String(rec.contentType ?? "application/octet-stream");
+			if (contentMeta && typeof contentMeta === "object" && typeof contentMeta.downloadUrl === "string") {
+				const dl = await client.getPresignedBytes(contentMeta.downloadUrl, { maxBytes: limit });
+				if (dl.exceededLimit || dl.bytes.byteLength > limit) {
+					throw new ValidationError(
+						`Output '${cleanName}' exceeds download size limit (${dl.sizeBytes ?? dl.bytes.byteLength} > ${limit} bytes).`,
+					);
+				}
+				bytes = dl.bytes;
+				contentType = dl.contentType || contentType;
+			} else if (linkedFileId) {
+				const res = await client.getBytes("file_download", { pathParams: { id: linkedFileId }, maxBytes: limit });
+				if (res.exceededLimit || res.bytes.byteLength > limit) {
+					throw new ValidationError(
+						`Output '${cleanName}' exceeds download size limit (${res.sizeBytes ?? res.bytes.byteLength} > ${limit} bytes).`,
+					);
+				}
+				bytes = res.bytes;
+				contentType = res.contentType;
+			} else {
+				throw new ElnoraError(`Attachment '${cleanName}' has no downloadable content URL or linked file ID.`);
+			}
+
+			const fileName = uniqueDestName(realOutDir, cleanName, usedNames);
+			const dest = writeContainedFileExclusiveSync(realOutDir, fileName, bytes);
+			totalDownloadedBytes += bytes.byteLength;
+			downloaded.push({
+				fileId: linkedFileId || aid,
+				fileName,
+				localPath: dest,
+				sizeBytes: bytes.byteLength,
+				sha256: createHash("sha256").update(bytes).digest("hex"),
+				contentType,
+			});
+		} catch (err) {
+			errors.push({ id: linkedFileId || aid, fileName: cleanName, error: sanitizeErrorMessage(err) });
+		}
+	}
+
+	return { downloaded, errors };
+}
 
 async function uploadLocalFile(
 	client: ElnoraApiClient,
 	localPath: string,
 	opts: { folderId?: string; taskId?: string },
 ): Promise<UploadedArtifact> {
-	const fileName = basename(localPath);
+	const safePath = assertNoSymlinkSegments(localPath, { allowMissingLeaf: false, label: "--attach" });
+	const fileName = basename(safePath);
 	if (isHazardFilename(fileName)) {
 		throw new ValidationError(`File '${fileName}' has blocked hazard extension '${extractExtension(fileName)}'.`);
 	}
-	const bytes = readBoundedFileSync(localPath, MAX_UPLOAD_BYTES, {
+	const bytes = readBoundedFileSync(safePath, MAX_UPLOAD_BYTES, {
+		rejectSymlinks: true,
+		label: "--attach",
 		emptyMessage: `Cannot attach empty 0-byte file '${fileName}'.`,
 		tooLargeMessage: (size) => `File '${fileName}' exceeds the 100 MB upload limit (${size} bytes).`,
 	});
@@ -140,7 +678,7 @@ async function uploadLocalFile(
 		fileId,
 		versionId,
 		fileName,
-		localPath,
+		localPath: safePath,
 		sizeBytes: bytes.byteLength,
 		sha256: createHash("sha256").update(bytes).digest("hex"),
 	};
@@ -174,6 +712,8 @@ export function addRunCommand(program: Command): void {
 			const startedAt = new Date().toISOString();
 			const startMs = Date.now();
 
+			let validatedTraceOutPath: string | undefined;
+
 			const trace: Record<string, unknown> = {
 				cliVersion: VERSION,
 				startedAt,
@@ -184,23 +724,45 @@ export function addRunCommand(program: Command): void {
 			};
 
 			const flushTrace = () => {
-				if (!opts.traceOut) return;
+				if (!validatedTraceOutPath) return;
 				trace.endedAt = new Date().toISOString();
 				trace.durationMs = Date.now() - startMs;
 				try {
-					writeFileSync(opts.traceOut as string, JSON.stringify(scrubData(trace), null, 2), "utf-8");
+					writeTraceFileSafely(validatedTraceOutPath, trace);
 				} catch (err) {
 					process.stderr.write(`Warning: failed to write trace file: ${sanitizeErrorMessage(err)}\n`);
 				}
 			};
 
 			try {
+				// 0. Validate local filesystem targets upfront before creating any remote task.
+				if (opts.traceOut) {
+					validatedTraceOutPath = validateTraceOutPathUpfront(opts.traceOut as string);
+				}
+				if (opts.downloadOutputs) {
+					validateOutputDirUpfront(opts.downloadOutputs as string);
+				}
+
+				const explicitAttachPaths: string[] = [];
+				for (const rawAttach of (opts.attach as string[]) ?? []) {
+					const safePath = assertNoSymlinkSegments(rawAttach, { allowMissingLeaf: false, label: "--attach" });
+					const st = lstatSync(safePath);
+					if (st.isSymbolicLink() || !st.isFile()) {
+						throw new ValidationError(`--attach must be a regular file (symlinks are not allowed): '${rawAttach}'.`);
+					}
+					explicitAttachPaths.push(safePath);
+				}
+				const workdirPaths = opts.workdir ? collectFilesFromDir(opts.workdir as string) : [];
+				const attachPaths = [...explicitAttachPaths, ...workdirPaths];
+
 				// 1. Resolve prompt text
 				let prompt = "";
 				if (opts.promptFile) {
 					const pfPath = opts.promptFile as string;
 					prompt = readBoundedFileSync(pfPath, MAX_PROMPT_CHARS * 4, {
 						allowEmpty: true,
+						rejectSymlinks: true,
+						label: "--prompt-file",
 						tooLargeMessage: () => `Prompt file exceeds maximum allowed size (${MAX_PROMPT_CHARS * 4} bytes).`,
 					}).toString("utf-8");
 				} else if (promptArg === "-") {
@@ -237,11 +799,7 @@ export function addRunCommand(program: Command): void {
 				}
 				trace.taskId = taskId;
 
-				// 3. Upload any --attach / --workdir inputs
-				const attachPaths: string[] = [...((opts.attach as string[]) ?? [])];
-				if (opts.workdir) {
-					attachPaths.push(...collectFilesFromDir(opts.workdir as string));
-				}
+				// 3. Upload validated --attach / --workdir inputs
 				const uploaded: UploadedArtifact[] = [];
 				for (const p of attachPaths) {
 					uploaded.push(await uploadLocalFile(client, p, { folderId: opts.folder as string | undefined, taskId }));
@@ -263,9 +821,9 @@ export function addRunCommand(program: Command): void {
 				const deadline = Date.now() + timeoutMs;
 				let finalText = "";
 				let finalMessage: Record<string, unknown> | undefined;
+				let streamError: string | undefined;
 				if (opts.stream !== false && !jsonMode) {
 					const renderer = new StreamRenderer({ quiet });
-					let streamError: string | undefined;
 					let sawTerminal = false;
 					try {
 						for await (const ev of streamTask(taskId, apiKey, { timeoutMs, apiBaseUrl: client.baseUrl })) {
@@ -297,41 +855,47 @@ export function addRunCommand(program: Command): void {
 							unknown
 						>;
 						finalMessage = polled;
-						if (typeof polled?.content === "string" && polled.content.length > finalText.length) {
+						const polledFailure = extractTerminalFailure(polled, null);
+						if (!polledFailure && typeof polled?.content === "string" && polled.content.length > finalText.length) {
 							const suffix = finalText ? polled.content.slice(finalText.length) : polled.content;
 							finalText = polled.content;
 							if (suffix) process.stdout.write(`${suffix}\n`);
+						} else if (typeof polled?.content === "string" && !finalText) {
+							finalText = polled.content;
 						}
 					}
 				} else {
 					const polled = (await pollForResponse(client, taskId, afterSeq, { timeoutMs })) as Record<string, unknown>;
 					finalMessage = polled;
 					finalText = typeof polled?.content === "string" ? polled.content : "";
-					if (!jsonMode && finalText) {
+					if (!jsonMode && finalText && !extractTerminalFailure(polled, null)) {
 						process.stdout.write(`${finalText}\n`);
 					}
 				}
 
 				trace.finalMessage = finalMessage ?? { content: finalText };
 
-				// 6. Collect benchmark provenance (best-effort so missing optional endpoints never break run)
-				const [whoami, taskDetail, modelCalls, usage, workRecord, attachments] = await Promise.all([
+				// 6. Collect benchmark provenance (best-effort for optional endpoints; strict for output discovery when --download-outputs is set)
+				let taskDetailError: unknown;
+				let attachmentsError: unknown;
+				const [whoami, taskDetail, collectedModelCalls, usage, workRecord, attachments] = await Promise.all([
 					client.get<Record<string, unknown>>("auth_whoami").catch(() => null),
 					client
 						.get<Record<string, unknown>>("task", {
 							pathParams: { id: taskId },
 							queryParams: { includeMessages: false },
 						})
-						.catch(() => null),
-					client
-						.get<Record<string, unknown>>("task_model_calls", {
-							pathParams: { id: taskId },
-							queryParams: { used: true, limit: 100 },
-						})
-						.catch(() => null),
+						.catch((err) => {
+							taskDetailError = err;
+							return null;
+						}),
+					collectTaskModelCalls(client, taskId),
 					client.get("task_usage", { pathParams: { id: taskId } }).catch(() => null),
 					client.get("task_work_record", { pathParams: { id: taskId } }).catch(() => null),
-					client.get("task_attachments", { pathParams: { id: taskId } }).catch(() => null),
+					client.get("task_attachments", { pathParams: { id: taskId } }).catch((err) => {
+						attachmentsError = err;
+						return null;
+					}),
 				]);
 				trace.whoami = whoami
 					? {
@@ -342,95 +906,52 @@ export function addRunCommand(program: Command): void {
 							authType: whoami.authType,
 						}
 					: null;
-				trace.modelCalls = modelCalls;
-				trace.servedModels =
-					modelCalls && typeof modelCalls === "object" && "used" in modelCalls ? modelCalls.used : null;
+				trace.modelCalls = collectedModelCalls
+					? {
+							items: collectedModelCalls.items,
+							used: collectedModelCalls.used,
+							hasMore: collectedModelCalls.hasMore,
+							pagesFetched: collectedModelCalls.pagesFetched,
+						}
+					: null;
+				trace.servedModels = collectedModelCalls ? collectedModelCalls.servedModels : null;
 				trace.usage = usage;
 				trace.workRecord = workRecord;
 
-				// 7. Download outputs binary-safely if --download-outputs was specified.
-				// Collects BOTH agent-created workspace outputs (task.fileReferences where referenceType === "output")
-				// AND non-uploaded task attachments (downloaded via task_attachment_content).
-				const downloaded: DownloadedArtifact[] = [];
+				// 6b. Never exit 0 as "completed" when the task or terminal message ended in error/failed state.
+				const terminalFailure = extractTerminalFailure(finalMessage, taskDetail, streamError);
+				if (terminalFailure) {
+					throw new ElnoraError(`Task ${taskId} failed (${terminalFailure.status}): ${terminalFailure.message}`, {
+						code: "TASK_FAILED",
+					});
+				}
+
+				// 7. Download outputs binary-safely if --download-outputs was specified (fail closed on any error).
+				let downloaded: DownloadedArtifact[] = [];
 				if (opts.downloadOutputs) {
-					const outDir = resolve(opts.downloadOutputs as string);
-					mkdirSync(outDir, { recursive: true });
-					const uploadedIds = new Set(uploaded.map((u) => u.fileId));
-					const seenIds = new Set<string>();
-					const usedNames = new Set<string>();
-
-					const fileRefs = Array.isArray(taskDetail?.fileReferences)
-						? (taskDetail.fileReferences as Record<string, unknown>[])
-						: [];
-					for (const ref of fileRefs) {
-						const refType = String(ref.referenceType ?? "").toLowerCase();
-						if (refType && refType !== "output") continue;
-						const fid = String(ref.fileId ?? ref.id ?? "");
-						if (!fid || uploadedIds.has(fid) || seenIds.has(fid)) continue;
-						seenIds.add(fid);
-						const rawName = String(ref.fileName ?? ref.name ?? `${fid}.bin`);
-						const cleanName = safeFileName(rawName, `${fid}.bin`);
-						try {
-							const { bytes, contentType } = await client.getBytes("file_download", { pathParams: { id: fid } });
-							const { fileName, dest } = uniqueDestPath(outDir, cleanName, usedNames);
-							writeFileSync(dest, bytes, { flag: "wx" });
-							downloaded.push({
-								fileId: fid,
-								fileName,
-								localPath: dest,
-								sizeBytes: bytes.byteLength,
-								sha256: createHash("sha256").update(bytes).digest("hex"),
-								contentType,
-							});
-						} catch {
-							/* skip workspace references that are not downloadable */
-						}
+					if (taskDetailError || attachmentsError) {
+						const errMsg = sanitizeErrorMessage(taskDetailError ?? attachmentsError);
+						throw new ElnoraError(`Failed to list task outputs for download: ${errMsg}`, {
+							code: "OUTPUT_DOWNLOAD_FAILED",
+						});
 					}
-
-					const attList = Array.isArray(attachments)
-						? attachments
-						: attachments && typeof attachments === "object"
-							? (((attachments as Record<string, unknown>).items as unknown[]) ?? [])
-							: [];
-					for (const item of attList) {
-						const rec = item as Record<string, unknown>;
-						const aid = String(rec.id ?? rec.attachmentId ?? "");
-						const linkedFileId = rec.fileId ? String(rec.fileId) : "";
-						if (!aid || (linkedFileId && (uploadedIds.has(linkedFileId) || seenIds.has(linkedFileId)))) continue;
-						if (seenIds.has(aid)) continue;
-						seenIds.add(aid);
-						const rawName = String(rec.filename ?? rec.fileName ?? rec.name ?? `${aid}.bin`);
-						const cleanName = safeFileName(rawName, `${aid}.bin`);
-						try {
-							const contentMeta = await client.get<{ downloadUrl?: string }>("task_attachment_content", {
-								pathParams: { id: taskId, aid },
-							});
-							let bytes: Buffer;
-							let contentType = String(rec.contentType ?? "application/octet-stream");
-							if (contentMeta && typeof contentMeta === "object" && typeof contentMeta.downloadUrl === "string") {
-								const dl = await client.getPresignedBytes(contentMeta.downloadUrl);
-								bytes = dl.bytes;
-								contentType = dl.contentType || contentType;
-							} else if (linkedFileId) {
-								const res = await client.getBytes("file_download", { pathParams: { id: linkedFileId } });
-								bytes = res.bytes;
-								contentType = res.contentType;
-							} else {
-								continue;
-							}
-							const { fileName, dest } = uniqueDestPath(outDir, cleanName, usedNames);
-							writeFileSync(dest, bytes, { flag: "wx" });
-							downloaded.push({
-								fileId: linkedFileId || aid,
-								fileName,
-								localPath: dest,
-								sizeBytes: bytes.byteLength,
-								sha256: createHash("sha256").update(bytes).digest("hex"),
-								contentType,
-							});
-						} catch {
-							/* skip attachments that aren't downloadable */
-						}
+					const uploadedIds = new Set(uploaded.map((u) => u.fileId));
+					const result = await downloadTaskOutputs(
+						client,
+						taskId,
+						opts.downloadOutputs as string,
+						taskDetail,
+						attachments,
+						uploadedIds,
+					);
+					downloaded = result.downloaded;
+					trace.downloadedOutputs = downloaded;
+					if (result.errors.length > 0) {
+						trace.downloadErrors = result.errors;
+						const summary = result.errors.map((e) => `${e.fileName}: ${e.error}`).join("; ");
+						throw new ElnoraError(`Failed to download ${result.errors.length} output(s): ${summary}`, {
+							code: "OUTPUT_DOWNLOAD_FAILED",
+						});
 					}
 				}
 				trace.downloadedOutputs = downloaded;
@@ -439,20 +960,15 @@ export function addRunCommand(program: Command): void {
 				flushTrace();
 
 				if (jsonMode) {
-					console.log(
-						JSON.stringify(
-							{
-								taskId,
-								status: "completed",
-								content: finalText,
-								uploadedFiles: uploaded,
-								downloadedOutputs: downloaded,
-								usage,
-							},
-							null,
-							parentOpts.compact ? 0 : 2,
-						),
-					);
+					const payload = scrubData({
+						taskId,
+						status: "completed",
+						content: finalText,
+						uploadedFiles: uploaded,
+						downloadedOutputs: downloaded,
+						usage,
+					});
+					console.log(JSON.stringify(payload, null, parentOpts.compact ? 0 : 2));
 				}
 			} catch (err) {
 				const error = err instanceof Error ? err : new Error(String(err));

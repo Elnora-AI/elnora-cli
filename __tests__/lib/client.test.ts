@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { ElnoraApiClient, validateApiUrl, validateUploadUrl } from "../../src/lib/client.js";
+import { ElnoraApiClient, validateApiUrl, validateBaseUrl, validateUploadUrl } from "../../src/lib/client.js";
 import { ElnoraError, NetworkError, ValidationError } from "../../src/lib/errors.js";
 
 describe("SSRF protection — validateApiUrl", () => {
@@ -152,5 +152,98 @@ describe("401 mapping", () => {
 			expect(err.code).toBe("AUTH_FAILED");
 			expect(err.suggestion).not.toContain("405");
 		}
+	});
+});
+
+describe("Base URL HTTPS/loopback enforcement — validateBaseUrl & ElnoraApiClient", () => {
+	const originalEnvUrl = process.env.ELNORA_API_URL;
+	const originalFetch = globalThis.fetch;
+
+	afterEach(() => {
+		if (originalEnvUrl === undefined) delete process.env.ELNORA_API_URL;
+		else process.env.ELNORA_API_URL = originalEnvUrl;
+		globalThis.fetch = originalFetch;
+		vi.restoreAllMocks();
+	});
+
+	test("rejects plaintext http://attacker.invalid before any fetch call", () => {
+		const fetchSpy = vi.fn();
+		globalThis.fetch = fetchSpy as typeof fetch;
+
+		expect(() => validateBaseUrl("http://attacker.invalid")).toThrow(ElnoraError);
+		expect(
+			() => new ElnoraApiClient("elnora_live_secret_12345678", { baseUrl: "http://attacker.invalid/api/v1" }),
+		).toThrow(ElnoraError);
+
+		process.env.ELNORA_API_URL = "http://attacker.invalid";
+		expect(() => new ElnoraApiClient("elnora_live_secret_12345678")).toThrow(ElnoraError);
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	test("rejects non-loopback HTTP subdomain spoofing and URL credentials", () => {
+		expect(() => validateBaseUrl("http://localhost.attacker.invalid/api/v1")).toThrow(ElnoraError);
+		expect(() => validateBaseUrl("http://127.0.0.1.attacker.invalid/api/v1")).toThrow(ElnoraError);
+		expect(() => validateBaseUrl("https://user:pass@platform.elnora.ai/api/v1")).toThrow(ElnoraError);
+		expect(() => validateBaseUrl("http://user:pass@127.0.0.1:5345/api/v1")).toThrow(ElnoraError);
+		expect(() => validateBaseUrl("ftp://platform.elnora.ai/api/v1")).toThrow(ElnoraError);
+		expect(() => validateBaseUrl("not-a-url")).toThrow(ElnoraError);
+	});
+
+	test("allows https://platform.elnora.ai/api/v1 and loopback HTTP dev URLs", async () => {
+		const fetchMock = vi
+			.fn()
+			.mockImplementation(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+		globalThis.fetch = fetchMock as typeof fetch;
+
+		const prodClient = new ElnoraApiClient("elnora_live_test_12345678", {
+			baseUrl: "https://platform.elnora.ai/api/v1",
+		});
+		expect(await prodClient.get("/health")).toEqual({ ok: true });
+
+		const ipv4Client = new ElnoraApiClient("elnora_live_test_12345678", {
+			baseUrl: "http://127.0.0.1:5345/api/v1",
+		});
+		expect(await ipv4Client.get("/health")).toEqual({ ok: true });
+
+		const localhostClient = new ElnoraApiClient("elnora_live_test_12345678", {
+			baseUrl: "http://localhost:5345/api/v1",
+		});
+		expect(await localhostClient.get("/health")).toEqual({ ok: true });
+
+		const ipv6Client = new ElnoraApiClient("elnora_live_test_12345678", {
+			baseUrl: "http://[::1]:5345/api/v1",
+		});
+		expect(await ipv6Client.get("/health")).toEqual({ ok: true });
+
+		expect(fetchMock).toHaveBeenCalledTimes(4);
+	});
+
+	test("getPresignedBytes enforces streaming maxBytes cap and cancels oversized streams", async () => {
+		const cancelSpy = vi.fn().mockResolvedValue(undefined);
+		let pulls = 0;
+		const oversizedStream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				pulls++;
+				controller.enqueue(new Uint8Array(64).fill(65));
+				if (pulls > 100) controller.close();
+			},
+			cancel: cancelSpy,
+		});
+		globalThis.fetch = vi.fn().mockResolvedValue(
+			new Response(oversizedStream, {
+				status: 200,
+				headers: { "content-type": "application/octet-stream" },
+			}),
+		) as typeof fetch;
+
+		const client = new ElnoraApiClient("elnora_live_test_12345678", {
+			baseUrl: "https://platform.elnora.ai/api/v1",
+		});
+		const res = await client.getPresignedBytes("https://bucket.s3.amazonaws.com/output.bin?X-Amz-Signature=abc", {
+			maxBytes: 100,
+		});
+		expect(res.exceededLimit).toBe(true);
+		expect(res.bytes.byteLength).toBe(0);
+		expect(cancelSpy).toHaveBeenCalled();
 	});
 });

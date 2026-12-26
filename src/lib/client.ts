@@ -31,12 +31,51 @@ const ALLOWED_UPLOAD_EXACT_HOSTS = new Set(["storage.googleapis.com"]);
 const ALLOWED_UPLOAD_SUFFIXES = [".amazonaws.com", ".storage.googleapis.com", ".blob.core.windows.net"];
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
+function isLoopbackHost(hostname: string): boolean {
+	return LOOPBACK_HOSTS.has(hostname.toLowerCase());
+}
+
 function isLoopbackUrl(url: string): boolean {
 	try {
-		return LOOPBACK_HOSTS.has(new URL(url).hostname);
+		return isLoopbackHost(new URL(url).hostname);
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * Validate any configured API or AI-server base/request URL before sending credentials.
+ *
+ * Enforces:
+ * - Syntactically valid URL
+ * - No embedded credentials (username/password userinfo)
+ * - HTTPS required for all remote hosts; plaintext HTTP permitted ONLY for loopback
+ *   addresses (localhost, 127.0.0.1, [::1]) for local development
+ */
+export function validateBaseUrl(url: string): URL {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		throw new ElnoraError(`Invalid API URL: refusing malformed endpoint`, {
+			code: "SSRF_BLOCKED",
+		});
+	}
+	if (parsed.username || parsed.password) {
+		throw new ElnoraError("SSRF blocked: URL contains userinfo (@)", {
+			code: "SSRF_BLOCKED",
+		});
+	}
+	if (parsed.protocol === "https:") {
+		return parsed;
+	}
+	if (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname)) {
+		return parsed;
+	}
+	throw new ElnoraError(
+		`SSRF blocked: refusing insecure '${parsed.protocol}' connection to non-loopback host '${parsed.hostname}'. Use HTTPS or a loopback host (localhost, 127.0.0.1, [::1]) for local development.`,
+		{ code: "SSRF_BLOCKED" },
+	);
 }
 
 export function validateApiUrl(url: string): void {
@@ -46,7 +85,7 @@ export function validateApiUrl(url: string): void {
 			code: "SSRF_BLOCKED",
 		});
 	}
-	if (!ALLOWED_API_HOSTS.includes(parsed.hostname)) {
+	if (!ALLOWED_API_HOSTS.includes(parsed.hostname.toLowerCase())) {
 		throw new ElnoraError(`SSRF blocked: refusing to connect to ${parsed.hostname}`, {
 			code: "SSRF_BLOCKED",
 		});
@@ -174,12 +213,17 @@ function parseRetryAfterMs(header: string | null, fallbackMs: number): number {
 export class ElnoraApiClient {
 	private readonly apiKey: string;
 	readonly baseUrl: string;
+	private readonly baseOrigin: string;
 	private readonly timeout: number;
 	private lastRequestTime = 0;
 
 	constructor(apiKey: string, options?: ClientOptions) {
 		this.apiKey = apiKey;
-		this.baseUrl = (options?.baseUrl ?? BASE_URL).replace(/\/+$/, "");
+		const candidate = options?.baseUrl !== undefined ? options.baseUrl : process.env.ELNORA_API_URL || BASE_URL;
+		const normalized = candidate.trim().replace(/\/+$/, "");
+		const parsedBase = validateBaseUrl(normalized);
+		this.baseUrl = normalized;
+		this.baseOrigin = parsedBase.origin;
 		this.timeout = options?.timeout ?? REQUEST_TIMEOUT_MS;
 	}
 
@@ -207,7 +251,13 @@ export class ElnoraApiClient {
 			if (str) url = `${url}?${str}`;
 		}
 
-		if (this.baseUrl === PRODUCTION_BASE_URL) {
+		const parsed = validateBaseUrl(url);
+		if (parsed.origin !== this.baseOrigin) {
+			throw new ElnoraError("SSRF blocked: resolved request URL changed origin", {
+				code: "SSRF_BLOCKED",
+			});
+		}
+		if (this.baseUrl === PRODUCTION_BASE_URL || parsed.hostname.toLowerCase() === "platform.elnora.ai") {
 			validateApiUrl(url);
 		}
 		return url;
@@ -436,8 +486,9 @@ export class ElnoraApiClient {
 
 	/**
 	 * GET raw bytes from a validated presigned storage URL (never attaches X-API-Key).
+	 * Pass `maxBytes` to enforce a streaming byte limit before buffering into RAM.
 	 */
-	async getPresignedBytes(presignedUrl: string): Promise<BinaryResponse> {
+	async getPresignedBytes(presignedUrl: string, opts?: { maxBytes?: number }): Promise<BinaryResponse> {
 		this.validatePresignedStorageUrl(presignedUrl);
 		const storageRes = await fetch(presignedUrl, {
 			method: "GET",
@@ -445,18 +496,26 @@ export class ElnoraApiClient {
 			redirect: "manual",
 			signal: AbortSignal.timeout(Math.max(this.timeout, 120_000)),
 		});
+		if (storageRes.status >= 300 && storageRes.status < 400) {
+			await storageRes.body?.cancel().catch(() => {});
+			throw new ElnoraError("Unexpected redirect from storage URL (blocked for security)", {
+				code: "UNEXPECTED_REDIRECT",
+			});
+		}
 		if (!storageRes.ok) {
 			const errBody = await storageRes.text().catch(() => "");
 			throw new ElnoraError(`Storage download failed (HTTP ${storageRes.status}): ${scrub(errBody).slice(0, 300)}`, {
 				code: "STORAGE_DOWNLOAD_FAILED",
 			});
 		}
-		const arr = await storageRes.arrayBuffer();
+		const { bytes, exceededLimit, sizeBytes } = await readResponseBytesBounded(storageRes, opts?.maxBytes);
 		return {
-			bytes: Buffer.from(arr),
+			bytes,
 			contentType: storageRes.headers.get("content-type") ?? "application/octet-stream",
 			contentDisposition: storageRes.headers.get("content-disposition"),
 			headers: storageRes.headers,
+			exceededLimit,
+			sizeBytes,
 		};
 	}
 

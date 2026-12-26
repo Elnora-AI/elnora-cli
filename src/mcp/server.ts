@@ -19,11 +19,10 @@ export interface McpRequestContext {
 }
 
 /**
- * Canonical fallback scope map for legacy CLI commands that predate
- * `annotations.mcpScopes`. Any non-health command missing from both
- * `annotations.mcpScopes` and this table fails CLOSED.
+ * The scopes of the commands that do not name their own in `annotations.mcpScopes`.
+ * A command in neither place is refused (health needs no scope).
  */
-const LEGACY_COMMAND_SCOPES: Record<string, readonly string[]> = {
+const COMMAND_SCOPES: Record<string, readonly string[]> = {
 	"tasks.messages": ["messages:read"],
 	"tasks.update": ["tasks:read", "tasks:write"],
 	"tasks.archive": ["tasks:write"],
@@ -32,21 +31,16 @@ const LEGACY_COMMAND_SCOPES: Record<string, readonly string[]> = {
 	"tasks.attachmentContent": ["tasks:read", "files:read"],
 	"files.get": ["files:read"],
 	"files.content": ["files:read"],
-	"files.create": ["files:write"],
-	"files.update": ["files:read", "files:write"],
 	"files.archive": ["files:write"],
 	"files.versions": ["files:read"],
 	"files.versionContent": ["files:read"],
 	"files.createVersion": ["files:write"],
 	"files.promote": ["files:write"],
-	"files.fork": ["files:write"],
 	"files.commit": ["files:write"],
-	"files.searchContent": ["files:read"],
 	"files.move": ["files:write"],
 	"files.share": ["files:write"],
 	"files.unshare": ["files:write"],
 	"files.shares": ["files:read"],
-	"files.formats": ["files:read"],
 	"folders.roots": ["files:read"],
 	"folders.children": ["files:read"],
 	"folders.get": ["files:read"],
@@ -74,7 +68,6 @@ const LEGACY_COMMAND_SCOPES: Record<string, readonly string[]> = {
 	"orgs.invitations": ["orgs:read"],
 	"orgs.invitationInfo": [],
 	"orgs.files": ["files:read"],
-	"orgs.directory": ["orgs:read"],
 	"orgs.setAutotidy": ["orgs:write"],
 	"account.get": ["account:read"],
 	"account.update": ["account:write"],
@@ -90,7 +83,7 @@ export function resolveCommandScopes(
 	params?: Record<string, unknown>,
 ): readonly string[] | null {
 	if (command.group === "health") return [];
-	const base = command.annotations?.mcpScopes ?? LEGACY_COMMAND_SCOPES[command.name] ?? null;
+	const base = command.annotations?.mcpScopes ?? COMMAND_SCOPES[command.name] ?? null;
 	if (!base) return null; // fail closed
 	// tasks.create with an initial message requires messages:write in addition to tasks:write,
 	// plus stream/wait read scopes when awaiting the response.

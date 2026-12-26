@@ -16,20 +16,12 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import {
-	addRunCommand,
-	collectFilesFromDir,
-	collectTaskModelCalls,
-	downloadTaskOutputs,
-	isSensitiveWorkdirFile,
-	uploadLocalFile,
-	uploadNames,
-	validateOutputFileName,
-	writeTraceFileSafely,
-} from "../../src/commands/run.js";
+import { addRunCommand, collectTaskModelCalls, uploadLocalFile, writeTraceFileSafely } from "../../src/commands/run.js";
 import { type BinaryResponse, ElnoraApiClient } from "../../src/lib/client.js";
 import { ElnoraError, ValidationError } from "../../src/lib/errors.js";
 import { handlePipeError } from "../../src/lib/pipe.js";
+import { downloadTaskOutputs, validateOutputFileName } from "../../src/lib/task-outputs.js";
+import { collectFilesFromDir, isSensitiveWorkdirFile, uploadNames } from "../../src/lib/workdir-files.js";
 import { captureOutput, fakePlatform, inOrder, saved, skipWaits, sse, status, TASK_ID } from "./fake-platform.js";
 
 const STREAM = `GET /tasks/${TASK_ID}/stream`;

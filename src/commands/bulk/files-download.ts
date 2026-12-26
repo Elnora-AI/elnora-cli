@@ -4,7 +4,7 @@ import { extname, join } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { fileNameOf } from "../../lib/client.js";
-import { DANGEROUS_OUTPUT_NAMES, UNICODE_BIDI_RE, WINDOWS_RESERVED_NAME_RE } from "../run.js";
+import { DANGEROUS_OUTPUT_NAMES, UNICODE_BIDI_RE, WINDOWS_RESERVED_NAME_RE } from "../../lib/task-outputs.js";
 import {
 	bulkConcurrencyInput,
 	bulkDryRunInput,

@@ -6,8 +6,8 @@ import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
 import { contentTypeFor, extensionOf, isRejectedFormat, MAX_UPLOAD_BYTES } from "../../lib/formats.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
+import { collectFilesFromDir, type SkipReason } from "../../lib/workdir-files.js";
 import { confirmUpload, sendUpload } from "../_shared/upload.js";
-import { collectFilesFromDir, type SkipReason } from "../run.js";
 import { bulkConcurrencyInput, bulkDryRunInput, formatBulkOutput, parseCsvValues, runBulk } from "./_shared.js";
 
 const inputSchema = z.object({

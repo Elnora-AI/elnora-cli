@@ -115,6 +115,30 @@ describe("elnora doctor", () => {
 		}
 	});
 
+	test.each([
+		["the profile", undefined, "profile: uni ("],
+		["the variable that has the key, because it wins over the profile", "test-key", "key: ELNORA_API_KEY ("],
+	])("names %s when the sign-in works", async (_name, envKey, expected) => {
+		mkdirSync(join(TEST_HOME, ".elnora"), { recursive: true });
+		writeFileSync(join(TEST_HOME, ".elnora", "profiles.toml"), '[profiles.uni]\napi_key = "elnora_live_test"\n', {
+			mode: 0o600,
+		});
+		vi.stubEnv("ELNORA_API_KEY", envKey);
+		vi.stubEnv("ELNORA_MCP_API_KEY", undefined);
+		const exitCodeBefore = process.exitCode;
+		const capture = captureStderr();
+		const program = new Command();
+		addDoctorCommand(program);
+		try {
+			await program.parseAsync(["node", "elnora", "doctor", "--profile", "uni"]);
+			expect(capture.getOutput()).toContain(`Authenticated         ${expected}`);
+		} finally {
+			capture.restore();
+			vi.unstubAllEnvs();
+			process.exitCode = exitCodeBefore;
+		}
+	});
+
 	test("renders three sections (CLI, Claude Code, MCP)", async () => {
 		const capture = captureStderr();
 		const program = new Command();

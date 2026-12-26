@@ -36,13 +36,19 @@ function safeBaseName(raw: string | undefined, fallback: string): string {
 function uniqueName(preferred: string, fileId: string, outDir: string, used: Set<string>): string {
 	const ext = extname(preferred);
 	const stem = ext ? preferred.slice(0, -ext.length) : preferred;
-	let candidate = preferred;
+	/** Linux allows 255 bytes for a name, so a longer one loses the end of its stem. */
+	const nameWith = (suffix: string) => {
+		const end = `${suffix}${ext}`;
+		const kept = Buffer.from(stem).subarray(0, 255 - Buffer.byteLength(end));
+		return `${kept.toString().replace(/\uFFFD+$/, "")}${end}`;
+	};
+	let candidate = nameWith("");
 	if (used.has(candidate.toLowerCase()) || existsSync(join(outDir, candidate))) {
-		candidate = `${stem}-${fileId}${ext}`;
+		candidate = nameWith(`-${fileId}`);
 	}
 	let counter = 2;
 	while (used.has(candidate.toLowerCase()) || existsSync(join(outDir, candidate))) {
-		candidate = `${stem}-${fileId}-${counter}${ext}`;
+		candidate = nameWith(`-${fileId}-${counter}`);
 		counter++;
 	}
 	used.add(candidate.toLowerCase());

@@ -150,7 +150,7 @@ const SENSITIVE_QUERY_KEYS = new Set([
 	"awsaccesskeyid",
 ]);
 const SCRUB_KEY_VALUE_RE =
-	/(?<![A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]{0,64}(?:api[_-]?key|apikey|service[_-]?key|secret[_-]?(?:access[_-]?)?key|access[_-]?key[_-]?id|(?:private|signing|encryption)[_-]?key|password|passwd|passphrase|secret|token)|authorization|set-cookie|cookie|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|signature)\1(\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(\[REDACTED\]|"[^"\r\n]+"|'[^'\r\n]+'|[^\s&,;)'"}\]]+)/gi;
+	/(?<![A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]{0,64}(?:api[_-]?key|apikey|service[_-]?key|secret[_-]?(?:access[_-]?)?key(?:[_-]?base)?|access[_-]?key[_-]?id|(?:private|signing|encryption)[_-]?key|password|passwd|passphrase|secret|token)|authorization|set-cookie|cookie|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|signature)\1(\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(\[REDACTED\]|"[^"\r\n]+"|'[^'\r\n]+'|[^\s&,;)'"}\]]+)/gi;
 /** A value that no credential has: a literal of a programming language, a decimal, or a number below 1000. */
 const PLAIN_VALUE_RE = /^(?:none|null|nil|undefined|true|false|[+-]?(?:\d{1,3}|\d*\.\d+))$/i;
 /** A special token of a language model: [PAD], <mask>, CLS or "*". */
@@ -161,13 +161,15 @@ const CODE_NAME_RE = /^[A-Za-z_]+(?:\.[A-Za-z_]+)+$/;
 const CODE_CALL_RE = /^(?:[A-Za-z_]+|[A-Za-z_]\w*\.[\w.]*)[([]/;
 const CODE_CALL_END_RE = /^(?:["']|,\s|[)\]](?:$|[\s.,:;()[\]]))/;
 const FILE_HASH_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{56}|[0-9a-f]{64}|[0-9a-f]{96}|[0-9a-f]{128})$/i;
-/** Names of secrets that a person chooses. They can be short. */
-const PASSWORD_NAME_RE = /(?:key|key_id|password|passwd|passphrase|secret)$/;
+/** An id or a hash that is a part of a longer name: `batch-<uuid>`, `sha256-<hash>`, `results_<md5>`. */
+const HEX_ID_RE = /(?<![A-Za-z0-9])(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{32,128})(?![A-Za-z0-9])/gi;
+/** $TOKEN, $env:TOKEN, ${TOKEN}, %(token)s, <your token> or {token} */
+const PLACEHOLDER_RE = /^(?:\$[A-Za-z_][\w:]*(?:$|[[.])|[$#%]?[<{[(])/;
 const SCRUB_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const SCRUB_BASIC_AUTH_RE = /\bBasic\s+([A-Za-z0-9+/=]{8,})(?![A-Za-z0-9+/=])/gi;
 const SCRUB_JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 const SCRUB_KNOWN_SECRET_RE =
-	/(?<![A-Za-z0-9_-])(?:elnora_(?:live|test|dev|pair|rt)_[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|x(?:app|ox[bpears])-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{30,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![A-Za-z0-9_-])/g;
+	/(?<![A-Za-z0-9_-])(?:elnora_(?:live|test|dev|pair|rt)_[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|x(?:app|ox[bpears])-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![A-Za-z0-9_-])/g;
 const SCRUB_AWS_SECRET_RE = /(?<![A-Za-z0-9/+._-])[A-Za-z0-9/+]{39}[A-Za-z0-9/+=](?![A-Za-z0-9/+=_-]|\.[A-Za-z0-9])/g;
 // Also after a slash or a dot, where webhook links carry their key.
 const SCRUB_HIGH_ENTROPY_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{40,}(?![\w/\\-]|\.[A-Za-z0-9])/g;
@@ -184,6 +186,7 @@ const SENSITIVE_EXACT_KEYS = new Set([
 	"secret",
 	"client_secret",
 	"secret_key",
+	"secret_key_base",
 	"secret_access_key",
 	"aws_secret_access_key",
 	"api_key",
@@ -546,10 +549,20 @@ function looksLikeAwsSecretKey(token: string): boolean {
  * `TCGA-BRCA_DESeq2_padj0-05`, `Clone12DifferentialExpression`, `ENSG00000141510`. In a random text they are short.
  */
 function looksRandom(text: string): boolean {
-	return text.split(/[^A-Za-z0-9]/).some((part) => {
-		const runs = part.match(/[A-Z]?[a-z]+|[A-Z]+|\d+/g) ?? [];
-		return part.length >= 12 && /\d/.test(part) && part.length / runs.length < 3.2;
-	});
+	return text.split(/[^A-Za-z0-9]/).some((part) => part.length >= 12 && hasShortRuns(part));
+}
+
+function hasShortRuns(text: string): boolean {
+	const chars = text.replace(/[^A-Za-z0-9]/g, "");
+	const runs = chars.match(/[A-Z]?[a-z]+|[A-Z]+|\d+/g) ?? [];
+	// In a text of one case only a digit ends a run of letters, so the runs are longer.
+	const limit = /[a-z]/.test(chars) && /[A-Z]/.test(chars) ? 3.2 : 4.2;
+	return /\d/.test(chars) && chars.length / runs.length < limit;
+}
+
+/** For a value whose place says that it is a token: dashes in it do not matter. */
+function looksLikeToken(value: string): boolean {
+	return value.length >= 16 && !/\s/.test(value) && (looksRandom(value) || hasShortRuns(value));
 }
 
 /**
@@ -557,15 +570,24 @@ function looksRandom(text: string): boolean {
  * formulas such as SMILES and CIGAR, which repeat a few letters.
  */
 function looksLikeHighEntropySecret(token: string): boolean {
-	return !FILE_HASH_RE.test(token) && /[A-Za-z]/.test(token) && looksRandom(token) && shannonEntropy(token) >= 3.5;
+	if (FILE_HASH_RE.test(token)) return false;
+	const rest = token.replace(HEX_ID_RE, (id) => (id === token ? id : ""));
+	return rest.length >= 40 && looksRandom(rest) && hasShortRuns(rest) && shannonEntropy(rest) >= 3.5;
 }
 
 /** Whether the value after a name such as `password` or `token` in an answer is a credential. */
 function looksLikeCredential(name: string, value: string): boolean {
 	const text = value.replace(/^["']|["']$/g, "");
-	if (/^[$<{[(]/.test(text)) return false;
-	if (!PASSWORD_NAME_RE.test(name)) return text.length >= 20 && looksRandom(text);
-	return text.length >= 6 && /\d/.test(text) && /[A-Za-z]/.test(text);
+	if (PLACEHOLDER_RE.test(text)) return false;
+	// A person chooses a password, so it can be short.
+	if (/(?:password|passwd|passphrase)$/.test(name)) {
+		return text.length >= 6 && (/\d/.test(text) || (/[!@#$%^&+~]/.test(text) && !/\s/.test(text)));
+	}
+	if (name.endsWith("token")) return looksLikeToken(text);
+	// `signing_key: Ed25519PrivateKey` and `encryption_key: AES256` name a type.
+	if (/(?:private|signing|encryption)_?key$/.test(name)) return looksRandom(text);
+	if (/(?:key|key_id|key_base|secret)$/.test(name)) return text.length >= 6 && /\d/.test(text) && /[A-Za-z]/.test(text);
+	return text.length >= 20 && looksRandom(text);
 }
 
 /** `next`: the two characters after the value. */
@@ -643,7 +665,7 @@ function scrubKnownSecretsOnly(text: string, options?: ScrubOptions): string {
 		},
 	);
 	result = result.replace(SCRUB_BEARER_RE, (match) =>
-		options?.isContent && !looksRandom(match.slice("Bearer".length).trim()) ? match : "Bearer [REDACTED]",
+		options?.isContent && !looksLikeToken(match.slice("Bearer".length).trim()) ? match : "Bearer [REDACTED]",
 	);
 	result = result.replace(SCRUB_BASIC_AUTH_RE, (match, token: string) =>
 		isBasicAuth(token) ? "Basic [REDACTED]" : match,

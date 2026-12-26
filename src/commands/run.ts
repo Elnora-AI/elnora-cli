@@ -35,7 +35,7 @@ import {
 	writeFileAtomicNoFollowSync,
 } from "../lib/fs-safe.js";
 import { finishAfterClosedPipe } from "../lib/pipe.js";
-import { pollForResponse } from "../lib/poll.js";
+import { pollForResponse, repliesAfter } from "../lib/poll.js";
 import { resolveApiKey } from "../lib/profiles.js";
 import { exitCodeOf, metadataOf, outcomeOf, type RunOutcome, withTaskStatus } from "../lib/run-outcome.js";
 import { readStdin } from "../lib/stdin.js";
@@ -99,8 +99,10 @@ export interface CollectWorkdirOptions {
 export interface DownloadOutputsOptions {
 	/** The task had runs before this one, so a listed file may have been deleted on purpose. */
 	continuesTask?: boolean;
-	/** The agent's saved reply. Its sources name the files that this run made. */
-	reply?: Record<string, unknown>;
+	/** The agent's saved replies of this run. Their sources name the files that it made. */
+	replies?: Record<string, unknown>[];
+	/** The list that gets each saved file, so that the trace of an interrupted run has it. */
+	downloaded?: DownloadedArtifact[];
 	maxFileBytes?: number;
 	maxTotalBytes?: number;
 }
@@ -308,12 +310,17 @@ function skipReason(name: string, file: { size: number; nlink: number }): SkipRe
  * same name also get the names of their folders: `plate1_data.csv` and `plate2_data.csv`.
  */
 export function uploadNames(paths: readonly string[]): string[] {
-	const nameAt = (path: string, folders: number) =>
-		path
-			.split(/[\\/]/)
-			.filter(Boolean)
-			.slice(-1 - folders)
-			.join("_");
+	const nameAt = (path: string, folders: number) => {
+		const parts = path.split(/[\\/]/).filter(Boolean);
+		const file = parts.pop() ?? "";
+		// The platform and validateOutputFileName refuse some characters of a folder name, and more than 255 bytes.
+		const folder = (folders > 0 ? parts.slice(-folders).join("_") : "")
+			.replace(/[:\p{Cc}\p{Cf}]/gu, "_")
+			.replace(/\.{2,}/g, ".")
+			.replace(/^[. ]+/, "");
+		const name = folder ? `${folder}_${file}` : file;
+		return Buffer.byteLength(name) > 255 ? file : name;
+	};
 	const names = paths.map((path) => nameAt(path, 0));
 	const count = (name: string) => names.filter((other) => other.toLowerCase() === name.toLowerCase()).length;
 	for (let folders = 1; folders <= 5 && names.some((name) => count(name) > 1); folders++) {
@@ -561,7 +568,7 @@ export async function downloadTaskOutputs(
 	const maxTotalBytes = opts?.maxTotalBytes ?? MAX_DOWNLOAD_TOTAL_BYTES;
 	const realOutDir = prepareSafeOutputDirSync(outDir, "--download-outputs");
 
-	const downloaded: DownloadedArtifact[] = [];
+	const downloaded = opts?.downloaded ?? [];
 	const errors: FailedDownload[] = [];
 	const seenIds = new Set<string>();
 	const usedNames = new Set<string>();
@@ -621,12 +628,18 @@ export async function downloadTaskOutputs(
 	const fileRefs: Record<string, unknown>[] = Array.isArray(taskDetail?.fileReferences)
 		? [...taskDetail.fileReferences]
 		: [];
-	// A file that the agent saved to the workspace is not in the task's own file list, only in its reply's sources.
-	const { sources } = metadataOf(opts?.reply ?? {});
-	for (const source of (Array.isArray(sources) ? sources : []) as Record<string, unknown>[]) {
-		if (!source?.fileId || seenIds.has(String(source.fileId))) continue;
-		if (source.created === true || (await isWrittenByTask(client, String(source.fileId), taskId))) {
-			fileRefs.push({ fileId: source.fileId, fileName: source.title });
+	// A file that the agent saved to the workspace is not in the task's own file list, only in its replies' sources.
+	const checkedIds = new Set(seenIds);
+	for (const { sources } of (opts?.replies ?? []).map(metadataOf)) {
+		for (const source of (Array.isArray(sources) ? sources : []) as Record<string, unknown>[]) {
+			const fid = String(source?.fileId ?? "");
+			if (!fid || checkedIds.has(fid)) continue;
+			checkedIds.add(fid);
+			await attempt(fid, source.title, async () => {
+				if (source.created === true || (await isWrittenByTask(client, fid, taskId))) {
+					fileRefs.push({ fileId: fid, fileName: source.title });
+				}
+			});
 		}
 	}
 	for (const ref of fileRefs) {
@@ -690,7 +703,11 @@ export async function downloadTaskOutputs(
 async function isWrittenByTask(client: Pick<ElnoraApiClient, "get">, id: string, taskId: string): Promise<boolean> {
 	const file = await client
 		.get<{ headVersion?: { sourceTaskId?: string } }>("file", { pathParams: { id } })
-		.catch(() => null);
+		.catch((err) => {
+			// A file that is gone, or that this person may not read. The platform answers 403 for both.
+			if (err instanceof NotFoundError || (err instanceof ElnoraError && err.code === "FORBIDDEN")) return null;
+			throw err;
+		});
 	return file?.headVersion?.sourceTaskId === taskId;
 }
 
@@ -831,8 +848,9 @@ export function addRunCommand(program: Command): void {
 				if (messageSent) process.stderr.write(`\n${taskHint()}\n`);
 				process.exit(exitCode);
 			};
-			process.once("SIGINT", onSignal);
-			process.once("SIGTERM", onSignal);
+			// Not once(): npm and npx send Ctrl+C a second time, which would end the process in the middle of onSignal.
+			process.on("SIGINT", onSignal);
+			process.on("SIGTERM", onSignal);
 
 			try {
 				// 0. Validate local filesystem targets upfront before creating any remote task.
@@ -875,12 +893,17 @@ export function addRunCommand(program: Command): void {
 				reportSkipped(skipped.hardlink, "the file has hard links", "Attach a copy of it instead.");
 				reportSkipped(skipped.empty, "the file is empty");
 				reportSkipped(skipped.blocked, "Elnora does not accept files of this type");
+				// By inode: macOS and Windows open "Inputs/a.csv" also as "inputs/a.csv".
+				const seenFiles = new Set<string>();
 				const attachItems = [
-					...[...new Set(explicitAttachPaths)].map((path) => ({ path, fromWorkdir: false })),
-					...workdirPaths
-						.filter((path) => !explicitAttachPaths.includes(path))
-						.map((path) => ({ path, fromWorkdir: true })),
-				];
+					...explicitAttachPaths.map((path) => ({ path, fromWorkdir: false })),
+					...workdirPaths.map((path) => ({ path, fromWorkdir: true })),
+				].filter(({ path }) => {
+					const { dev, ino } = lstatSync(path, { bigint: true });
+					const isNew = !seenFiles.has(`${dev}:${ino}`);
+					seenFiles.add(`${dev}:${ino}`);
+					return isNew;
+				});
 
 				// 1. Resolve prompt text
 				let prompt = "";
@@ -949,6 +972,7 @@ export function addRunCommand(program: Command): void {
 
 				// 3. Upload validated --attach / --workdir inputs
 				const uploaded: UploadedArtifact[] = [];
+				trace.uploadedFiles = uploaded;
 				const names = uploadNames(attachItems.map((item) => item.path));
 				for (const [i, item] of attachItems.entries()) {
 					if (names[i] !== basename(item.path)) {
@@ -964,7 +988,6 @@ export function addRunCommand(program: Command): void {
 						}),
 					);
 				}
-				trace.uploadedFiles = uploaded;
 
 				// 4. Send message
 				messageSent = true;
@@ -1004,6 +1027,7 @@ export function addRunCommand(program: Command): void {
 					}
 				}
 				trace.finalMessage = finalMessage;
+				messageSent = false; // The run is over, so nothing is left to cancel.
 
 				// 6. Collect benchmark provenance (best-effort so missing optional endpoints never break run).
 				// The trace needs the model calls, and --download-outputs needs the two lists.
@@ -1013,7 +1037,7 @@ export function addRunCommand(program: Command): void {
 					unreadLists.push({ fileId: "", fileName: `(${list} of the task)`, error: sanitizeErrorMessage(err) });
 					return null;
 				};
-				const [whoami, taskDetail, collectedModelCalls, usage, workRecord, attachments] = await Promise.all([
+				const [whoami, taskDetail, collectedModelCalls, usage, workRecord, attachments, messages] = await Promise.all([
 					earlyWhoami ?? readWhoami(),
 					client
 						.get<Record<string, unknown>>("task", {
@@ -1028,6 +1052,12 @@ export function addRunCommand(program: Command): void {
 					client.get("task_usage", { pathParams: { id: taskId } }).catch(() => null),
 					client.get("task_work_record", { pathParams: { id: taskId } }).catch(() => null),
 					client.get("task_attachments", { pathParams: { id: taskId } }).catch(unknownList("attachment list")),
+					// Also the replies from before the background helpers ended: each names only the files of its own turn.
+					opts.downloadOutputs
+						? client
+								.get("task_messages", { pathParams: { id: taskId }, queryParams: { limit: 100 } })
+								.catch(unknownList("reply list"))
+						: null,
 				]);
 				trace.whoami = whoami
 					? {
@@ -1073,7 +1103,8 @@ export function addRunCommand(program: Command): void {
 				}
 
 				// 7. Download outputs binary-safely if --download-outputs was specified. A missing file never exits 0.
-				let downloaded: DownloadedArtifact[] = [];
+				const downloaded: DownloadedArtifact[] = [];
+				trace.downloadedOutputs = downloaded;
 				let failedDownloads: FailedDownload[] = [];
 				let outputsMissing = false;
 				if (opts.downloadOutputs) {
@@ -1084,14 +1115,16 @@ export function addRunCommand(program: Command): void {
 						taskDetail,
 						attachments,
 						uploaded,
-						{ continuesTask: Boolean(opts.task), reply: finalMessage },
+						{
+							continuesTask: Boolean(opts.task),
+							replies: [...repliesAfter(messages, afterSeq).reverse(), finalMessage],
+							downloaded,
+						},
 					).catch((err) => ({
 						// The run is paid for, so its answer still comes out.
-						downloaded: [],
 						errors: [{ fileId: "", fileName: String(opts.downloadOutputs), error: sanitizeErrorMessage(err) }],
 						outputsMissing: true,
 					}));
-					downloaded = result.downloaded;
 					failedDownloads = [...unreadLists, ...result.errors];
 					outputsMissing = result.outputsMissing || unreadLists.length > 0;
 					if (failedDownloads.length > 0) {
@@ -1104,7 +1137,6 @@ export function addRunCommand(program: Command): void {
 
 				const exitCode = exitCodeOf(outcome) || (outputsMissing || modelsMissing ? 1 : 0);
 				const result = { status: outcome.status, partial: outcome.partial, stopReason: outcome.stopReason };
-				trace.downloadedOutputs = downloaded;
 				trace.failedDownloads = failedDownloads;
 				Object.assign(trace, result, { exitCode });
 				if (modelsMissing && outcome.status === "completed") trace.status = "failed";
@@ -1114,15 +1146,18 @@ export function addRunCommand(program: Command): void {
 				if (exitCode !== 0 || traceError) process.exitCode = exitCode || 1;
 
 				if (jsonMode) {
-					const payload = scrubData({
-						taskId,
-						...result,
-						content: finalMessage.content ?? "",
-						uploadedFiles: uploaded,
-						downloadedOutputs: downloaded,
-						failedDownloads,
-						usage,
-					});
+					const payload = scrubData(
+						{
+							taskId,
+							...result,
+							content: finalMessage.content ?? "",
+							uploadedFiles: uploaded,
+							downloadedOutputs: downloaded,
+							failedDownloads,
+							usage,
+						},
+						{ isContent: true },
+					);
 					console.log(JSON.stringify(payload, null, parentOpts.compact ? 0 : 2));
 				}
 			} catch (err) {

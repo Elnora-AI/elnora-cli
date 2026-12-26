@@ -18,6 +18,19 @@ test("the grouping help does not offer service", () => {
 	}
 });
 
+test("a CSV export has the file name that the platform gives", async () => {
+	const contentDisposition = `attachment; filename="usage__.csv"; filename*=UTF-8''usage_%C3%B5.csv`;
+	const getBytes = vi
+		.fn()
+		.mockResolvedValue({ bytes: Buffer.from("a,b"), contentType: "text/csv", contentDisposition });
+	const ctx = { client: { getBytes }, mode: "cli" } as unknown as CommandContext;
+	const exports = registerUsageCommands().filter((command) => command.name.endsWith("Csv"));
+	expect(exports.length).toBeGreaterThan(0);
+	for (const command of exports) {
+		expect(await command.execute(command.inputSchema.parse({}), ctx)).toMatchObject({ fileName: "usage_õ.csv" });
+	}
+});
+
 test("every usage command with days or presets sends the time zone", async () => {
 	const get = vi.fn().mockResolvedValue({});
 	const getBytes = vi.fn().mockResolvedValue({ bytes: Buffer.from("a,b"), contentType: "text/csv" });

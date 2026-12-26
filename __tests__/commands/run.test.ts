@@ -29,7 +29,8 @@ import {
 } from "../../src/commands/run.js";
 import { type BinaryResponse, ElnoraApiClient } from "../../src/lib/client.js";
 import { ElnoraError, ValidationError } from "../../src/lib/errors.js";
-import { captureOutput, fakePlatform, saved, skipWaits, sse, status, TASK_ID } from "./fake-platform.js";
+import { handlePipeError } from "../../src/lib/pipe.js";
+import { captureOutput, fakePlatform, inOrder, saved, skipWaits, sse, status, TASK_ID } from "./fake-platform.js";
 
 const STREAM = `GET /tasks/${TASK_ID}/stream`;
 const MESSAGES = `GET /tasks/${TASK_ID}/messages`;
@@ -358,11 +359,13 @@ describe("elnora run", () => {
 	test.each([
 		["--no-stream", {}],
 		["--stream", { [STREAM]: sse({ type: "completed" }) }],
+		["--json", {}],
 	])("an answer with science and code is printed as it was written (%s)", async (flag, routes) => {
 		const answer = 'Marketing authorization: EMA. {"signature": "SBS4"}\nmax_token = 4096\nlogin(token=hf_token)';
 		fakePlatform({ [MESSAGES]: saved(answer), ...routes });
-		const { out } = await run([flag]);
-		expect(out).toContain(answer);
+		const { out, trace } = await run([flag]);
+		expect(flag === "--json" ? JSON.parse(out).content : out).toContain(answer);
+		expect(trace.finalMessage.content).toBe(answer);
 	});
 
 	const uploads = (platform: ReturnType<typeof fakePlatform>) =>
@@ -421,6 +424,18 @@ describe("elnora run", () => {
 		expect(uploads(platform)).toMatchObject([{ fileName: "plate.csv" }]);
 	});
 
+	test("a file is sent once when --attach and --workdir spell its path in another case", async () => {
+		const workdir = join(realpathSync(dir), "Inputs");
+		mkdirSync(workdir);
+		writeFileSync(join(workdir, "plate.csv"), "a,b");
+		const other = join(realpathSync(dir), "inputs", "plate.csv");
+		if (!existsSync(other)) return; // Linux: another case is another file.
+		vi.spyOn(ElnoraApiClient.prototype, "putPresignedBytes").mockResolvedValue();
+		const platform = fakePlatform({ [MESSAGES]: saved("Done."), ...UPLOAD });
+		await run(["--no-stream", "--attach", other, "--workdir", workdir]);
+		expect(uploads(platform)).toMatchObject([{ fileName: "plate.csv" }]);
+	});
+
 	test.each(["30m", "60s", "1e", "10.5"])("refuses --timeout %s instead of guessing", async (value) => {
 		const platform = fakePlatform({});
 		const { err, exitCode } = await run(["--no-stream", "--timeout", value]);
@@ -429,15 +444,19 @@ describe("elnora run", () => {
 		expect(platform.routes()).toEqual([]);
 	});
 
-	test("a send whose answer is lost names the task, because the run may have started", async () => {
-		const platform = fakePlatform({
-			[SEND]: () => {
+	test.each([
+		[
+			"Network error",
+			() => {
 				throw new TypeError("fetch failed");
 			},
-		});
+		],
+		["Server error (HTTP 502)", status(502)],
+	])("a send whose answer is lost names the task, because the run may have started (%s)", async (message, answer) => {
+		const platform = fakePlatform({ [SEND]: answer });
 		const { err, exitCode } = await run(["--no-stream"]);
 		expect(platform.routes()).not.toContain(MESSAGES);
-		expect(err).toContain("Network error");
+		expect(err).toContain(message);
 		expect(exitCode).not.toBe(0);
 		expect(err).toContain(`Task ${TASK_ID} may still run.`);
 		expect(err).toContain(`elnora tasks cancel ${TASK_ID}`);
@@ -450,20 +469,76 @@ describe("elnora run", () => {
 		expect(err).not.toContain("may still run");
 	});
 
-	test("Ctrl+C names the task, writes the trace and ends with 130", async () => {
-		const trace = join(dir, "trace.json");
-		const before = process.listenerCount("SIGINT");
+	/** Send the signal while the platform answers one request. Here process.exit does not stop the run, so look at once. */
+	function interrupt(signal: NodeJS.Signals, answer?: unknown) {
+		const state: { exitCode?: unknown; trace?: Record<string, unknown>; listeners?: number } = {};
+		const route = () => {
+			if (state.exitCode === undefined) {
+				process.emit(signal, signal);
+				state.exitCode = process.exitCode;
+				state.trace = JSON.parse(readFileSync(join(dir, "trace.json"), "utf8"));
+				state.listeners = process.listenerCount(signal);
+			}
+			return answer;
+		};
+		return { state, route };
+	}
+
+	test.each([
+		["SIGINT", 130],
+		["SIGTERM", 143],
+	] as const)("%s names the task, writes the trace and ends with %i", async (signal, code) => {
+		const before = process.listenerCount(signal);
+		const { state, route } = interrupt(signal, saved("Done."));
+		fakePlatform({ [MESSAGES]: route });
+		const { err } = await run(["--no-stream"]);
+		expect(state.exitCode).toBe(code);
+		expect(state.trace).toMatchObject({ taskId: TASK_ID, status: "cancelled", exitCode: code });
+		expect(err).toContain(`Task ${TASK_ID} may still run.`);
+		// npx sends Ctrl+C twice. Without a listener the second one ends the process at once.
+		expect(state.listeners).toBe(before + 1);
+		expect(process.listenerCount(signal)).toBe(before);
+	});
+
+	test("Ctrl+C during the upload does not say that a task may run, and the trace has the files that were sent", async () => {
+		vi.spyOn(ElnoraApiClient.prototype, "putPresignedBytes").mockResolvedValue();
+		for (const name of ["a.csv", "b.csv"]) writeFileSync(join(dir, name), name);
+		const { state, route } = interrupt("SIGINT", {});
+		const confirms = [{}, route];
 		fakePlatform({
-			[MESSAGES]: () => {
-				process.emit("SIGINT", "SIGINT");
-				return saved("Done.");
+			[MESSAGES]: saved("Done."),
+			...UPLOAD,
+			"POST /files/f1/upload/confirm": () => {
+				const next = confirms.shift();
+				return typeof next === "function" ? next() : next;
 			},
 		});
-		const { err, exitCode } = await run(["--no-stream", "--trace-out", trace]);
-		expect(exitCode).toBe(130);
-		expect(err).toContain(`Task ${TASK_ID} may still run.`);
-		expect(JSON.parse(readFileSync(trace, "utf8"))).toMatchObject({ taskId: TASK_ID });
-		expect(process.listenerCount("SIGINT")).toBe(before);
+		const { err } = await run(["--no-stream", "--attach", join(dir, "a.csv"), "--attach", join(dir, "b.csv")]);
+		expect(state.trace).toMatchObject({ exitCode: 130, uploadedFiles: [{ fileName: "a.csv" }] });
+		expect(err).not.toContain("may still run");
+	});
+
+	test("Ctrl+C after the reply does not say that a task may run, and the trace has the files that were saved", async () => {
+		const sources = ["f1", "f2"].map((fileId) => ({ title: `${fileId}.txt`, fileId, created: true }));
+		const { state, route } = interrupt("SIGINT", {});
+		fakePlatform({
+			[MESSAGES]: saved("Done.", { status: "completed", sources }),
+			[TASK]: { fileReferences: [] },
+			[ATTACHMENTS]: [],
+			"GET /files/f1/download": () => new Response("1"),
+			"GET /files/f2/download": route,
+		});
+		const { err } = await run(["--no-stream", "--download-outputs", join(dir, "out")]);
+		expect(state.trace).toMatchObject({ exitCode: 130, downloadedOutputs: [{ fileName: "f1.txt" }] });
+		expect(err).not.toContain("may still run");
+	});
+
+	test("a run goes on when the reader of its output stops early", async () => {
+		fakePlatform({ [MESSAGES]: saved("Done.") });
+		await run(["--no-stream"]);
+		const exit = vi.mocked(process.exit).mockClear();
+		handlePipeError(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+		expect(exit).not.toHaveBeenCalled();
 	});
 
 	describe("--download-outputs", () => {
@@ -563,6 +638,42 @@ describe("elnora run", () => {
 				{ fileId: "f2", fileName: "table.csv" },
 			]);
 			expect(readFileSync(join(outDir, "answer.txt"), "utf8")).toBe("42");
+			expect(exitCode).toBe(0);
+		});
+
+		test("a file that may have changed but cannot be checked is a failed download", async () => {
+			const sources = [
+				{ title: "table.csv", fileId: "f2" },
+				{ title: "deleted.md", fileId: "f3" },
+			];
+			fakePlatform({
+				...base,
+				[MESSAGES]: saved("Done.", { status: "completed", sources }),
+				[TASK]: { fileReferences: [] },
+				"GET /files/f2": status(500),
+				// The platform answers 403, not 404, for a file that is gone.
+				"GET /files/f3": status(403),
+			});
+			const { out, exitCode } = await run(["--json", "--download-outputs", outDir]);
+			expect(JSON.parse(out).failedDownloads).toMatchObject([{ fileId: "f2", fileName: "table.csv" }]);
+			expect(exitCode).toBe(1);
+		});
+
+		test("saves the files from before the background helpers ended too", async () => {
+			const reply = (sequence: number, fileId: string, title: string, more = {}) => {
+				const metadata = { status: "completed", sources: [{ title, fileId, created: true }], ...more };
+				return saved(title, metadata, sequence).items[0];
+			};
+			const interim = reply(2, "f1", "plan.csv", { background_jobs: 1 });
+			fakePlatform({
+				...base,
+				[MESSAGES]: inOrder({ items: [interim] }, { items: [reply(3, "f2", "report.md"), interim] }),
+				[TASK]: { fileReferences: [] },
+				"GET /files/f1/download": () => new Response("a,b"),
+				"GET /files/f2/download": () => new Response("# Report"),
+			});
+			const { exitCode } = await run(["--json", "--download-outputs", outDir]);
+			expect(readdirSync(outDir).sort()).toEqual(["plan.csv", "report.md"]);
 			expect(exitCode).toBe(0);
 		});
 
@@ -963,8 +1074,17 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 			["C:\\w\\p1\\d.csv", "C:\\w\\p2\\d.csv"],
 			["p1_d.csv", "p2_d.csv"],
 		],
+		[
+			["/w/2026-01-01T10:00:00/d.csv", "/w/.work/d.csv", "/w/a..b\u202e/d.csv", "C:\\d.csv"],
+			["2026-01-01T10_00_00_d.csv", "work_d.csv", "a.b__d.csv", "C__d.csv"],
+		],
+		[
+			[`/${"a".repeat(100)}/${"n".repeat(200)}.csv`, `/${"b".repeat(100)}/${"n".repeat(200)}.csv`],
+			[`${"n".repeat(200)}.csv`, `${"n".repeat(200)}-2.csv`],
+		],
 	])("uploadNames %j", (paths, expected) => {
 		expect(uploadNames(paths)).toEqual(expected);
+		for (const name of expected) expect(validateOutputFileName(name)).toBe(name);
 	});
 
 	test("collectFilesFromDir rejects symlinked workdir root and enforces file-count and byte caps", () => {

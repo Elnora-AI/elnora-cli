@@ -231,6 +231,14 @@ describe("markdown format", () => {
 	});
 });
 
+test.each(["table", "csv", "markdown"] as const)(
+	"%s output keeps prose that only looks like a credential",
+	(format) => {
+		const text = formatOutput([{ id: 1, content: "Marketing authorization: EMA" }], { format });
+		expect(text).toContain("Marketing authorization: EMA");
+	},
+);
+
 test("CSV shows a nested value as JSON", () => {
 	const rows = [{ id: 1, member: { id: 7, name: "Ana" }, note: null }];
 	expect(formatOutput(rows, { format: "csv" }).trim()).toBe('id,member,note\n1,"{""id"":7,""name"":""Ana""}",');

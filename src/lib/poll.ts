@@ -89,14 +89,15 @@ function isFinished(message: Record<string, unknown>, taskRunning: boolean | und
 	return taskRunning !== true && typeof message.content === "string" && message.content.trim() !== "";
 }
 
-function latestReply(messages: unknown, afterSequence: number): Record<string, unknown> | undefined {
+/** The agent's replies to the message with this sequence, newest first. */
+export function repliesAfter(messages: unknown, afterSequence: number): Record<string, unknown>[] {
 	const items = Array.isArray(messages) ? messages : (messages as { items?: unknown } | undefined)?.items;
-	if (!Array.isArray(items)) return undefined;
+	if (!Array.isArray(items)) return [];
 	const sequenceOf = (m: Record<string, unknown>) => (m.sequence as number) ?? (m.sequenceNumber as number) ?? 0;
 	return items
 		.filter((m): m is Record<string, unknown> => m !== null && typeof m === "object")
 		.filter((m) => (m.role === "assistant" || m.role === "Assistant") && sequenceOf(m) > afterSequence)
-		.sort((a, b) => sequenceOf(b) - sequenceOf(a))[0];
+		.sort((a, b) => sequenceOf(b) - sequenceOf(a));
 }
 
 export function timeoutError(
@@ -157,7 +158,7 @@ export async function pollForResponse(
 			lastError = err;
 		}
 
-		const latest = latestReply(messages, afterSequence);
+		const [latest] = repliesAfter(messages, afterSequence);
 		if (latest) {
 			let idle = taskRunning === false;
 			if (isFinished(latest, taskRunning)) {

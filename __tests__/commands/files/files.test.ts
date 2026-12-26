@@ -433,6 +433,30 @@ describe("the file name of a download", () => {
 			rmSync(outDir, { recursive: true, force: true });
 		}
 	});
+
+	test("bulk files-download cuts a name that is too long for Linux, also with the file id behind it", async () => {
+		const outDir = mkdtempSync(join(tmpdir(), "elnora-names-"));
+		try {
+			const contentDisposition = `attachment; filename*=UTF-8''${encodeURIComponent(`${"中".repeat(96)}.docx`)}`;
+			const getBytes = vi.fn().mockResolvedValue({ bytes: Buffer.from("x"), contentType: "x/y", contentDisposition });
+			const second = "22222222-2222-4222-8222-222222222222";
+			const input = bulkFilesDownload.inputSchema.parse({ fileIds: `${FILE_ID},${second}`, outDir, concurrency: 1 });
+			const ctx = mockContext({});
+			await bulkFilesDownload.execute(input, { ...ctx, client: { ...ctx.client, getBytes } as never });
+			expect(readdirSync(outDir).sort()).toEqual([`${"中".repeat(71)}-${second}.docx`, `${"中".repeat(83)}.docx`]);
+		} finally {
+			rmSync(outDir, { recursive: true, force: true });
+		}
+	});
+
+	test("download gives the real file name, not the one with underscores", async () => {
+		const contentDisposition = `attachment; filename="_-actin.csv"; filename*=UTF-8''%CE%B2-actin.csv`;
+		const ctx = mockContext({
+			getBytesResult: { bytes: Buffer.from("a"), contentType: "text/csv", contentDisposition },
+		});
+		const input = filesDownload.inputSchema.parse({ fileId: FILE_ID });
+		expect(await filesDownload.execute(input, { ...ctx, mode: "mcp" })).toMatchObject({ fileName: "β-actin.csv" });
+	});
 });
 
 // ---------------------------------------------------------------------------

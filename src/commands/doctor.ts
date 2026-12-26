@@ -58,9 +58,10 @@ async function checkAuthenticated(profile: string): Promise<CheckResult> {
 	const key = resolveApiKey(profile);
 	const client = new ElnoraApiClient(key);
 	const count = await probeOrganizationCount(client);
+	const envName = ["ELNORA_API_KEY", "ELNORA_MCP_API_KEY"].find((name) => process.env[name] === key);
 	return {
 		status: "pass",
-		msg: `Authenticated         profile: ${profile} (${count} organization${count === 1 ? "" : "s"} accessible)`,
+		msg: `Authenticated         ${envName ? `key: ${envName}` : `profile: ${profile}`} (${count} organization${count === 1 ? "" : "s"} accessible)`,
 	};
 }
 

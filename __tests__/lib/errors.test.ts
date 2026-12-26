@@ -205,6 +205,11 @@ describe("answers and data (isContent)", () => {
 		'curl -H "Authorization: Bearer $TOKEN" https://api.example.org/v1/samples',
 		"def f(api_key: str | None = None):",
 		"https://pubs.rsc.org/en/content/articlelanding/2021/sc/d1sc02957j?auth=guest",
+		"def sign(signing_key: Ed25519PrivateKey, data: bytes):",
+		'encryption_key = "AES-256-GCM"',
+		"password: ${DB_PASS1}",
+		"PGPASSWORD=$DB_PASS1",
+		"login(password=%(password)s)",
 	])("keeps %s", (text) => {
 		expect(scrub(text, { isContent: true })).toBe(text);
 		expect(scrubData({ content: text }, { isContent: true })).toEqual({ content: text });
@@ -218,6 +223,13 @@ describe("answers and data (isContent)", () => {
 		[`Authorization: Bearer ${fake}`, "Authorization: Bearer [REDACTED]"],
 		[`access_token=${fake}`, "access_token=[REDACTED]"],
 		[`https://x.org/f?token=${fake}`, "https://x.org/f?[REDACTED]"],
+		[`ENCRYPTION_KEY=${fake}`, "ENCRYPTION_KEY=[REDACTED]"],
+		[`SECRET_KEY_BASE=${"0a1b2c3d".repeat(16)}`, "SECRET_KEY_BASE=[REDACTED]"],
+		["Authorization: Bearer q7Rt2-LmX9v_Bz4K-cW8nHs", "Authorization: Bearer [REDACTED]"],
+		["api_token: x7k2mq9dl4vse8pj3uhs186gszx9u56a", "api_token: [REDACTED]"],
+		["password: Correct-Horse-Battery!", "password: [REDACTED]"],
+		["admin password: 83920174", "admin password: [REDACTED]"],
+		["DB_PASSWORD='$9kLmQ2pX'", "DB_PASSWORD='[REDACTED]'"],
 	])("hides the value and keeps the name in %s", (text, expected) => {
 		expect(scrub(text, { isContent: true })).toBe(expected);
 	});
@@ -234,8 +246,20 @@ test.each([
 	"HEK293TCas9Clone12DifferentialExpressionTable",
 	"CCN1CCN2CCN3CCOCCOCCNc4ccccc4C3C2C1CCBrF",
 	"645014c7f925bcb87563fbb2e75f84e5af2ca446f6a3f112134bfaca",
+	"0a1b2c3d4e5f6789".repeat(8),
+	"batch-3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+	"lc_run--01a1a33c-fa3b-7470-87b2-95b61b22ae95-0",
+	"sha256-9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+	"plate_results_d41d8cd98f00b204e9800998ecf8427e",
+	"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+	"GSM1234567_HEK293TCas9KO2_rep1_RNAseq_counts_normalized",
 ])("the long name or hash %s stays", (text) => {
 	expect(scrub(`file ${text} saved`)).toBe(`file ${text} saved`);
+});
+
+test("a long random key in lower case is hidden", () => {
+	const key = "wn4hczb6tkqpdx2mvryfgau7sleo5jih3bqnkcwztpxmd6vryfga"; // pragma: allowlist secret
+	expect(scrub(`key ${key} end`)).toBe("key [REDACTED] end");
 });
 
 test("a long random key is hidden, however many dashes it has", () => {
@@ -428,6 +452,8 @@ describe("Credential scrubbing", () => {
 			["elnora", "pair", "abc123"].join("_"),
 			["elnora", "rt", "abc123"].join("_"),
 			["ghs", "AbCd1234"].join("_"),
+			["glpat", "HimyWeTdx-6Dm_xTreOM"].join("-"),
+			["hf", "AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGh"].join("_"),
 		]) {
 			expect(scrub(`found ${key} here`)).toBe("found [REDACTED] here");
 		}

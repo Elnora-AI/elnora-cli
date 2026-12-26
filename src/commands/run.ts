@@ -18,6 +18,7 @@ import {
 	formatErrorForHuman,
 	formatErrorPayload,
 	getExitCode,
+	sanitizeErrorMessage,
 	scrubData,
 	ValidationError,
 } from "../lib/errors.js";
@@ -189,9 +190,7 @@ export function addRunCommand(program: Command): void {
 				try {
 					writeFileSync(opts.traceOut as string, JSON.stringify(scrubData(trace), null, 2), "utf-8");
 				} catch (err) {
-					process.stderr.write(
-						`Warning: failed to write trace file: ${err instanceof Error ? err.message : String(err)}\n`,
-					);
+					process.stderr.write(`Warning: failed to write trace file: ${sanitizeErrorMessage(err)}\n`);
 				}
 			};
 
@@ -284,8 +283,15 @@ export function addRunCommand(program: Command): void {
 						renderer.stopSpinner();
 					}
 					if (!sawTerminal || streamError || !finalText.trim()) {
-						// Always fall back to persisted final assistant message on premature EOF, error, or empty stdout
-						const remainingMs = Math.max(10_000, deadline - Date.now());
+						// Fall back to persisted final assistant message on premature EOF, error, or empty stdout,
+						// strictly bounded by the remaining caller timeout.
+						const remainingMs = deadline - Date.now();
+						if (remainingMs <= 0) {
+							throw new ElnoraError(`Run timed out after ${timeoutSec}s`, {
+								code: "RESPONSE_TIMEOUT",
+								suggestion: `The agent may still be processing. Check with: elnora tasks messages ${taskId}`,
+							});
+						}
 						const polled = (await pollForResponse(client, taskId, afterSeq, { timeoutMs: remainingMs })) as Record<
 							string,
 							unknown

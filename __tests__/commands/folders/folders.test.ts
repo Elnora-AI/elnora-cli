@@ -95,13 +95,6 @@ describe("folders.create", () => {
 		await foldersCreate.execute({ name: "Sub", parentId: PARENT_ID }, ctx);
 		expect(ctx.client.post).toHaveBeenCalledWith("folder_create", { name: "Sub", parentFolderId: PARENT_ID });
 	});
-
-	test("no-ops the legacy --project path (projects removed; no backend call)", async () => {
-		const ctx = mockContext();
-		const result = await foldersCreate.execute({ name: "Leg", project: PROJECT_ID }, ctx);
-		expect(ctx.client.post).not.toHaveBeenCalled();
-		expect(result).toMatchObject({ deprecated: true });
-	});
 });
 
 // ---------------------------------------------------------------------------

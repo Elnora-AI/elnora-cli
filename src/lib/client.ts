@@ -103,6 +103,7 @@ export interface RequestOptions {
 	body?: unknown;
 	queryParams?: Record<string, string | number | boolean | undefined>;
 	pathParams?: Record<string, string>;
+	signal?: AbortSignal;
 }
 
 export interface BinaryResponse {
@@ -237,13 +238,18 @@ export class ElnoraApiClient {
 		}
 
 		for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+			if (options?.signal?.aborted) {
+				throw new ElnoraError("Request aborted by caller", { code: "ABORTED" });
+			}
 			try {
+				const timeoutSignal = AbortSignal.timeout(this.timeout);
+				const signal = options?.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
 				const response = await fetch(url, {
 					method,
 					headers,
 					body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
 					redirect: "manual",
-					signal: AbortSignal.timeout(this.timeout),
+					signal,
 				});
 
 				if (response.status >= 300 && response.status < 400) {
@@ -273,6 +279,9 @@ export class ElnoraApiClient {
 				await this.throwHttpError(response, method);
 			} catch (err) {
 				if (err instanceof ElnoraError) throw err;
+				if (options?.signal?.aborted) {
+					throw new ElnoraError("Request aborted by caller", { code: "ABORTED" });
+				}
 				let host: string | undefined;
 				try {
 					host = new URL(url).hostname;
@@ -559,6 +568,7 @@ export class ElnoraApiClient {
 		opts?: {
 			queryParams?: Record<string, string | number | boolean | undefined>;
 			pathParams?: Record<string, string>;
+			signal?: AbortSignal;
 		},
 	): Promise<T> {
 		return this.request<T>(endpoint, { method: "GET", ...opts });

@@ -241,4 +241,59 @@ describe("collectStreamResponse", () => {
 			"Pipeline failed",
 		);
 	});
+
+	test("scrubs sensitive tokens, presigned query strings, and stack traces in SSE error events", async () => {
+		globalThis.fetch = mockFetchSSE([
+			sseEvent({
+				type: "error",
+				content:
+					"Upstream failed with Bearer secret_jwt_token_12345 key=elnora_live_orgA_abcdefgh12345678 url=https://bucket.s3.amazonaws.com/a.pdf?X-Amz-Signature=deadbeef&X-Amz-Security-Token=tok789\n    at Worker.run (/app/worker.ts:42:9)",
+			}),
+		]);
+
+		let caught: Error | undefined;
+		try {
+			await collectStreamResponse("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" });
+		} catch (err) {
+			caught = err as Error;
+		}
+		expect(caught).toBeDefined();
+		expect(caught?.message).not.toContain("secret_jwt_token_12345");
+		expect(caught?.message).not.toContain("elnora_live_orgA_abcdefgh12345678");
+		expect(caught?.message).not.toContain("deadbeef");
+		expect(caught?.message).not.toContain("tok789");
+		expect(caught?.message).not.toContain("at Worker.run");
+		expect(caught?.message).toContain("Bearer [REDACTED]");
+		expect(caught?.message).toContain("https://bucket.s3.amazonaws.com/a.pdf?[REDACTED]");
+	});
+
+	test("yields timeout and cancels reader cleanly when stream stalls mid-draft", async () => {
+		const cancelSpy = vi.fn().mockResolvedValue(undefined);
+		const stallingBody = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode(sseEvent({ type: "token", content: "Draft..." })));
+				// Deliberately never close or emit terminal event.
+			},
+			cancel: cancelSpy,
+		});
+
+		globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+			if (typeof url === "string" && url.includes("stream-token")) {
+				return Promise.resolve({
+					ok: true,
+					status: 200,
+					json: () => Promise.resolve({ token: "mock-jwt-token" }),
+				});
+			}
+			return Promise.resolve({ ok: true, status: 200, body: stallingBody });
+		});
+
+		await expect(
+			collectStreamResponse("task-1", "key", {
+				aiServerBaseUrl: "http://localhost:8000",
+				timeoutMs: 60,
+			}),
+		).rejects.toMatchObject({ code: "RESPONSE_TIMEOUT" });
+		expect(cancelSpy).toHaveBeenCalled();
+	});
 });

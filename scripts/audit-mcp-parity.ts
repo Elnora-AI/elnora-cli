@@ -7,7 +7,8 @@
  *   tsx scripts/audit-mcp-parity.ts --sibling-path ../elnora-mcp-server
  *   tsx scripts/audit-mcp-parity.ts --live http://localhost:3160/mcp --header "X-API-Key: $KEY"
  *
- * Exit 0 if parity is clean, exit 1 on drift.
+ * Exit 0 if parity is clean (zero missing tools, zero extra tools, zero unexpected
+ * parameter mismatches), exit 1 on any drift.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -34,6 +35,41 @@ const IGNORED_PARAMS = new Set(["compact", "fields"]);
 const STANDALONE_CLI_TO_MCP = new Set(["elnora_whoami"]);
 // CLI-only local filesystem bulk commands that have inline MCP equivalents (`filesUploadContent`)
 const CLI_LOCAL_FS_ONLY = new Set(["elnora_bulk_filesUpload", "elnora_bulk_filesDownload"]);
+
+/**
+ * Documented per-tool parameter differences that are genuinely transport-specific
+ * (e.g. local filesystem paths or live SSE streaming/polling flags in CLI vs
+ * remote stateless presigned-upload metadata in hosted MCP).
+ *
+ * Any parameter mismatch NOT explicitly declared here fails the parity audit gate.
+ */
+export const INTENTIONAL_PARAM_DIFFS: Record<
+	string,
+	{ cliOnly?: readonly string[]; mcpOnly?: readonly string[]; reason: string }
+> = {
+	elnora_tasks_create: {
+		cliOnly: ["stream", "timeout", "wait"],
+		reason: "CLI supports live SSE streaming and synchronous wait polling; hosted MCP returns asynchronously.",
+	},
+	elnora_tasks_send: {
+		cliOnly: ["stream", "timeout", "wait"],
+		reason: "CLI supports live SSE streaming and synchronous wait polling; hosted MCP returns asynchronously.",
+	},
+	elnora_files_download: {
+		cliOnly: ["outputFile"],
+		reason: "CLI can write downloaded bytes directly to a local file path; remote MCP returns inline UTF-8/base64.",
+	},
+	elnora_files_upload: {
+		cliOnly: ["filePath"],
+		mcpOnly: ["fileSizeBytes"],
+		reason: "CLI uploads a local file path end-to-end; remote MCP initiates a presigned upload from fileSizeBytes.",
+	},
+	elnora_files_uploadBatch: {
+		cliOnly: ["concurrency", "filePaths", "folderId", "taskId"],
+		mcpOnly: ["items"],
+		reason: "CLI uploads local file paths with bounded concurrency; remote MCP batch-initiates from an items array.",
+	},
+};
 
 /**
  * Map CLI command names (`elnora_<group>_<subName>`) to consolidated MCP tool + action pairs
@@ -127,6 +163,12 @@ function extractActionEnum(configBlock: string): string[] {
 	return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
 }
 
+/**
+ * Extract ONLY top-level parameter names from an `inputSchema: { ... }` object literal.
+ * Tracks nesting depth across `{}`, `()`, `[]` and string/comment contexts so nested
+ * `z.object({ ... })` fields inside array/object params are not falsely reported as
+ * top-level tool parameters.
+ */
 function extractInputSchemaParams(configBlock: string): string[] {
 	const anchor = configBlock.indexOf("inputSchema:");
 	if (anchor === -1) return [];
@@ -144,14 +186,65 @@ function extractInputSchemaParams(configBlock: string): string[] {
 	const schemaBody = configBlock.slice(openBrace + 1, i - 1);
 
 	const params: string[] = [];
-	const paramRegex = /^\s*(\w+)\s*:\s*(?:z\.|[a-zA-Z]+Schema)/gm;
-	let pm: RegExpExecArray | null = paramRegex.exec(schemaBody);
-	while (pm !== null) {
-		if (!IGNORED_PARAMS.has(pm[1])) {
-			params.push(pm[1]);
+	let nest = 0;
+	let inQuote: string | null = null;
+	let inLineComment = false;
+	let inBlockComment = false;
+
+	for (let pos = 0; pos < schemaBody.length; pos++) {
+		const ch = schemaBody[pos];
+		const next = schemaBody[pos + 1];
+
+		if (inLineComment) {
+			if (ch === "\n") inLineComment = false;
+			continue;
 		}
-		pm = paramRegex.exec(schemaBody);
+		if (inBlockComment) {
+			if (ch === "*" && next === "/") {
+				inBlockComment = false;
+				pos++;
+			}
+			continue;
+		}
+		if (inQuote) {
+			if (ch === "\\") {
+				pos++;
+			} else if (ch === inQuote) {
+				inQuote = null;
+			}
+			continue;
+		}
+		if (ch === "/" && next === "/") {
+			inLineComment = true;
+			pos++;
+			continue;
+		}
+		if (ch === "/" && next === "*") {
+			inBlockComment = true;
+			pos++;
+			continue;
+		}
+		if (ch === '"' || ch === "'" || ch === "`") {
+			inQuote = ch;
+			continue;
+		}
+
+		if (nest === 0 && (pos === 0 || schemaBody[pos - 1] === "\n" || schemaBody[pos - 1] === ",")) {
+			const slice = schemaBody.slice(pos);
+			const km = /^[ \t]*(\w+)[ \t]*:[ \t]*(?:z\.|[a-zA-Z]+Schema)/.exec(slice);
+			if (km) {
+				if (!IGNORED_PARAMS.has(km[1]) && !params.includes(km[1])) {
+					params.push(km[1]);
+				}
+				pos += km[0].length - 1;
+				continue;
+			}
+		}
+
+		if (ch === "{" || ch === "(" || ch === "[") nest++;
+		else if (ch === "}" || ch === ")" || ch === "]") nest = Math.max(0, nest - 1);
 	}
+
 	return params;
 }
 
@@ -222,8 +315,11 @@ export function diffToolSets(cli: ToolInfo[], mcp: ToolInfo[]): Diff {
 		const exact = mcpByName.get(c.name);
 		if (exact) {
 			matchedMcp.add(c.name);
-			const cParams = c.params.filter((p) => !IGNORED_PARAMS.has(p));
-			const mParams = exact.params.filter((p) => !IGNORED_PARAMS.has(p));
+			const allow = INTENTIONAL_PARAM_DIFFS[c.name];
+			const allowCli = new Set(allow?.cliOnly ?? []);
+			const allowMcp = new Set(allow?.mcpOnly ?? []);
+			const cParams = c.params.filter((p) => !IGNORED_PARAMS.has(p) && !allowCli.has(p));
+			const mParams = exact.params.filter((p) => !IGNORED_PARAMS.has(p) && !allowMcp.has(p));
 			if (JSON.stringify([...cParams].sort()) !== JSON.stringify([...mParams].sort())) {
 				paramMismatches.push({ tool: c.name, cli: cParams, mcp: mParams });
 			}
@@ -257,7 +353,7 @@ function parseArgs(argv: string[]): { siblingPath: string; liveUrl?: string; hea
 		headers: {} as Record<string, string>,
 	};
 	for (let i = 0; i < argv.length; i++) {
-		if (argv[i] === "--sibling-path" && argv[i + 1]) {
+		if ((argv[i] === "--sibling-path" || argv[i] === "--mcp-repo") && argv[i + 1]) {
 			args.siblingPath = argv[i + 1];
 			i++;
 		} else if (argv[i] === "--live" && argv[i + 1]) {
@@ -284,7 +380,7 @@ async function main() {
 	}
 
 	const diff = diffToolSets(cli, mcp);
-	const drift = diff.missingInMcp.length + diff.extraInMcp.length;
+	const drift = diff.missingInMcp.length + diff.extraInMcp.length + diff.paramMismatches.length;
 
 	console.log(`CLI commands (MCP-eligible): ${cli.length}`);
 	console.log(`MCP tools registered:        ${mcp.length}`);
@@ -292,6 +388,12 @@ async function main() {
 	for (const n of diff.missingInMcp) console.log(`  - ${n}`);
 	console.log(`Extra in MCP (not in CLI):   ${diff.extraInMcp.length}`);
 	for (const n of diff.extraInMcp) console.log(`  - ${n}`);
+	console.log(`Parameter mismatches:        ${diff.paramMismatches.length}`);
+	for (const m of diff.paramMismatches) {
+		console.log(`  - ${m.tool}`);
+		console.log(`      CLI: ${JSON.stringify(m.cli)}`);
+		console.log(`      MCP: ${JSON.stringify(m.mcp)}`);
+	}
 
 	process.exit(drift > 0 ? 1 : 0);
 }

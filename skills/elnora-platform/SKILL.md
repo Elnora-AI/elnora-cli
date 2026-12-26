@@ -85,7 +85,7 @@ Get keys: platform.elnora.ai > Settings > API Keys
 | Find tasks or files by keyword | `elnora-search` | search, find, query |
 | Browse/create/rename/move/delete/share Knowledge Base folders | `elnora-folders` | folder, KB folder, create folder, move folder, share folder |
 | Approve/reject Knowledge Base auto-tidy proposals | `elnora-review` | review queue, KB review, approve, reject, auto-tidy |
-| Org management, members, billing, invitations, member directory, auto-tidy, shared library | `elnora-orgs` | organization, org, billing, invite, member directory, auto-tidy, library |
+| Org inspection, settings, billing status, pending invitations, SSO status, compliance exports, member directory, auto-tidy, shared library | `elnora-orgs` | organization, org, billing, member directory, auto-tidy, sso, compliance export, library |
 | Auth, API keys, account, health, diagnostics | `elnora-admin` | login, logout, profiles, api key, health, account, feedback, audit, completion |
 | Feature flags (SystemAdmin) | `elnora-admin` | feature flag, flags, set flag, list flags |
 | What can the Elnora Agent do? (tools, search, memory) | `elnora-agent` | agent capabilities, agent tools, what can agent do |
@@ -194,7 +194,7 @@ elnora health       Check platform reachability
 elnora library      Manage organization library
 elnora mcp          Run as MCP server (--http or --stdio)
 elnora open         Open platform pages in browser
-elnora orgs         Manage organizations (members, directory, set-autotidy, billing)
+elnora orgs         Inspect organizations, settings, SSO status, and compliance exports
 elnora projects     Manage projects
 elnora review       Approve/reject Knowledge Base review-queue items
 elnora search       Search tasks, files, and file content

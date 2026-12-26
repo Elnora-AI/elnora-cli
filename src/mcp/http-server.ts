@@ -7,6 +7,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import express, { type RequestHandler } from "express";
 import rateLimit from "express-rate-limit";
 import type { CommandRegistry } from "../core/registry.js";
+import { sanitizeErrorMessage } from "../lib/errors.js";
 import { createElnoraServer } from "./server.js";
 
 export interface McpHttpConfig {
@@ -110,7 +111,7 @@ export function createHttpApp(registry: CommandRegistry, config: McpHttpConfig):
 		} catch (error) {
 			transport?.close().catch(() => {});
 			server?.close().catch(() => {});
-			console.error("MCP request error:", error);
+			console.error(`MCP request error: ${sanitizeErrorMessage(error)}`);
 			if (!res.headersSent) {
 				res.status(500).json({ error: "internal_error", error_description: "MCP request failed" });
 			}
@@ -147,7 +148,7 @@ export async function startHttpServer(registry: CommandRegistry, config: McpHttp
 		if (err.code === "EADDRINUSE") {
 			console.error(`Port ${config.port} is already in use`);
 		} else {
-			console.error("HTTP server error:", err);
+			console.error(`HTTP server error: ${sanitizeErrorMessage(err)}`);
 		}
 		process.exit(1);
 	});

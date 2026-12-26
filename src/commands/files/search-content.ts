@@ -5,7 +5,6 @@ import { paginationInput } from "../_shared/pagination.js";
 
 const inputSchema = z.object({
 	query: z.string().min(1).describe("Search query"),
-	project: z.string().uuid().optional().describe("Project ID to scope search"),
 	...paginationInput,
 });
 
@@ -14,10 +13,10 @@ type Input = z.infer<typeof inputSchema>;
 export const filesSearchContent: ElnoraCommand<Input> = {
 	name: "files.searchContent",
 	group: "files",
-	description: "Search file content across projects",
+	description: "Full-text search inside accessible file contents",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: { readOnlyHint: true, mcpScopes: ["files:read"] },
 
 	async execute(input, ctx) {
 		const queryParams: Record<string, string | number> = {
@@ -25,7 +24,6 @@ export const filesSearchContent: ElnoraCommand<Input> = {
 			page: input.page,
 			pageSize: input.pageSize,
 		};
-		if (input.project) queryParams.projectId = input.project;
 		return ctx.client.get("search_file_content", { queryParams });
 	},
 

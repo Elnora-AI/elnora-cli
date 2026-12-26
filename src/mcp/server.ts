@@ -108,7 +108,7 @@ export function resolveCommandScopes(
 		if (params?.stream === true) return [...base, "tasks:read", "messages:read", "tasks:write"];
 		if (params?.wait === true) return [...base, "messages:read"];
 	}
-	if (command.name === "tasks.stopAgents" && params !== undefined && !params.agent) {
+	if (command.name === "tasks.stopAgents" && params !== undefined && !params.agentId) {
 		return [...base, "tasks:read", "messages:read"];
 	}
 	return base;

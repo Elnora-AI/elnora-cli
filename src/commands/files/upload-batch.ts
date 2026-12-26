@@ -9,8 +9,8 @@ import type { OutputFormat } from "../../lib/output.js";
 
 const inputSchema = z.object({
 	filePaths: z.string().min(1).describe("Comma-separated local file paths to upload (max 50)"),
-	folder: z.string().uuid().optional().describe("Destination KB folder UUID"),
-	task: z.string().uuid().optional().describe("Optional task UUID to link uploads to"),
+	folderId: z.string().uuid().optional().describe("Destination KB folder UUID"),
+	taskId: z.string().uuid().optional().describe("Optional task UUID to link uploads to"),
 	concurrency: z.number().int().min(1).max(10).default(5).describe("Parallel upload workers (1-10)"),
 });
 
@@ -70,17 +70,17 @@ export const filesUploadBatch: ElnoraCommand<Input> = {
 					const fileSize = fileBuffer.byteLength;
 					const contentType = guessMimeType(fileName);
 
-					const endpoint = input.folder ? "folder_upload" : "file_upload";
+					const endpoint = input.folderId ? "folder_upload" : "file_upload";
 					const uploadInfo = await ctx.client.post<Record<string, unknown>>(
 						endpoint,
 						{
 							fileName,
 							contentType,
 							fileSizeBytes: fileSize,
-							...(input.folder ? { folderId: input.folder } : {}),
-							...(input.task ? { taskId: input.task } : {}),
+							...(input.folderId ? { folderId: input.folderId } : {}),
+							...(input.taskId ? { taskId: input.taskId } : {}),
 						},
-						input.folder ? { pathParams: { id: input.folder } } : undefined,
+						input.folderId ? { pathParams: { id: input.folderId } } : undefined,
 					);
 					const presignedUrl = (uploadInfo.uploadUrl ?? uploadInfo.url) as string | undefined;
 					const fileId = (uploadInfo.fileId ?? uploadInfo.id) as string | undefined;

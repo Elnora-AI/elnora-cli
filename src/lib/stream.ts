@@ -1,14 +1,53 @@
 /**
  * Resilient SSE streaming consumer for real-time agent output.
  *
- * Uses a configurable timeout (default 30 min), reconnects on transient stream
- * drops with a refreshed stream token, and recognizes `awaiting_input` and `done`
- * terminal signals cleanly.
+ * Uses a configurable bounded timeout (default 30 min), reconnects on transient
+ * stream drops with a refreshed stream token, cleans up streams/timers on abort
+ * or timeout, scrubs error strings before surfacing them, and recognizes
+ * `awaiting_input`, `completed`, and `done` terminal signals cleanly.
  */
 
 import { AI_SERVER_URL, BASE_URL, DEFAULT_HEADERS } from "./config.js";
+import { ElnoraError, sanitizeErrorMessage } from "./errors.js";
 
-async function getStreamToken(taskId: string, apiKey: string, apiBaseUrl?: string): Promise<string> {
+function combineSignals(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+	const timeoutSignal = AbortSignal.timeout(Math.max(1, timeoutMs));
+	return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+}
+
+function isTimeoutError(err: unknown, deadline: number): boolean {
+	if (Date.now() >= deadline) return true;
+	return err instanceof DOMException && err.name === "TimeoutError";
+}
+
+async function sleepBounded(delayMs: number, deadline: number, signal?: AbortSignal): Promise<void> {
+	const remaining = deadline - Date.now();
+	if (remaining <= 0 || signal?.aborted) return;
+	const waitMs = Math.min(delayMs, remaining);
+	await new Promise<void>((resolve) => {
+		if (signal?.aborted) {
+			resolve();
+			return;
+		}
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, waitMs);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
+async function getStreamToken(
+	taskId: string,
+	apiKey: string,
+	apiBaseUrl?: string,
+	timeoutMs = 15_000,
+	signal?: AbortSignal,
+): Promise<string> {
 	const url = `${apiBaseUrl ?? BASE_URL}/auth/stream-token`;
 	const response = await fetch(url, {
 		method: "POST",
@@ -18,7 +57,7 @@ async function getStreamToken(taskId: string, apiKey: string, apiBaseUrl?: strin
 		},
 		body: JSON.stringify({ taskId }),
 		redirect: "manual",
-		signal: AbortSignal.timeout(15_000),
+		signal: combineSignals(Math.min(15_000, timeoutMs), signal),
 	});
 
 	if (response.status >= 300 && response.status < 400) {
@@ -82,28 +121,40 @@ export async function* streamTask(
 	};
 
 	for (let attempt = 0; attempt <= MAX_RECONNECTS && !sawTerminal; attempt++) {
+		if (options?.signal?.aborted) return;
 		const remaining = deadline - Date.now();
 		if (remaining <= 0) {
 			yield { type: "timeout" };
 			return;
 		}
-		if (options?.signal?.aborted) return;
 
 		let streamToken: string;
 		try {
-			streamToken = await getStreamToken(taskId, apiKey, options?.apiBaseUrl);
+			streamToken = await getStreamToken(taskId, apiKey, options?.apiBaseUrl, remaining, options?.signal);
 		} catch (err) {
+			if (options?.signal?.aborted) return;
+			if (isTimeoutError(err, deadline)) {
+				yield { type: "timeout" };
+				return;
+			}
 			yield {
 				type: "error",
-				content: `Failed to get stream token: ${err instanceof Error ? err.message : String(err)}`,
+				content: sanitizeErrorMessage(
+					`Failed to get stream token: ${err instanceof Error ? err.message : String(err)}`,
+				),
 			};
 			return;
 		}
 
+		if (options?.signal?.aborted) return;
+		const streamRemaining = deadline - Date.now();
+		if (streamRemaining <= 0) {
+			yield { type: "timeout" };
+			return;
+		}
+
 		const url = `${baseUrl}/api/v1/tasks/${taskId}/stream`;
-		const perAttemptSignal = options?.signal
-			? AbortSignal.any([options.signal, AbortSignal.timeout(remaining)])
-			: AbortSignal.timeout(remaining);
+		const perAttemptSignal = combineSignals(streamRemaining, options?.signal);
 
 		const headers: Record<string, string> = {
 			Authorization: `Bearer ${streamToken}`,
@@ -121,23 +172,33 @@ export async function* streamTask(
 				signal: perAttemptSignal,
 			});
 		} catch (err) {
-			if (attempt < MAX_RECONNECTS && !options?.signal?.aborted && Date.now() < deadline) {
-				await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+			if (options?.signal?.aborted) return;
+			if (isTimeoutError(err, deadline)) {
+				yield { type: "timeout" };
+				return;
+			}
+			if (attempt < MAX_RECONNECTS && Date.now() < deadline) {
+				await sleepBounded(1000 * (attempt + 1), deadline, options?.signal);
 				continue;
 			}
-			yield { type: "error", content: `Stream connection failed: ${err instanceof Error ? err.message : String(err)}` };
+			yield {
+				type: "error",
+				content: sanitizeErrorMessage(`Stream connection failed: ${err instanceof Error ? err.message : String(err)}`),
+			};
 			return;
 		}
 
 		if (response.status >= 300 && response.status < 400) {
+			await response.body?.cancel().catch(() => {});
 			yield { type: "error", content: "Stream connection blocked an unexpected redirect" };
 			return;
 		}
 
 		if (!response.ok || !response.body) {
+			await response.body?.cancel().catch(() => {});
 			const retryable = response.status === 409 || response.status === 429 || response.status >= 500;
 			if (retryable && attempt < MAX_RECONNECTS && Date.now() < deadline) {
-				await new Promise((r) => setTimeout(r, parseRetryDelayMs(response, attempt)));
+				await sleepBounded(parseRetryDelayMs(response, attempt), deadline, options?.signal);
 				continue;
 			}
 			yield { type: "error", content: `Stream connection failed: HTTP ${response.status}` };
@@ -149,11 +210,39 @@ export async function* streamTask(
 		let buffer = "";
 		let eventType = "";
 		let dataLines: string[] = [];
+		let reachedEof = false;
+
+		const readNextWithDeadline = async () => {
+			if (perAttemptSignal.aborted) {
+				throw perAttemptSignal.reason ?? new DOMException("The operation was aborted due to timeout", "TimeoutError");
+			}
+			let onAbort: (() => void) | undefined;
+			const abortPromise = new Promise<never>((_resolve, reject) => {
+				onAbort = () => {
+					reject(
+						perAttemptSignal.reason ?? new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+					);
+				};
+				perAttemptSignal.addEventListener("abort", onAbort, { once: true });
+			});
+			const readPromise = reader.read();
+			try {
+				return await Promise.race([readPromise, abortPromise]);
+			} catch (err) {
+				readPromise.catch(() => {});
+				throw err;
+			} finally {
+				if (onAbort) perAttemptSignal.removeEventListener("abort", onAbort);
+			}
+		};
 
 		try {
 			while (true) {
-				const { done, value } = await reader.read();
-				if (done) break;
+				const { done, value } = await readNextWithDeadline();
+				if (done) {
+					reachedEof = true;
+					break;
+				}
 
 				buffer += decoder.decode(value, { stream: true });
 				const lines = buffer.split("\n");
@@ -176,6 +265,9 @@ export async function* streamTask(
 								const event: StreamEvent = eventType
 									? ({ ...parsed, type: eventType } as unknown as StreamEvent)
 									: parsed;
+								if (event.type === "error") {
+									event.content = sanitizeErrorMessage(event.content);
+								}
 								yield event;
 								if (TERMINAL_EVENTS.has(event.type)) {
 									sawTerminal = true;
@@ -191,19 +283,30 @@ export async function* streamTask(
 				}
 			}
 		} catch (err) {
-			if (attempt < MAX_RECONNECTS && !options?.signal?.aborted && Date.now() < deadline) {
-				await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+			if (options?.signal?.aborted) return;
+			if (isTimeoutError(err, deadline)) {
+				yield { type: "timeout" };
+				return;
+			}
+			if (attempt < MAX_RECONNECTS && Date.now() < deadline) {
+				await sleepBounded(1000 * (attempt + 1), deadline, options?.signal);
 				continue;
 			}
-			yield { type: "error", content: `Stream interrupted: ${err instanceof Error ? err.message : String(err)}` };
+			yield {
+				type: "error",
+				content: sanitizeErrorMessage(`Stream interrupted: ${err instanceof Error ? err.message : String(err)}`),
+			};
 			return;
 		} finally {
+			if (!reachedEof) {
+				await reader.cancel().catch(() => {});
+			}
 			reader.releaseLock();
 		}
 
 		// Clean EOF without a terminal event — retry briefly unless already exhausted
 		if (!sawTerminal && attempt < MAX_RECONNECTS && Date.now() < deadline) {
-			await new Promise((r) => setTimeout(r, 1000));
+			await sleepBounded(1000, deadline, options?.signal);
 		}
 	}
 
@@ -227,10 +330,13 @@ export async function collectStreamResponse(taskId: string, apiKey: string, opti
 		} else if ((event.type === "completed" || event.type === "done") && !content && event.content) {
 			content = event.content;
 		} else if (event.type === "error") {
-			throw new Error(event.content);
+			throw new ElnoraError(sanitizeErrorMessage(event.content), { code: "STREAM_ERROR" });
 		} else if (event.type === "timeout") {
-			throw new Error("Stream timed out");
+			throw new ElnoraError("Stream timed out", { code: "RESPONSE_TIMEOUT" });
 		}
+	}
+	if (options?.signal?.aborted) {
+		throw new ElnoraError("Streaming aborted by caller", { code: "ABORTED" });
 	}
 	return content;
 }

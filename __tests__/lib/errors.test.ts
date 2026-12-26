@@ -10,6 +10,7 @@ import {
 	NotFoundError,
 	RateLimitError,
 	ServerError,
+	sanitizeErrorMessage,
 	scrub,
 	scrubData,
 	toValidationError,
@@ -97,7 +98,8 @@ describe("getExitCode", () => {
 		expect(getExitCode(new ServerError())).toBe(6);
 	});
 
-	test("returns 1 for unknown errors", () => {
+	test("returns 124 for RESPONSE_TIMEOUT ElnoraError and 1 for unknown errors", () => {
+		expect(getExitCode(new ElnoraError("timed out", { code: "RESPONSE_TIMEOUT" }))).toBe(124);
 		expect(getExitCode(new Error("generic"))).toBe(1);
 		expect(getExitCode(new ElnoraError("base"))).toBe(1);
 	});
@@ -222,6 +224,38 @@ describe("Credential scrubbing", () => {
 		expect(scrubbed.sha256).toBe(digest);
 		expect(scrubbed.content).toBe(b64);
 		expect(scrubbed.leaked).toBe("[REDACTED]");
+	});
+
+	test("scrubs standalone Bearer tokens and presigned URL query strings", () => {
+		const bearer = "Upstream rejected Bearer fake_stream_jwt_token_99999";
+		expect(scrub(bearer)).toBe("Upstream rejected Bearer [REDACTED]");
+
+		const s3Url =
+			"PUT failed on https://bucket.s3.amazonaws.com/uploads/file.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE&X-Amz-Signature=deadbeef123456&X-Amz-Security-Token=tok999";
+		expect(scrub(s3Url)).toBe("PUT failed on https://bucket.s3.amazonaws.com/uploads/file.pdf?[REDACTED]");
+
+		const gcsUrl =
+			"GET failed on https://storage.googleapis.com/b/f.bin?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=secret999";
+		expect(scrub(gcsUrl)).toBe("GET failed on https://storage.googleapis.com/b/f.bin?[REDACTED]");
+
+		// Harmless query strings without credentials stay intact.
+		const safeUrl = "GET https://platform.elnora.ai/api/v1/tasks?page=1&limit=20";
+		expect(scrub(safeUrl)).toBe(safeUrl);
+	});
+
+	test("sanitizeErrorMessage strips stack traces, control chars, Bearer tokens, API keys, and presigned queries", () => {
+		const raw =
+			"SSE error\u001b[31m using Bearer eyJ_fake_stream_tok and elnora_live_orgA_abcdefgh12345678 at https://b.s3.amazonaws.com/x.pdf?X-Amz-Signature=secret123&X-Amz-Security-Token=tok456\n    at streamTask (/app/src/lib/stream.ts:120:11)\n    at processTicks (node:internal/process/task_queues:95:5)";
+		const clean = sanitizeErrorMessage(new Error(raw));
+		expect(clean).not.toContain("eyJ_fake_stream_tok");
+		expect(clean).not.toContain("elnora_live_orgA_abcdefgh12345678");
+		expect(clean).not.toContain("secret123");
+		expect(clean).not.toContain("tok456");
+		expect(clean).not.toContain("at streamTask");
+		expect(clean).not.toContain("\n");
+		expect(clean).not.toContain("\u001b");
+		expect(clean).toContain("Bearer [REDACTED]");
+		expect(clean).toContain("https://b.s3.amazonaws.com/x.pdf?[REDACTED]");
 	});
 
 	test("scrubData handles primitives", () => {

@@ -117,8 +117,11 @@ export const EXIT_CODES = new Map<new (...args: never[]) => ElnoraError, number>
 // Credential scrubbing
 // ---------------------------------------------------------------------------
 
+const SCRUB_PRESIGNED_URL_RE =
+	/(https?:\/\/[^\s"'<>?]+)\?([^\s"'<>]*?(?:X-Amz-|X-Goog-|GoogleAccessId=|AWSAccessKeyId=|(?:^|&)(?:Signature|sig|token|access_token|api_key|apiKey|auth)=)[^\s"'<>]*)/gi;
 const SCRUB_KEY_VALUE_RE =
-	/"?(?:ELNORA_API_KEY|ELNORA_MCP_API_KEY|ELNORA_MCP_SERVICE_KEY|api_key|x-api-key|x-service-key|authorization|refresh_token|access_token|client_secret|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential)"?\s*[=:]\s*"?(?:Bearer\s+)?([^\s"'&]+)"?/gi;
+	/"?(?:ELNORA_API_KEY|ELNORA_MCP_API_KEY|ELNORA_MCP_SERVICE_KEY|api_key|apiKey|x-api-key|x-service-key|authorization|refresh_token|access_token|stream_token|streamToken|client_secret|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential|X-Goog-Signature|X-Goog-Credential|Signature)"?\s*[=:]\s*"?(?:Bearer\s+)?([^\s"'&]+)"?/gi;
+const SCRUB_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const SCRUB_KNOWN_SECRET_RE =
 	/\b(?:elnora_(?:live|pair|rt)_[a-zA-Z0-9_-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?:sk-[a-zA-Z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}))\b/g;
 const SCRUB_HIGH_ENTROPY_RE = /(?<![./\\])[A-Za-z0-9_-]{40,}(?![.\w/\\])/g;
@@ -165,14 +168,16 @@ function looksLikeHighEntropySecret(token: string): boolean {
 
 function scrubKnownSecretsOnly(text: string): string {
 	let result = text;
-	const envKeys = ["ELNORA_API_KEY", "ELNORA_MCP_API_KEY"];
+	const envKeys = ["ELNORA_API_KEY", "ELNORA_MCP_API_KEY", "ELNORA_MCP_SERVICE_KEY"];
 	for (const envVar of envKeys) {
 		const key = process.env[envVar];
 		if (key && result.includes(key)) {
 			result = result.replaceAll(key, "[REDACTED]");
 		}
 	}
+	result = result.replace(SCRUB_PRESIGNED_URL_RE, "$1?[REDACTED]");
 	result = result.replace(SCRUB_KEY_VALUE_RE, "[REDACTED]");
+	result = result.replace(SCRUB_BEARER_RE, "Bearer [REDACTED]");
 	result = result.replace(SCRUB_KNOWN_SECRET_RE, "[REDACTED]");
 	return result;
 }
@@ -180,6 +185,37 @@ function scrubKnownSecretsOnly(text: string): string {
 export function scrub(text: string): string {
 	const result = scrubKnownSecretsOnly(text);
 	return result.replace(SCRUB_HIGH_ENTROPY_RE, (match) => (looksLikeHighEntropySecret(match) ? "[REDACTED]" : match));
+}
+
+/**
+ * Sanitize an error or raw error message before writing to stderr or surfacing
+ * across process/MCP boundaries: strips raw stack traces, removes control/ANSI
+ * sequences, collapses to a single line, scrubs credentials/tokens/presigned
+ * URL query strings, and bounds length.
+ */
+export function sanitizeErrorMessage(err: unknown, maxLength = 500): string {
+	const raw = err instanceof Error ? err.message : String(err ?? "");
+	// Drop JS/Node stack frames and Python tracebacks if present in the message.
+	let clean = raw
+		.replace(/\r?\n\s+at\s+[\s\S]*$/m, "")
+		.replace(/\r?\n?Traceback \(most recent call last\):[\s\S]*$/i, "")
+		.replace(/\r?\n\s+File ".*", line \d+[\s\S]*$/m, "");
+	// Strip ANSI escape sequences and non-printable control chars, collapsing whitespace to single line.
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional sanitization of terminal escape/control sequences
+	clean = clean.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+	clean = clean.replace(/[\r\n\t]+/g, " ");
+	let singleLine = "";
+	for (let i = 0; i < clean.length; i++) {
+		const code = clean.charCodeAt(i);
+		if (code >= 0x20 && code !== 0x7f && (code < 0x80 || code > 0x9f)) {
+			singleLine += clean[i];
+		}
+	}
+	const scrubbed = scrub(singleLine.replace(/\s{2,}/g, " ").trim());
+	if (scrubbed.length > maxLength) {
+		return `${scrubbed.slice(0, maxLength - 1)}…`;
+	}
+	return scrubbed || "Unknown error";
 }
 
 export function scrubData(obj: unknown): unknown {
@@ -209,6 +245,7 @@ export function scrubData(obj: unknown): unknown {
 // ---------------------------------------------------------------------------
 
 export function getExitCode(err: Error): number {
+	if (err instanceof ElnoraError && err.code === "RESPONSE_TIMEOUT") return 124;
 	for (const [ErrorClass, code] of EXIT_CODES) {
 		if (err instanceof ErrorClass) return code;
 	}

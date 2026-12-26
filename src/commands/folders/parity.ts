@@ -10,7 +10,7 @@ const fmt = (output: unknown, format: OutputFormat): string =>
 const folderOnlyInput = z.object({ folderId: z.string().uuid().describe("Folder UUID") });
 
 const treeInput = z.object({
-	rootFolder: z.string().uuid().optional().describe("Start from this folder UUID (omit for all roots)"),
+	rootFolderId: z.string().uuid().optional().describe("Start from this folder UUID (omit for all roots)"),
 	maxDepth: z.number().int().min(1).max(6).default(3).describe("Maximum recursion depth (1-6)"),
 });
 
@@ -49,9 +49,9 @@ export const foldersTree: ElnoraCommand<z.infer<typeof treeInput>> = {
 				return { id: k.id, name: k.name, kind: k.kind, ...(sub.length > 0 ? { children: sub } : {}) };
 			});
 		};
-		if (input.rootFolder) {
-			const root = await ctx.client.get<Node>("folder", { pathParams: { id: input.rootFolder } });
-			const children = await walk(input.rootFolder, 0);
+		if (input.rootFolderId) {
+			const root = await ctx.client.get<Node>("folder", { pathParams: { id: input.rootFolderId } });
+			const children = await walk(input.rootFolderId, 0);
 			return { ...root, children, truncated: visited >= MAX_NODES };
 		}
 		const roots = (await ctx.client.get<Node[]>("folder_roots")) ?? [];
@@ -98,7 +98,7 @@ export const foldersArchived: ElnoraCommand<z.infer<typeof archivedInput>> = {
 
 const copyFolderInput = z.object({
 	folderId: z.string().uuid().describe("Source folder UUID"),
-	destinationFolder: z.string().uuid().describe("Destination folder UUID"),
+	destinationFolderId: z.string().uuid().describe("Destination folder UUID"),
 });
 
 export const foldersCopy: ElnoraCommand<z.infer<typeof copyFolderInput>> = {
@@ -111,7 +111,7 @@ export const foldersCopy: ElnoraCommand<z.infer<typeof copyFolderInput>> = {
 	async execute(input, ctx) {
 		return ctx.client.post(
 			"folder_copy",
-			{ destinationFolderId: input.destinationFolder },
+			{ destinationFolderId: input.destinationFolderId },
 			{ pathParams: { id: input.folderId } },
 		);
 	},
@@ -247,7 +247,7 @@ const folderUploadInitInput = z.object({
 	fileName: z.string().min(1).max(255).describe("Filename"),
 	fileSizeBytes: z.number().int().min(1).max(104_857_600).describe("File size in bytes"),
 	contentType: z.string().max(100).optional().describe("MIME type (auto-detected if omitted)"),
-	task: z.string().uuid().optional().describe("Optional task UUID"),
+	taskId: z.string().uuid().optional().describe("Optional task UUID"),
 });
 
 export const foldersUpload: ElnoraCommand<z.infer<typeof folderUploadInitInput>> = {
@@ -267,7 +267,7 @@ export const foldersUpload: ElnoraCommand<z.infer<typeof folderUploadInitInput>>
 				fileName: input.fileName,
 				fileSizeBytes: input.fileSizeBytes,
 				contentType: input.contentType ?? guessMimeType(input.fileName),
-				...(input.task ? { taskId: input.task } : {}),
+				...(input.taskId ? { taskId: input.taskId } : {}),
 			},
 			{ pathParams: { id: input.folderId } },
 		);
@@ -275,27 +275,40 @@ export const foldersUpload: ElnoraCommand<z.infer<typeof folderUploadInitInput>>
 	formatOutput: fmt,
 };
 
+const folderUploadBatchItemSchema = z.object({
+	fileName: z.string().min(1).max(255),
+	fileSizeBytes: z.number().int().min(1).max(104_857_600),
+	contentType: z.string().max(100).optional(),
+	taskId: z.string().uuid().optional(),
+});
+
 const folderUploadBatchInitInput = z.object({
 	folderId: z.string().uuid().describe("Folder UUID"),
-	itemsJson: z.string().min(2).describe("JSON array of {fileName, fileSizeBytes, contentType?, taskId?} items"),
+	items: z
+		.union([z.string().min(2), z.array(folderUploadBatchItemSchema).min(1).max(50)])
+		.describe(
+			"Upload items (JSON array string in CLI or array of {fileName, fileSizeBytes, contentType?, taskId?} in MCP)",
+		),
 });
 
 export const foldersUploadBatch: ElnoraCommand<z.infer<typeof folderUploadBatchInitInput>> = {
 	name: "folders.uploadBatch",
 	group: "folders",
 	description: "Batch-initiate presigned uploads directly into a Knowledge Base folder",
-	stdinField: "itemsJson",
+	stdinField: "items",
 	inputSchema: folderUploadBatchInitInput,
 	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
-		let raw: unknown;
-		try {
-			raw = JSON.parse(input.itemsJson);
-		} catch {
-			throw new ValidationError("itemsJson must be a valid JSON array.");
+		let raw: unknown = input.items;
+		if (typeof raw === "string") {
+			try {
+				raw = JSON.parse(raw);
+			} catch {
+				throw new ValidationError("items must be a valid JSON array.");
+			}
 		}
-		if (!Array.isArray(raw) || raw.length === 0) throw new ValidationError("itemsJson must be a non-empty JSON array.");
+		if (!Array.isArray(raw) || raw.length === 0) throw new ValidationError("items must be a non-empty JSON array.");
 		const items = raw.map((it: Record<string, unknown>) => {
 			const fileName = String(it.fileName ?? "");
 			if (isHazardFilename(fileName)) throw new ValidationError(`Blocked hazard extension on '${fileName}'.`);

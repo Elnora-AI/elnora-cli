@@ -128,7 +128,7 @@ describe("createElnoraServer", () => {
 		expect(stopAgentsCmd).toBeDefined();
 		if (stopAgentsCmd) {
 			expect(resolveCommandScopes(stopAgentsCmd, {})).toEqual(["tasks:write", "tasks:read", "messages:read"]);
-			expect(resolveCommandScopes(stopAgentsCmd, { agent: "sub-1" })).toEqual(["tasks:write"]);
+			expect(resolveCommandScopes(stopAgentsCmd, { agentId: "sub-1" })).toEqual(["tasks:write"]);
 		}
 		const deleteAttachmentCmd = buildRegistry()
 			.all()

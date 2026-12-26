@@ -97,18 +97,28 @@ elnora tasks send <task-id> --message "Focus on selectivity" --stream
 | Group | Commands |
 |-------|----------|
 | `auth` | login, logout, status, profiles, validate |
-| `projects` | list, get, create, update, archive, members, add-member, update-role, remove-member, leave |
-| `tasks` | list, get, create, send (--stream, --wait), messages, update, archive |
-| `files` | list, get, content, create, upload, download, update, archive, versions, fork, promote, working-copy, commit |
-| `orgs` | list, get, create, update, members, billing, invite, invitations, resend-invite, cancel-invite, delete |
-| `folders` | list, create, rename, move, delete |
+| `tasks` | list, get, create, send (--stream, --wait), messages, update, archive, unarchive, withdraw-queued, attachments, model-calls, usage, work-record, cancel, agents, stop-agents, jobs, cancel-jobs, run-limits |
+| `files` | formats, list, get, content, create, upload, upload-content, upload-batch, download, update, archive, archived, restore, restore-version, versions, edit, office-text, fork, copy, promote, working-copy, commit, share, unshare, shares, access, extraction, run |
+| `folders` | roots, children, tree, get, files, file-count, create, rename, move, copy, archive, restore, delete, share, unshare, shares, access, break-inheritance, contained-overrides, narrow-cascade, sharing-drift, upload, upload-batch |
+| `orgs` | list, get, update, members, billing, directory, files, invitations, invitation-info, set-default, set-autotidy, sso, export-request, export-status, export-download |
 | `search` | tasks, files, all, file-content |
 | `library` | files, folders, create-folder, rename-folder, delete-folder |
-| `account` | get, update, agreements, accept-terms, delete, users |
-| `api-keys` | create, list, revoke, get-policy, set-policy |
+| `review` | list, approve, reject |
+| `routines` | list, get, create, update, delete, run-now, versions, org-list, org-set-enabled, take-over |
+| `skills` | list, get, update, restore, publish, delete, members, member-get, member-publish |
+| `credits` | balance, notice, orders, top-up-options, billing-details, auto-top-up |
+| `usage` | summary, events, query, activity, me-query, me-activity, money, views |
+| `limits` | get, me |
+| `sources` | list, items, create, update, sync, stop, recover, delete |
+| `connections` | providers, registry, inventory, list, slack, create, update, set-enabled, set-default, probe, delete |
+| `models` | catalogue, policy, zdr-preview, own-key-gaps, logos, notice, changes, requests, budget-requests, create-budget-request |
+| `design` | get, update, reset, upload-logo, delete-logo |
+| `secrets` | list, mine |
+| `bulk` | files-upload, files-download, files-move, files-archive, files-restore, files-copy, files-share, files-unshare, tasks-archive, tasks-unarchive, review-approve, review-reject |
+| `account` | get, update, agreements, accept-terms |
+| `api-keys` | list, get-policy |
 | `audit` | list |
 | `feedback` | submit |
-| `flags` | list, get, set |
 | `health` | check |
 
 ### Utility Commands
@@ -141,7 +151,9 @@ elnora tasks send <task-id> --message "Analyze this" --stream > response.txt
 
 ## MCP Server
 
-The CLI includes a built-in MCP server. Authentication and account deletion are CLI-only.
+The CLI includes a built-in MCP server. Authentication is CLI-only; organization
+lifecycle, membership/invitation mutations, API key management, and account deletion
+require an interactive browser session at `platform.elnora.ai`.
 Uploads from local paths are available over stdio, not HTTP.
 The HTTP server rate-limits by the direct peer IP before key validation and by the
 validated user afterward. Behind a reverse proxy, clients share that proxy's IP

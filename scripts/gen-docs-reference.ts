@@ -197,7 +197,7 @@ const GROUP_BLURB: Record<string, string> = {
 	library: "Manage your organization's shared library.",
 	limits: "Inspect organization and personal spend limits.",
 	models: "Inspect the model catalogue, org policy, changes, and request task budget increases.",
-	orgs: "Manage organizations, members, invitations, SSO status, and compliance exports.",
+	orgs: "Inspect organizations, members, billing, invitations, SSO status, compliance exports, and org settings.",
 	protocols: "Generate and optimize bioprotocols.",
 	review: "Approve or reject Knowledge Base auto-tidy proposals.",
 	routines: "Manage scheduled and command-triggered routines.",

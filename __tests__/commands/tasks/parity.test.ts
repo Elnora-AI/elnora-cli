@@ -64,7 +64,7 @@ describe("tasks.renderedUpload", () => {
 		);
 		expect(ctx.client.post).toHaveBeenCalledWith(
 			"task_rendered_upload",
-			{ fileName: "report.pdf", ...ids },
+			{ fileName: "report.pdf", contentType: "application/pdf", ...ids },
 			{ pathParams: { id: TASK_ID } },
 		);
 	});

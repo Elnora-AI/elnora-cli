@@ -253,7 +253,8 @@ const folderUploadInitInput = z.object({
 export const foldersUpload: ElnoraCommand<z.infer<typeof folderUploadInitInput>> = {
 	name: "folders.upload",
 	group: "folders",
-	description: "Initiate a presigned upload directly into a Knowledge Base folder",
+	description:
+		"Initiate a presigned upload directly into a Knowledge Base folder. PUT the bytes with the header Content-Type set to the returned contentType, then use files confirm-upload",
 	inputSchema: folderUploadInitInput,
 	outputSchema: z.any(),
 	rawFields: ["uploadUrl"],
@@ -262,16 +263,18 @@ export const foldersUpload: ElnoraCommand<z.infer<typeof folderUploadInitInput>>
 		if (isHazardFilename(input.fileName)) {
 			throw new ValidationError(`Blocked hazard extension '${extractExtension(input.fileName)}'.`);
 		}
-		return ctx.client.post(
+		const contentType = input.contentType ?? guessMimeType(input.fileName);
+		const started = await ctx.client.post<object>(
 			"folder_upload",
 			{
 				fileName: input.fileName,
 				fileSizeBytes: input.fileSizeBytes,
-				contentType: input.contentType ?? guessMimeType(input.fileName),
+				contentType,
 				...(input.taskId ? { taskId: input.taskId } : {}),
 			},
 			{ pathParams: { id: input.folderId } },
 		);
+		return { ...started, contentType };
 	},
 	formatOutput: fmt,
 };
@@ -295,7 +298,8 @@ const folderUploadBatchInitInput = z.object({
 export const foldersUploadBatch: ElnoraCommand<z.infer<typeof folderUploadBatchInitInput>> = {
 	name: "folders.uploadBatch",
 	group: "folders",
-	description: "Batch-initiate presigned uploads directly into a Knowledge Base folder",
+	description:
+		"Batch-initiate presigned uploads directly into a Knowledge Base folder. For each item, PUT the bytes with the header Content-Type set to the returned contentType, then use files confirm-upload",
 	stdinField: "items",
 	inputSchema: folderUploadBatchInitInput,
 	outputSchema: z.any(),
@@ -321,7 +325,16 @@ export const foldersUploadBatch: ElnoraCommand<z.infer<typeof folderUploadBatchI
 				...(it.taskId ? { taskId: it.taskId } : {}),
 			};
 		});
-		return ctx.client.post("folder_upload_batch", { items }, { pathParams: { id: input.folderId } });
+		const answer = await ctx.client.post<{ items: { data?: object }[] }>(
+			"folder_upload_batch",
+			{ items },
+			{ pathParams: { id: input.folderId } },
+		);
+		// A failed item has no data.
+		const started = answer.items.map((item, i) =>
+			item.data ? { ...item, data: { ...item.data, contentType: items[i].contentType } } : item,
+		);
+		return { ...answer, items: started };
 	},
 	formatOutput: fmt,
 };

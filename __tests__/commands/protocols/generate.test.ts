@@ -69,3 +69,13 @@ test.each([
 	expect(output.text.err).toMatch(/may have (arrived|been created)/);
 	expect(output.text.err).not.toMatch(/Retry with|Try again/);
 });
+
+test("the commands that start a run say that it uses credits", () => {
+	for (const command of [protocolsGenerate, tasksCreate, tasksSend]) {
+		expect(command.description).toContain("uses credits");
+	}
+});
+
+test("generate says when a completed run was cut short or paused", () => {
+	expect(protocolsGenerate.description).toContain("unless metadata also has partial, stop_reason or run_pause");
+});

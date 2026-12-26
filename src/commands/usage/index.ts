@@ -393,9 +393,12 @@ export const usageViews: ElnoraCommand<z.infer<typeof emptyInputSchema>> = {
 	formatOutput: formatUnknown,
 };
 
+const VIEW_QUERY_HELP =
+	'Filters such as category, provider, item and member take a list: {"range":"this_month","by":"model","category":["research"]}';
+
 const createViewInputSchema = z.object({
 	name: z.string().min(1).describe("Saved view name"),
-	queryJson: z.string().optional().describe("JSON object containing the usage query to save"),
+	queryJson: z.string().optional().describe(`JSON object containing the usage query to save. ${VIEW_QUERY_HELP}`),
 	shared: z.boolean().optional().describe("Share the view with the organization"),
 	position: z.coerce.number().int().optional().describe("Pinned display position"),
 });
@@ -423,7 +426,7 @@ export const usageCreateView: ElnoraCommand<z.infer<typeof createViewInputSchema
 const updateViewInputSchema = z.object({
 	viewId: z.string().uuid().describe("Saved usage view ID"),
 	name: z.string().min(1).optional().describe("New saved view name"),
-	queryJson: z.string().optional().describe("Replacement JSON object containing the usage query"),
+	queryJson: z.string().optional().describe(`Replacement JSON object containing the usage query. ${VIEW_QUERY_HELP}`),
 	shared: z.boolean().optional().describe("Whether the view is shared with the organization"),
 	position: z.coerce.number().int().optional().describe("New pinned display position"),
 });

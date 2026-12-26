@@ -35,7 +35,7 @@ export const tasksCreate: ElnoraCommand<Input> = {
 	name: "tasks.create",
 	group: "tasks",
 	description:
-		"Create a new task. If --message is provided (requires tasks:write + messages:write), it is queued asynchronously; use --stream or --wait to await completion.",
+		"Create a new task. If --message is provided (requires tasks:write + messages:write), it starts an agent run, which uses credits, and is queued asynchronously; use --stream or --wait to await completion.",
 	stdinField: "message",
 	inputSchema,
 	outputSchema: z.any(),

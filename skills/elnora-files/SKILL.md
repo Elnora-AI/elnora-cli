@@ -59,7 +59,7 @@ $CLI --compact --fields "id,name" files list
 | `--page` | 1 | Page number |
 | `--page-size` | 50 | Results per page (max 200) |
 
-Response: `{"items":[...],"page":1,"pageSize":50,"totalCount":N,"truncated":false}`
+Response: `{"items":[...],"page":1,"pageSize":50,"totalCount":N,"truncated":false}`. The last page of a longer list has a `hint` instead of `totalCount`.
 
 `files list` reaches at most 200 files. With `"truncated":true` more files match than it can show: narrow it with `--q` or `--folder-id`, or use `folders files <FOLDER_ID>`, which pages through all files of one folder.
 
@@ -67,7 +67,7 @@ Response: `{"items":[...],"page":1,"pageSize":50,"totalCount":N,"truncated":fals
 
 ```bash
 $CLI --compact files search --q "gel" --limit 30
-$CLI --compact files search-attachments --q "gel"      # files attached to tasks
+$CLI --compact files search-attachments --q "gel"      # older task attachments
 ```
 
 ### Supported Formats
@@ -116,7 +116,6 @@ Writes the file byte for byte, for any format. The output rules are the same as 
 
 ```bash
 $CLI --compact files versions <FILE_ID>
-$CLI --compact files versions <FILE_ID> --page-size 10
 ```
 
 ### Get Version Content
@@ -193,7 +192,7 @@ $CLI --compact files upload-content --file-name "notes.md" --content "# Notes" -
 some-command | $CLI --compact files upload-content --file-name "log.txt" --content -
 ```
 
-`--encoding base64` takes binary content. This is the upload to use over MCP (`elnora_files_uploadContent`).
+`--encoding base64` takes binary content and refuses anything that is not base64. This is the upload to use over MCP (`elnora_files_uploadContent`).
 
 ### Upload Batch
 
@@ -337,7 +336,7 @@ $CLI --compact files access <FILE_ID>              # who has access, inherited a
 $CLI --compact files run <FILE_ID> <TASK_ID> --language Python
 ```
 
-Runs a Python, R or Shell file in the task's sandbox. `--language` is `Python`, `R` or `Shell`.
+Runs a Python, R or Shell file in the task's sandbox. Uses credits. `--language` is `Python`, `R` or `Shell`.
 
 ## MCP Tool Names
 

@@ -6,6 +6,7 @@ import type { ElnoraCommand } from "../../core/command.js";
 import { ElnoraError, ValidationError } from "../../lib/errors.js";
 import { contentTypeFor, extensionOf, isRejectedFormat, MAX_UPLOAD_BYTES } from "../../lib/formats.generated.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
+import { confirmUpload } from "../_shared/confirm-upload.js";
 import { bulkConcurrencyInput, bulkDryRunInput, formatBulkOutput, parseCsvValues, runBulk } from "./_shared.js";
 
 const inputSchema = z.object({
@@ -118,10 +119,7 @@ export const bulkFilesUpload: ElnoraCommand<Input> = {
 				}
 
 				await ctx.client.putPresignedBytes(presignedUrl, fileBuffer, contentType);
-				await ctx.client.post("file_upload_confirm", undefined, {
-					pathParams: { id: fileId },
-					queryParams: { versionId },
-				});
+				await confirmUpload(ctx, fileId, versionId);
 
 				return {
 					fileName,

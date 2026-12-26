@@ -49,3 +49,11 @@ test("every usage command with days or presets sends the time zone", async () =>
 	expect(calls).toHaveLength(names.length);
 	for (const [, options] of calls) expect(options.queryParams).toMatchObject({ tz: "Europe/Tallinn" });
 });
+
+test("the help of a saved view shows that a filter is a list", () => {
+	const help = registerUsageCommands().flatMap((command) =>
+		zodToCommanderOptions(command.inputSchema).filter((option) => option.flags.startsWith("--query-json ")),
+	);
+	expect(help).toHaveLength(2);
+	for (const option of help) expect(option.description).toContain('"category":["research"]');
+});

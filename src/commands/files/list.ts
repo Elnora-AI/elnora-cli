@@ -31,12 +31,20 @@ export const filesList: ElnoraCommand<Input> = {
 		const totalHeader = headers.get("x-total-count");
 		const truncatedHeader = headers.get("x-truncated");
 		if (totalHeader !== null || truncatedHeader !== null) {
+			const totalCount = totalHeader ? Number(totalHeader) : Array.isArray(data) ? data.length : 0;
+			const truncated = truncatedHeader === "true";
+			// Truncated on the last page: older files were never looked at, so there is no total.
+			const capped = truncated && input.page * input.pageSize >= totalCount;
 			return {
 				items: data,
 				page: input.page,
 				pageSize: input.pageSize,
-				totalCount: totalHeader ? Number(totalHeader) : Array.isArray(data) ? data.length : undefined,
-				truncated: truncatedHeader === "true",
+				...(capped
+					? {
+							hint: "Last page, but not all files: only the most recently changed ones were looked at. Narrow with q or folder-id, or use folders files.",
+						}
+					: { totalCount }),
+				truncated,
 			};
 		}
 		return data;

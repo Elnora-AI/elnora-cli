@@ -6,7 +6,7 @@ import type { OutputFormat } from "../../lib/output.js";
 const inputSchema = z.object({
 	taskId: z.string().uuid().describe("Task ID"),
 	title: z.string().min(1).optional().describe("New task title"),
-	status: z.string().optional().describe("New task status"),
+	status: z.enum(["active", "completed", "archived"]).optional().describe("New task status"),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -14,10 +14,10 @@ type Input = z.infer<typeof inputSchema>;
 export const tasksUpdate: ElnoraCommand<Input> = {
 	name: "tasks.update",
 	group: "tasks",
-	description: "Update an existing task",
+	description: "Update a task's title or status. Status archived stops the task's running agent",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true },
+	annotations: { destructiveHint: true, idempotentHint: true },
 
 	async execute(input, ctx) {
 		const { taskId, ...fields } = input;

@@ -4,6 +4,7 @@ import type { ElnoraCommand } from "../../core/command.js";
 import { ElnoraError, ValidationError } from "../../lib/errors.js";
 import { extractExtension, FORMAT_COUNT, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
 import type { OutputFormat } from "../../lib/output.js";
+import { confirmUpload } from "../_shared/confirm-upload.js";
 
 const fmt = (output: unknown, format: OutputFormat): string =>
 	format === "compact" ? JSON.stringify(output) : JSON.stringify(output, null, 2);
@@ -26,6 +27,20 @@ export const filesFormats: ElnoraCommand<z.infer<typeof formatsInput>> = {
 	formatOutput: fmt,
 };
 
+/** Buffer.from skips characters that are not base64, which would store a damaged file. */
+function decodeBase64(content: string): Buffer {
+	// A space inside a line is not a line break: the content is plain text, or a "+" got lost on the way.
+	const base64 = content
+		.replace(/^data:[^,]*;base64,/i, "")
+		.split(/[\r\n]+/)
+		.map((line) => line.trim())
+		.join("");
+	if (!/^[A-Za-z0-9+/_-]*={0,2}$/.test(base64) || base64.replace(/=+$/, "").length % 4 === 1) {
+		throw new ValidationError("content is not valid base64.");
+	}
+	return Buffer.from(base64, "base64");
+}
+
 const uploadContentInput = z.object({
 	fileName: z.string().min(1).max(255).describe("Filename with extension"),
 	content: z.string().min(1).describe("UTF-8 text or base64 content"),
@@ -47,8 +62,7 @@ export const filesUploadContent: ElnoraCommand<z.infer<typeof uploadContentInput
 		if (isHazardFilename(input.fileName)) {
 			throw new ValidationError(`File extension '${extractExtension(input.fileName)}' is blocked by hazard policy.`);
 		}
-		const bytes =
-			input.encoding === "base64" ? Buffer.from(input.content, "base64") : Buffer.from(input.content, "utf8");
+		const bytes = input.encoding === "base64" ? decodeBase64(input.content) : Buffer.from(input.content, "utf8");
 		if (bytes.byteLength === 0) throw new ValidationError("Content cannot be empty.");
 		const mime = input.contentType ?? guessMimeType(input.fileName);
 		const endpoint = input.folderId ? "folder_upload" : "file_upload";
@@ -74,10 +88,7 @@ export const filesUploadContent: ElnoraCommand<z.infer<typeof uploadContentInput
 		const uploadUrl = init.uploadUrl ?? init.url;
 		if (!fileId || !versionId || !uploadUrl) throw new ElnoraError("Upload initiation returned incomplete response.");
 		await ctx.client.putPresignedBytes(uploadUrl, bytes, mime);
-		const confirmed = await ctx.client.post("file_upload_confirm", undefined, {
-			pathParams: { id: fileId },
-			queryParams: { versionId },
-		});
+		const confirmed = await confirmUpload(ctx, fileId, versionId);
 		return {
 			fileId,
 			versionId,
@@ -217,7 +228,7 @@ export const filesCopy: ElnoraCommand<z.infer<typeof copyInput>> = {
 
 const nameSearchInput = z.object({
 	q: z.string().max(255).optional().describe("Filename substring"),
-	limit: z.number().int().min(1).max(100).default(30).describe("Max results"),
+	limit: z.number().int().min(1).max(50).default(30).describe("Max results (1-50)"),
 });
 
 export const filesSearch: ElnoraCommand<z.infer<typeof nameSearchInput>> = {
@@ -311,7 +322,8 @@ const runFileInput = z.object({
 export const filesRun: ElnoraCommand<z.infer<typeof runFileInput>> = {
 	name: "files.run",
 	group: "files",
-	description: "Execute a script/code file inside the task's sandbox (requires files:write + messages:write)",
+	description:
+		"Execute a script/code file inside the task's sandbox. Uses credits (requires files:write + messages:write)",
 	inputSchema: runFileInput,
 	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write", "messages:write"] },

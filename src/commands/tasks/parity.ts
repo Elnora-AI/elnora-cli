@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
+import { guessMimeType } from "../../lib/formats.generated.js";
 import type { OutputFormat } from "../../lib/output.js";
 
 const fmt = (output: unknown, format: OutputFormat): string =>
@@ -216,7 +217,13 @@ export const tasksRunLimits: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 const renderedUploadInput = z.object({
 	taskId: z.string().uuid().describe("Task UUID"),
 	fileName: z.string().min(1).max(255).describe("Deliverable filename"),
-	contentType: z.string().max(100).optional().describe("MIME content type"),
+	contentType: z
+		.string()
+		.max(100)
+		.optional()
+		.describe(
+			"MIME type (default: from the file name). A new version of an existing file takes this type too, so give it when the extension is unusual",
+		),
 	sizeBytes: z.number().int().min(1).max(104_857_600).optional().describe("File size in bytes"),
 	sourceFileId: z.string().uuid().optional().describe("Source markdown file UUID"),
 	sourceVersionId: z.string().uuid().optional().describe("Source markdown version UUID"),
@@ -226,19 +233,21 @@ const renderedUploadInput = z.object({
 export const tasksRenderedUpload: ElnoraCommand<z.infer<typeof renderedUploadInput>> = {
 	name: "tasks.renderedUpload",
 	group: "tasks",
-	description: "Initiate upload of a rendered deliverable file linked to a task",
+	description:
+		"Initiate upload of a rendered deliverable file linked to a task. PUT the bytes with the header Content-Type set to the returned contentType, then use tasks rendered-confirm",
 	inputSchema: renderedUploadInput,
 	outputSchema: z.any(),
 	rawFields: ["uploadUrl"],
 	annotations: { mcpScopes: ["tasks:write", "files:write"] },
 	async execute(input, ctx) {
-		const body: Record<string, unknown> = { fileName: input.fileName };
-		if (input.contentType) body.contentType = input.contentType;
+		const contentType = input.contentType ?? guessMimeType(input.fileName);
+		const body: Record<string, unknown> = { fileName: input.fileName, contentType };
 		if (input.sizeBytes !== undefined) body.sizeBytes = input.sizeBytes;
 		if (input.sourceFileId) body.sourceFileId = input.sourceFileId;
 		if (input.sourceVersionId) body.sourceVersionId = input.sourceVersionId;
 		if (input.folderId) body.folderId = input.folderId;
-		return ctx.client.post("task_rendered_upload", body, { pathParams: { id: input.taskId } });
+		const started = await ctx.client.post<object>("task_rendered_upload", body, { pathParams: { id: input.taskId } });
+		return { ...started, contentType };
 	},
 	formatOutput: fmt,
 };

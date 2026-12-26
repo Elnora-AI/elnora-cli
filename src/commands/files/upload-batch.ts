@@ -6,6 +6,7 @@ import { getExitCode, ValidationError } from "../../lib/errors.js";
 import { extractExtension, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
 import type { OutputFormat } from "../../lib/output.js";
+import { confirmUpload } from "../_shared/confirm-upload.js";
 
 const inputSchema = z.object({
 	filePaths: z.string().min(1).describe("Comma-separated local file paths to upload (max 50)"),
@@ -91,10 +92,7 @@ export const filesUploadBatch: ElnoraCommand<Input> = {
 					}
 
 					await ctx.client.putPresignedBytes(presignedUrl, fileBuffer, contentType);
-					await ctx.client.post("file_upload_confirm", undefined, {
-						pathParams: { id: fileId },
-						queryParams: { versionId },
-					});
+					await confirmUpload(ctx, fileId, versionId);
 
 					results[idx] = {
 						fileName,

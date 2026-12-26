@@ -22,6 +22,8 @@ import {
 	filesEdit,
 	filesOfficeText,
 	filesRun,
+	filesSearch,
+	filesSearchAttachments,
 	filesUploadContent,
 } from "../../../src/commands/files/parity.js";
 import { filesPromote } from "../../../src/commands/files/promote.js";
@@ -115,6 +117,16 @@ describe("files.list", () => {
 			queryParams: { q: "sample", folderId: FOLDER_ID, page: 1, pageSize: 50 },
 		});
 		expect(res).toMatchObject({ totalCount: 12, truncated: false, page: 1, pageSize: 50 });
+	});
+
+	test("the last page of a list the platform cut off has a hint, not a total", async () => {
+		const headers = new Headers({ "x-total-count": "3", "x-truncated": "true" });
+		const list = (pageSize: number) =>
+			filesList.execute({ page: 1, pageSize }, mockContext({ getResult: [{ id: FILE_ID }], getHeaders: headers }));
+		expect(await list(2)).toMatchObject({ totalCount: 3, truncated: true });
+		const last = await list(50);
+		expect(last).toMatchObject({ truncated: true, hint: expect.stringContaining("not all files") });
+		expect(last).not.toHaveProperty("totalCount");
 	});
 });
 
@@ -325,6 +337,44 @@ describe("files.uploadBatch", () => {
 			filePaths: "/tmp/a.txt,/tmp/b.txt",
 		});
 	});
+});
+
+// ---------------------------------------------------------------------------
+// files.uploadContent and the file name searches
+// ---------------------------------------------------------------------------
+
+describe("files.uploadContent", () => {
+	async function upload(content: string) {
+		const ctx = mockContext({
+			postResult: { fileId: FILE_ID, versionId: VERSION_ID, uploadUrl: "https://bucket.s3.amazonaws.com/up" },
+		});
+		const put = vi.fn();
+		Object.assign(ctx.client, { putPresignedBytes: put });
+		const input = filesUploadContent.inputSchema.parse({ fileName: "a.pdf", content, encoding: "base64" });
+		await filesUploadContent.execute(input, ctx);
+		return String(put.mock.calls[0][1]);
+	}
+
+	test.each([
+		["plain", "JVBERi0xLjQ="],
+		["with line breaks", "JVBE\n  Ri0x\r\nLjQ=\n"],
+		["as a data: address", "data:application/pdf;base64,JVBERi0xLjQ="],
+	])("stores base64 %s", async (_name, content) => {
+		expect(await upload(content)).toBe("%PDF-1.4");
+	});
+
+	test.each(["This is not base64, it is text!", "hello world this is my protocol", "JVBERi0xL"])(
+		"refuses %s",
+		async (content) => {
+			await expect(upload(content)).rejects.toThrow("not valid base64");
+		},
+	);
+});
+
+test("both file name searches take at most the 50 results the platform gives", () => {
+	for (const command of [filesSearch, filesSearchAttachments]) {
+		expect([50, 51].map((limit) => command.inputSchema.safeParse({ limit }).success)).toEqual([true, false]);
+	}
 });
 
 // ---------------------------------------------------------------------------
@@ -712,14 +762,13 @@ describe("files.versions", () => {
 		expect(filesVersions.annotations?.readOnlyHint).toBe(true);
 	});
 
-	test("calls GET /files/{id}/versions with pagination", async () => {
-		const ctx = mockContext({ getResult: { items: [], total: 0 } });
-		const result = await filesVersions.execute({ fileId: FILE_ID, page: 1, pageSize: 10 }, ctx);
-		expect(ctx.client.get).toHaveBeenCalledWith("file_versions", {
-			pathParams: { id: FILE_ID },
-			queryParams: { page: 1, pageSize: 10 },
-		});
-		expect(result).toEqual({ items: [], total: 0 });
+	test("calls GET /files/{id}/versions, which has no pages", async () => {
+		const ctx = mockContext({ getResult: [{ id: VERSION_ID }] });
+		// The page options of earlier versions are still accepted.
+		const input = filesVersions.inputSchema.parse({ fileId: FILE_ID, page: 2, pageSize: 10 });
+		const result = await filesVersions.execute(input, ctx);
+		expect(ctx.client.get).toHaveBeenCalledWith("file_versions", { pathParams: { id: FILE_ID } });
+		expect(result).toEqual([{ id: VERSION_ID }]);
 	});
 });
 
@@ -1003,6 +1052,10 @@ describe("files.shares", () => {
 
 describe("files.run", () => {
 	const TASK_ID = "f6a7b8c9-d0e1-4f2a-8b3c-4d5e6f7a8b9c";
+
+	test("says that it uses credits", () => {
+		expect(filesRun.description).toContain("Uses credits");
+	});
 
 	test("documents supported script languages", () => {
 		expect(filesRun.inputSchema.shape.language.description).toBe("Script language (Python, R, or Shell)");

@@ -490,6 +490,13 @@ describe("tasks.update", () => {
 		await expect(tasksUpdate.execute({ taskId: TASK_ID }, ctx)).rejects.toThrow(ValidationError);
 	});
 
+	test("refuses a status the platform would ignore, and says that archived stops the run", () => {
+		const accepts = (status: string) => tasksUpdate.inputSchema.safeParse({ taskId: TASK_ID, status }).success;
+		expect(["active", "completed", "archived", "done"].map(accepts)).toEqual([true, true, true, false]);
+		expect(tasksUpdate.description).toContain("archived stops the task's running agent");
+		expect(tasksUpdate.annotations?.destructiveHint).toBe(true);
+	});
+
 	test("calls PUT /tasks/{id} with title", async () => {
 		const ctx = mockContext({ putResult: { id: TASK_ID, title: "Updated" } });
 		const result = await tasksUpdate.execute({ taskId: TASK_ID, title: "Updated" }, ctx);
@@ -561,6 +568,10 @@ describe("tasks.unarchive", () => {
 });
 
 describe("tasks.attachments", () => {
+	test("says where a task's current files are", () => {
+		expect(tasksAttachments.description).toContain("tasks get, field fileReferences");
+	});
+
 	test("is read-only and GETs the attachments list", async () => {
 		expect(tasksAttachments.annotations?.readOnlyHint).toBe(true);
 		const ctx = mockContext({ getResult: [] });

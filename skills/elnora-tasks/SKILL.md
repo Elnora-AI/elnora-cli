@@ -236,7 +236,7 @@ $CLI --compact tasks update <TASK_ID> --title "Updated title"
 $CLI --compact tasks update <TASK_ID> --status completed
 ```
 
-Must provide at least one of `--title` or `--status`. `--status` is `active`, `completed` or `archived`.
+Must provide at least one of `--title` or `--status`. `--status` is `active`, `completed` or `archived`. `archived` stops the run.
 
 ### Archive / Unarchive Task
 
@@ -251,8 +251,10 @@ Archive is destructive-ish (hides the task and stops its run) — confirm with u
 
 ### Task Attachments
 
+These are a task's older attachments. Its current input and output files are in `tasks get`, field `fileReferences`.
+
 ```bash
-$CLI --compact tasks attachments <TASK_ID>                        # list attached files
+$CLI --compact tasks attachments <TASK_ID>                        # list older attachments
 $CLI tasks attachment-content <TASK_ID> <ATTACHMENT_ID>            # print one attachment
 $CLI --compact tasks attachment-content <TASK_ID> <ATTACHMENT_ID> --output-file ./data.xlsx  # save it
 $CLI --compact tasks delete-attachment <TASK_ID> <ATTACHMENT_ID>   # remove it (confirm with user)

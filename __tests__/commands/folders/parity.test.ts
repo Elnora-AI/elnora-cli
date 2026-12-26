@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { buildProgram } from "../../../src/adapters/cli.js";
-import { foldersCopy, foldersTree, foldersUpload } from "../../../src/commands/folders/parity.js";
+import { foldersCopy, foldersTree, foldersUpload, foldersUploadBatch } from "../../../src/commands/folders/parity.js";
+import { tasksRenderedUpload } from "../../../src/commands/tasks/parity.js";
 import { buildRegistry } from "../../../src/core/build-registry.js";
 import type { CommandContext } from "../../../src/core/command.js";
 import { captureOutput, fakePlatform } from "../fake-platform.js";
@@ -63,8 +64,10 @@ describe("folder commands take the same field names as the hosted server", () =>
 	});
 });
 
-describe("a command that starts an upload returns an address that works", () => {
+describe("a command that starts an upload returns an address that works, and the type it is signed for", () => {
 	const uploadUrl = "https://bucket.s3.amazonaws.com/new-file?X-Amz-Credential=made-up&X-Amz-Signature=0123abcd";
+	const started = { fileId: "f1", versionId: "v1", uploadUrl };
+	const failedItem = { status: "failed", fileName: "b.csv", error: "refused" };
 
 	afterEach(() => {
 		vi.restoreAllMocks();
@@ -77,16 +80,25 @@ describe("a command that starts an upload returns an address that works", () => 
 			"folders upload",
 			[FOLDER_ID, "--file-name", "notes.md", "--file-size-bytes", "12"],
 			`POST /folders/${FOLDER_ID}/files/upload`,
+			started,
+			{ ...started, contentType: "text/markdown" },
 		],
 		[
 			"folders upload-batch",
-			[FOLDER_ID, "--items", '[{"fileName":"notes.md","fileSizeBytes":12}]'],
+			[FOLDER_ID, "--items", '[{"fileName":"notes.md","fileSizeBytes":12},{"fileName":"b.csv","fileSizeBytes":12}]'],
 			`POST /folders/${FOLDER_ID}/files/upload/batch`,
+			{ items: [{ status: "success", data: started }, failedItem] },
+			{ items: [{ status: "success", data: { ...started, contentType: "text/markdown" } }, failedItem] },
 		],
-		["tasks rendered-upload", [TASK_ID, "--file-name", "notes.pdf"], `POST /tasks/${TASK_ID}/files/rendered`],
-	])("%s", async (command, args, route) => {
-		const answer = { fileId: "f1", versionId: "v1", uploadUrl };
-		fakePlatform({ [route]: answer });
+		[
+			"tasks rendered-upload",
+			[TASK_ID, "--file-name", "notes.pdf"],
+			`POST /tasks/${TASK_ID}/files/rendered`,
+			started,
+			{ ...started, contentType: "application/pdf" },
+		],
+	])("%s", async (command, args, route, answer, printed) => {
+		const platform = fakePlatform({ [route]: answer });
 		const output = captureOutput();
 		try {
 			const argv = ["node", "elnora", ...command.split(" "), ...args, "--compact"];
@@ -94,6 +106,15 @@ describe("a command that starts an upload returns an address that works", () => 
 		} finally {
 			output.restore();
 		}
-		expect(JSON.parse(output.text.out)).toEqual(answer);
+		expect(JSON.parse(output.text.out)).toEqual(printed);
+		const [{ body }] = platform.requests;
+		const { contentType } = ((body.items as object[] | undefined)?.[0] ?? body) as { contentType?: string };
+		expect(contentType).toBe(command === "tasks rendered-upload" ? "application/pdf" : "text/markdown");
+	});
+
+	test("the descriptions name the header the storage checks", () => {
+		for (const command of [foldersUpload, foldersUploadBatch, tasksRenderedUpload]) {
+			expect(command.description).toContain("with the header Content-Type set to the returned contentType");
+		}
 	});
 });

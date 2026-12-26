@@ -11,7 +11,8 @@ type Input = z.infer<typeof inputSchema>;
 export const tasksAttachments: ElnoraCommand<Input> = {
 	name: "tasks.attachments",
 	group: "tasks",
-	description: "List the files attached to a task",
+	description:
+		"List a task's older attachments. Its current input and output files are in tasks get, field fileReferences",
 	inputSchema,
 	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },

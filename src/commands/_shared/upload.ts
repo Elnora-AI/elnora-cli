@@ -23,7 +23,9 @@ export async function sendUpload(
 	const { versionId } = started;
 	const uploadUrl = started.uploadUrl ?? started.url;
 	if (!fileId || !versionId || !uploadUrl) {
-		throw new ElnoraError("Upload initiation returned an incomplete response (missing fileId/versionId/uploadUrl).");
+		throw new ElnoraError(
+			`The platform did not start the upload of '${fileName}' (missing fileId, versionId or uploadUrl).`,
+		);
 	}
 	await client.putPresignedBytes(uploadUrl, bytes, contentType);
 	return { fileId, versionId };

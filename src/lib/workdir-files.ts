@@ -1,7 +1,7 @@
 /** Which files of a local folder may be uploaded, and under which names. */
 
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { basename, join, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import { ValidationError } from "./errors.js";
 import { isHazardFilename, MAX_UPLOAD_BYTES } from "./formats.js";
 import { assertNoSymlinkSegments } from "./fs-safe.js";
@@ -28,6 +28,8 @@ const SENSITIVE_FILE_EXTENSIONS = new Set([
 	".key",
 	".p12",
 	".pfx",
+	".p8",
+	".ppk",
 	".jks",
 	".keystore",
 	".kdbx",
@@ -42,6 +44,10 @@ const SENSITIVE_EXACT_NAMES = new Set([
 	"_netrc",
 	"htpasswd",
 	"shadow",
+	"adc.json",
+	"pgpass.conf",
+	"rclone.conf",
+	"rootkey.csv",
 	"master.key",
 	"sa-key.json",
 	"sa_key.json",
@@ -92,6 +98,10 @@ const SENSITIVE_WORD_RE = /(?:secrets?|token|credentials?|apikey|passwords?|pass
 /** `tokens` alone can be data (`tokens.csv`), but not after one of these words. */
 const TOKEN_KINDS = new Set(["access", "api", "auth", "id", "oauth", "refresh"]);
 
+/** `key` alone can be data (`key_genes.csv`), but not after one of these words. */
+const KEY_KINDS = new Set(["access", "api", "private", "sa"]);
+const SSH_KEY_TYPES = new Set(["rsa", "ed25519", "ecdsa", "dsa"]);
+
 /**
  * Explicit denylist for sensitive credential, key, and configuration files when
  * scanning a local directory via `--workdir`.
@@ -125,9 +135,9 @@ export function isSensitiveWorkdirFile(fileName: string): boolean {
 	for (let i = 0; i < segments.length; i++) {
 		if (SENSITIVE_WORD_RE.test(segments[i])) return true;
 		if (TOKEN_KINDS.has(segments[i]) && segments[i + 1] === "tokens") return true;
-		if (segments[i] === "api" && segments[i + 1] === "key") return true;
-		if (segments[i] === "private" && segments[i + 1] === "key") return true;
-		if (segments[i] === "sa" && segments[i + 1] === "key") return true;
+		if (KEY_KINDS.has(segments[i]) && /^keys?$/.test(segments[i + 1] ?? "")) return true;
+		if (segments[i] === "id" && SSH_KEY_TYPES.has(segments[i + 1])) return true;
+		if (segments[i] === "adminsdk") return true;
 		if (segments[i] === "service" && segments[i + 1] === "account") return true;
 	}
 	return false;
@@ -176,7 +186,7 @@ export function collectFilesFromDir(dir: string, opts?: CollectWorkdirOptions): 
 			if (st.isSymbolicLink()) continue;
 
 			if (st.isDirectory()) {
-				if (lowerName === "gcloud" && /^\.?config$/i.test(basename(cur))) {
+				if (lowerName === "gcloud") {
 					opts?.onSkip?.(relative(realRoot, full), "secret");
 					continue;
 				}

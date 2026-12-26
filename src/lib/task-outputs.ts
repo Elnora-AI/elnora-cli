@@ -52,7 +52,7 @@ export interface DownloadOutputsOptions {
 	maxTotalBytes?: number;
 }
 
-export const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:\.|$)/i;
+export const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i;
 export const DANGEROUS_OUTPUT_NAMES = new Set(["desktop.ini", "autorun.inf"]);
 export const UNICODE_BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 

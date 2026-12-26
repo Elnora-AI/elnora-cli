@@ -1009,6 +1009,12 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 			"openai_api_key_old.txt",
 			"my-private-key-backup.txt",
 			"gcp-sa-key.json",
+			"adc.json",
+			"alice_accessKeys.csv",
+			"rootkey.csv",
+			"AuthKey_X1.p8",
+			"backup_id_rsa",
+			"lab-firebase-adminsdk-1.json",
 		];
 		for (const name of blocked) {
 			expect(isSensitiveWorkdirFile(name), `expected ${name} to be blocked`).toBe(true);
@@ -1027,6 +1033,8 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 			"TokenizerConfig.json",
 			"secretome (1).csv",
 			"tokens.csv",
+			"key_genes.csv",
+			"sample_id_rna.csv",
 		];
 		for (const name of allowed) {
 			expect(isSensitiveWorkdirFile(name), `expected ${name} to be allowed`).toBe(false);
@@ -1270,6 +1278,8 @@ describe("output filename validation and downloadTaskOutputs", () => {
 			"CON.txt",
 			"COM¹.txt",
 			"NUL",
+			"NUL .csv",
+			"CONOUT$.txt",
 			"mark\u061C.txt",
 			"autorun.inf",
 			"desktop.ini",

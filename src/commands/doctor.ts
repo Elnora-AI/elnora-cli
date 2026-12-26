@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
+import { attachGlobalOptions, resolveGlobalOptions } from "../adapters/cli.js";
 import { ElnoraApiClient } from "../lib/client.js";
 import { AI_SERVER_URL, MCP_URL, VERSION } from "../lib/config.js";
 import { detectAllInstalls, uninstallCommandFor } from "../lib/install-discovery.js";
@@ -18,14 +19,13 @@ interface CheckResult {
 	msg: string;
 }
 
-const EXPECTED_SKILLS = [
+export const EXPECTED_SKILLS = [
 	"elnora-admin",
 	"elnora-agent",
 	"elnora-files",
 	"elnora-folders",
 	"elnora-orgs",
 	"elnora-platform",
-	"elnora-projects",
 	"elnora-review",
 	"elnora-search",
 	"elnora-tasks",
@@ -54,13 +54,14 @@ async function checkApiReachable(): Promise<CheckResult> {
 	return { status: "fail", msg: `API unreachable       platform.elnora.ai (HTTP ${res.status})` };
 }
 
-async function checkAuthenticated(): Promise<CheckResult> {
-	const key = resolveApiKey();
+async function checkAuthenticated(profile: string): Promise<CheckResult> {
+	const key = resolveApiKey(profile);
 	const client = new ElnoraApiClient(key);
 	const count = await probeOrganizationCount(client);
+	const envName = ["ELNORA_API_KEY", "ELNORA_MCP_API_KEY"].find((name) => process.env[name] === key);
 	return {
 		status: "pass",
-		msg: `Authenticated         profile: default (${count} organization${count === 1 ? "" : "s"} accessible)`,
+		msg: `Authenticated         ${envName ? `key: ${envName}` : `profile: ${profile}`} (${count} organization${count === 1 ? "" : "s"} accessible)`,
 	};
 }
 
@@ -303,7 +304,7 @@ function checkPluginVersion(): CheckResult {
 		}
 		return {
 			status: "warn",
-			msg: `Plugin version         v${pluginVersion} (CLI is v${VERSION}) — restart Claude Code to refresh`,
+			msg: `Plugin version         v${pluginVersion} (CLI is v${VERSION}) — update the plugin, then restart Claude Code`,
 		};
 	} catch (e) {
 		return {
@@ -340,10 +341,11 @@ async function checkMcpReachable(): Promise<CheckResult> {
 // -----------------------------------------------------------------------------
 
 export function addDoctorCommand(program: Command): void {
-	program
+	const doctorCmd = program
 		.command("doctor")
 		.description("Check Elnora CLI configuration and connectivity")
-		.action(async () => {
+		.action(async (_opts, cmd: Command) => {
+			const profile = resolveGlobalOptions(cmd).profile ?? "default";
 			const color = isColorEnabled();
 			const ok = (msg: string) => (color ? `  ${pc.green("✓")} ${msg}` : `  ✓ ${msg}`);
 			const fail = (msg: string) => (color ? `  ${pc.red("✗")} ${msg}` : `  ✗ ${msg}`);
@@ -397,7 +399,7 @@ export function addDoctorCommand(program: Command): void {
 			console.error(section("CLI"));
 			const cliChecks = [
 				await runCheck(() => checkApiReachable()),
-				await runCheck(() => checkAuthenticated()),
+				await runCheck(() => checkAuthenticated(profile)),
 				await runCheck(() => checkVersionCurrent()),
 				await runCheck(() => checkConfigPermissions()),
 				await runCheck(() => checkAiServerReachable()),
@@ -433,6 +435,7 @@ export function addDoctorCommand(program: Command): void {
 			console.error("");
 
 			// ------ Summary ------
+			if (failed > 0) process.exitCode = 1;
 			// Report passed / skipped / warnings / failed separately so the score
 			// reflects what was actually verified and stays consistent across
 			// platforms (skips no longer masquerade as passes).
@@ -447,4 +450,5 @@ export function addDoctorCommand(program: Command): void {
 				if (failed > 0 && !existsSync(PROFILES_FILE)) console.error("\nRun: elnora auth login");
 			}
 		});
+	attachGlobalOptions(doctorCmd);
 }

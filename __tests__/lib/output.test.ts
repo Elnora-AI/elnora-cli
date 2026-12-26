@@ -65,6 +65,19 @@ describe("formatOutput", () => {
 		expect(result).toContain('"foo, bar"');
 	});
 
+	test("csv format neutralizes spreadsheet formulas", () => {
+		const result = formatOutput(
+			[{ "=heading": "=1+1", label: "+label", reference: "@name", version: "-draft", count: -2 }],
+			{ format: "csv" },
+		);
+		expect(result).toBe("'=heading,label,reference,version,count\n'=1+1,'+label,'@name,'-draft,-2");
+	});
+
+	test("csv format neutralizes leading tabs and quotes carriage returns", () => {
+		const result = formatOutput([{ tab: "\ttext", cr: "\rtext" }], { format: "csv" });
+		expect(result).toBe("tab,cr\n'\ttext,\"'\rtext\"");
+	});
+
 	test("csv format handles items wrapper", () => {
 		const result = formatOutput({ items: [{ id: "1" }], total: 1 }, { format: "csv" });
 		expect(result).toContain("id");
@@ -80,6 +93,15 @@ describe("formatOutput", () => {
 		expect(parsed.id).toBe("1");
 		expect(parsed.name).toBe("Test");
 		expect(parsed.secret).toBeUndefined();
+	});
+
+	test("a raw field stays as it is at any depth, and the rest is still scrubbed", () => {
+		const uploadUrl = "https://bucket.s3.amazonaws.com/k?X-Amz-Signature=0123abcd";
+		const data = { items: [{ uploadUrl, note: uploadUrl }] };
+		const options = { format: "json" as const, compact: true, rawFields: ["uploadUrl"] };
+		expect(JSON.parse(formatOutput(data, options))).toEqual({
+			items: [{ uploadUrl, note: "https://bucket.s3.amazonaws.com/k?[REDACTED]" }],
+		});
 	});
 
 	test("scrubs credentials in output", () => {
@@ -108,6 +130,12 @@ describe("table format", () => {
 		expect(lines[1]).toMatch(/^-+\s+-+$/);
 		expect(lines[2]).toContain("Alpha");
 		expect(lines[3]).toContain("Beta");
+	});
+
+	test("table format removes terminal control characters", () => {
+		const data = { items: [{ "na\u001bme": "Al\u0007p\u009bha" }], "pa\u007fge": "1\r" };
+		expect(formatOutput(data, { format: "table" })).toBe("name\n-----\nAlpha\n\npage=1");
+		expect(formatOutput(data, { format: "json" })).toBe(JSON.stringify(data, null, 2));
 	});
 
 	test("renders an items wrapper as a table with a metadata footer", () => {
@@ -186,9 +214,34 @@ describe("markdown format", () => {
 		expect(result).toContain("a\\\\b\\|c");
 	});
 
+	test("markdown cells and keys hold no escape codes", () => {
+		const row = { "na\u001bme": "Al\u001b]52;c;aGk=\u0007pha\r\nBe\u009bta" };
+		expect(formatOutput({ items: [row], "pa\u007fge": "1\u001b" }, { format: "markdown" })).toBe(
+			"| name |\n| --- |\n| Al]52;c;aGk=pha Beta |\n\n_page: 1_",
+		);
+		expect(formatOutput(row, { format: "markdown" })).toBe("**name:** Al]52;c;aGk=pha Beta");
+	});
+
+	test("a markdown string loses escape codes and keeps its lines", () => {
+		expect(formatOutput("# Title\u001b[2J\n\tstep\u0007 1\n", { format: "markdown" })).toBe("# Title[2J\n\tstep 1\n");
+	});
+
 	test("empty list → italic No results", () => {
 		expect(formatOutput([], { format: "markdown" })).toBe("_No results._");
 	});
+});
+
+test.each(["table", "csv", "markdown"] as const)(
+	"%s output keeps prose that only looks like a credential",
+	(format) => {
+		const text = formatOutput([{ id: 1, content: "Marketing authorization: EMA" }], { format });
+		expect(text).toContain("Marketing authorization: EMA");
+	},
+);
+
+test("CSV shows a nested value as JSON", () => {
+	const rows = [{ id: 1, member: { id: 7, name: "Ana" }, note: null }];
+	expect(formatOutput(rows, { format: "csv" }).trim()).toBe('id,member,note\n1,"{""id"":7,""name"":""Ana""}",');
 });
 
 describe("table hyperlinks (single-object view)", () => {

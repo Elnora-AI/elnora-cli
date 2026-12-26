@@ -3,14 +3,67 @@
  *
  * Design: status (thinking, tools) → stderr, content (tokens) → stdout.
  * This makes streaming pipeable: elnora tasks send ... --stream > response.txt
+ *
+ * The platform can withdraw a draft. A terminal shows the reply while it is written, line by line with
+ * `scrubLineBuffered`, and the corrected text on a new line; a pipe or file gets only the final text,
+ * from finish().
  */
 
 import pc from "picocolors";
+import { sanitizeErrorMessage, scrub } from "./errors.js";
 import type { StreamEvent } from "./stream.js";
-import { isColorEnabled } from "./tty.js";
+import { isColorEnabled, isTTY, stripControlChars } from "./tty.js";
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_INTERVAL_MS = 80;
+
+const PEM_BEGIN_LINE_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+const PEM_END_LINE_RE = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+/** Complete line ending in a secret key label whose value may arrive on the next line. */
+const MULTILINE_SECRET_KEY_LINE_RE =
+	/(?<![A-Za-z0-9_.-])["']?(?:[A-Za-z0-9_.-]{0,64}(?:api[_-]?key|apikey|service[_-]?key|secret[_-]?(?:access[_-]?)?key(?:[_-]?base)?|access[_-]?key[_-]?id|(?:private|signing|encryption)[_-]?key|password|passwd|passphrase|secret|token)|authorization|set-cookie|cookie|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|signature)["']?\s*[:=]\s*(?:(?:Bearer|Basic)\s*)?$/i;
+
+/**
+ * Return the largest complete-line prefix of `pending` that is safe to scrub and flush now.
+ * Holds back an unclosed PEM private key block or a trailing secret key label (`password:\n`)
+ * so header/key context stays attached when the following lines arrive or on mid-secret EOF.
+ */
+function safeFlushCutoff(pending: string): number {
+	const lastNewline = pending.lastIndexOf("\n") + 1;
+	if (lastNewline === 0) return 0;
+
+	let openPemStart: number | null = null;
+	let lastNonEmptyStart = -1;
+	let lastNonEmptyLine = "";
+	let pos = 0;
+
+	while (pos < lastNewline) {
+		const nl = pending.indexOf("\n", pos);
+		const lineEnd = nl === -1 || nl >= lastNewline ? lastNewline : nl + 1;
+		const line = pending.slice(pos, lineEnd).replace(/[\r\n]+$/, "");
+
+		if (openPemStart === null) {
+			if (line.includes("PRIVATE KEY") && PEM_BEGIN_LINE_RE.test(line)) {
+				openPemStart = pos;
+			}
+		} else if (line.includes("PRIVATE KEY") && PEM_END_LINE_RE.test(line)) {
+			openPemStart = null;
+		}
+
+		if (line.trim().length > 0) {
+			lastNonEmptyStart = pos;
+			lastNonEmptyLine = line;
+		}
+
+		pos = lineEnd;
+	}
+
+	if (openPemStart !== null) return openPemStart;
+	if (lastNonEmptyStart !== -1 && MULTILINE_SECRET_KEY_LINE_RE.test(lastNonEmptyLine)) {
+		return lastNonEmptyStart;
+	}
+	return lastNewline;
+}
 
 export class StreamRenderer {
 	private spinnerInterval: ReturnType<typeof setInterval> | null = null;
@@ -18,10 +71,26 @@ export class StreamRenderer {
 	private currentLabel = "";
 	private useColor: boolean;
 	private quiet: boolean;
+	/** Print tokens as they come (stdout is a terminal). */
+	private live: boolean;
+	/** Print only whole lines while the reply is written: a secret can arrive in several tokens. */
+	private scrubLineBuffered: boolean;
+	/** The reply so far. */
+	private reply = "";
+	/** The part of the reply that is on stdout. */
+	private printed = "";
+	private lineEnded = false;
 
-	constructor(opts?: { quiet?: boolean }) {
+	constructor(opts?: { quiet?: boolean; scrubLineBuffered?: boolean }) {
 		this.useColor = isColorEnabled();
+		this.live = isTTY();
 		this.quiet = opts?.quiet ?? false;
+		this.scrubLineBuffered = opts?.scrubLineBuffered ?? false;
+	}
+
+	/** The reply as the stream told it so far. */
+	get text(): string {
+		return this.reply;
 	}
 
 	renderEvent(event: StreamEvent): void {
@@ -30,9 +99,11 @@ export class StreamRenderer {
 				this.startSpinner((event as { content: string }).content);
 				break;
 
-			case "tool_start":
-				this.startSpinner(`Using ${(event as { tool: string }).tool}…`);
+			case "tool_start": {
+				const ev = event as { label?: string; tool: string };
+				this.startSpinner(ev.label?.trim() ? ev.label : `Using ${ev.tool}…`);
 				break;
+			}
 
 			case "tool_end":
 				this.stopSpinner();
@@ -42,20 +113,31 @@ export class StreamRenderer {
 				this.startSpinner((event as { content: string }).content);
 				break;
 
-			case "token":
+			case "token": {
 				this.stopSpinner();
-				process.stdout.write((event as { content: string }).content);
+				this.reply = event.replace ? event.content : this.reply + event.content;
+				if (this.live) this.printReply(!this.scrubLineBuffered);
 				break;
+			}
 
 			case "completed":
+			case "done":
+			case "awaiting_input":
+			case "awaiting_approval":
+			case "ask_user":
+			case "approval_required":
 				this.stopSpinner();
-				process.stdout.write("\n");
+				if (event.content) this.reply = event.content;
+				if (this.live) {
+					this.printReply();
+					this.endLine();
+				}
 				break;
 
 			case "error":
 				this.stopSpinner();
 				process.stderr.write(
-					`\n${this.useColor ? pc.red("Error:") : "Error:"} ${(event as { content: string }).content}\n`,
+					`\n${this.useColor ? pc.red("Error:") : "Error:"} ${sanitizeErrorMessage(event.content)}\n`,
 				);
 				break;
 
@@ -66,17 +148,56 @@ export class StreamRenderer {
 		}
 	}
 
+	/** Print what is still missing. The saved reply wins: the platform adds notices after the last token. */
+	finish(finalText?: string): void {
+		this.stopSpinner();
+		if (finalText) this.reply = finalText;
+		this.printReply();
+		if (this.reply) this.endLine();
+	}
+
+	/** Stop without a saved reply. A terminal still gets the line that was open. */
+	close(): void {
+		this.stopSpinner();
+		if (this.live) this.printReply();
+	}
+
+	private printReply(withOpenLine = true): void {
+		let ready: string;
+		if (withOpenLine) {
+			ready = this.reply;
+		} else if (this.reply.startsWith(this.printed)) {
+			const pending = this.reply.slice(this.printed.length);
+			ready = this.reply.slice(0, this.printed.length + safeFlushCutoff(pending));
+		} else {
+			ready = this.reply.slice(0, safeFlushCutoff(this.reply));
+		}
+		if (ready === this.printed) return;
+		const continues = ready.startsWith(this.printed);
+		if (!continues) this.endLine();
+		const missing = continues ? ready.slice(this.printed.length) : ready;
+		this.printed = ready;
+		if (!missing) return;
+		process.stdout.write(scrub(stripControlChars(missing, true), { isContent: true }));
+		this.lineEnded = false;
+	}
+
+	private endLine(): void {
+		if (!this.lineEnded) process.stdout.write("\n");
+		this.lineEnded = true;
+	}
+
 	private startSpinner(label: string): void {
 		// --quiet suppresses progress chrome; tokens (stdout) and errors still show.
 		if (this.quiet) return;
 
 		this.stopSpinner();
-		this.currentLabel = label;
+		this.currentLabel = scrub(stripControlChars(label));
 		this.spinnerFrame = 0;
 
 		// Only animate in TTY
 		if (!process.stderr.isTTY) {
-			process.stderr.write(`  ${label}\n`);
+			process.stderr.write(`  ${this.currentLabel}\n`);
 			return;
 		}
 

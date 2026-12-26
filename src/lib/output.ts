@@ -5,7 +5,7 @@
  */
 
 import { scrubData } from "./errors.js";
-import { hasControlChar, hyperlink } from "./tty.js";
+import { hasControlChar, hyperlink, stripControlChars } from "./tty.js";
 
 export type OutputFormat = "json" | "csv" | "compact" | "table" | "markdown";
 
@@ -13,6 +13,8 @@ export interface OutputOptions {
 	format: OutputFormat;
 	compact?: boolean;
 	fields?: string[];
+	/** See `rawFields` of ElnoraCommand. */
+	rawFields?: readonly string[];
 }
 
 export function filterFields(data: unknown, fields: string[]): unknown {
@@ -63,10 +65,13 @@ function toCsv(rows: Record<string, unknown>[]): string {
 		}
 	}
 	const csvEscape = (v: unknown): string => {
-		const s = String(v ?? "");
-		return s.includes(",") || s.includes('"') || s.includes("\n") ? `"${s.replace(/"/g, '""')}"` : s;
+		const raw = cellString(v);
+		const s = typeof v !== "number" && /^[=+\-@\t\r\n]/.test(raw) ? `'${raw}` : raw;
+		return s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")
+			? `"${s.replace(/"/g, '""')}"`
+			: s;
 	};
-	const lines = [keys.join(",")];
+	const lines = [keys.map(csvEscape).join(",")];
 	for (const row of rows) {
 		lines.push(keys.map((k) => csvEscape(row[k])).join(","));
 	}
@@ -96,7 +101,7 @@ function cellString(value: unknown): string {
 
 /** Collapse newlines and clip overly long cells so terminal tables stay readable. */
 function clipCell(value: unknown, max = MAX_CELL_WIDTH): string {
-	const oneLine = cellString(value).replace(/\r?\n/g, " ");
+	const oneLine = stripControlChars(cellString(value).replace(/\r?\n/g, " "));
 	return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
 }
 
@@ -162,11 +167,10 @@ function listMeta(data: unknown): [string, unknown][] {
 
 /** Aligned plain-text table (lists) or key/value block (single object). */
 function toTable(data: unknown): string {
-	// Raw text passthrough (e.g. file content) — never box terminal-ready text.
-	if (typeof data === "string") return data;
+	if (typeof data === "string") return stripControlChars(data, true);
 
 	if (!isListShape(data) && typeof data === "object" && data !== null) {
-		const entries = Object.entries(data as Record<string, unknown>);
+		const entries = Object.entries(data as Record<string, unknown>).map(([k, v]) => [clipCell(k), v] as const);
 		if (entries.length === 0) return "(empty)";
 		const keyWidth = Math.max(...entries.map(([k]) => k.length));
 		// Only the key is padded; the value may carry zero-width link escapes safely.
@@ -177,55 +181,58 @@ function toTable(data: unknown): string {
 	if (rows.length === 0) return "No results.";
 	const keys = unionKeys(rows);
 	if (keys.length === 0) return "No results.";
-	const widths = keys.map((k) => Math.max(k.length, ...rows.map((r) => clipCell(r[k]).length)));
+	const headings = keys.map((k) => clipCell(k));
+	const widths = keys.map((k, i) => Math.max(headings[i].length, ...rows.map((r) => clipCell(r[k]).length)));
 	const renderRow = (vals: string[]) =>
 		vals
 			.map((v, i) => v.padEnd(widths[i]))
 			.join("  ")
 			.replace(/\s+$/, "");
-	const header = renderRow(keys);
+	const header = renderRow(headings);
 	const sep = widths.map((w) => "-".repeat(w)).join("  ");
 	const body = rows.map((r) => renderRow(keys.map((k) => clipCell(r[k]))));
 	const table = [header, sep, ...body].join("\n");
 	const meta = listMeta(data);
-	return meta.length === 0 ? table : `${table}\n\n${meta.map(([k, v]) => `${k}=${clipCell(v)}`).join("  ")}`;
+	return meta.length === 0 ? table : `${table}\n\n${meta.map(([k, v]) => `${clipCell(k)}=${clipCell(v)}`).join("  ")}`;
 }
 
 /** Escape a value for a GitHub-flavored markdown table cell. */
 function mdCell(value: unknown): string {
 	// Escape backslashes first, then pipes, so an input backslash can't combine
 	// with the escape we add (correct, complete escaping order).
-	return cellString(value).replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+	const oneLine = stripControlChars(cellString(value).replace(/\r?\n/g, " "));
+	return oneLine.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
 }
 
 /** GitHub-flavored markdown: pipe table for lists, headed key/value for objects. */
 function toMarkdown(data: unknown): string {
-	if (typeof data === "string") return data;
+	if (typeof data === "string") return stripControlChars(data, true);
 
 	if (!isListShape(data) && typeof data === "object" && data !== null) {
 		const entries = Object.entries(data as Record<string, unknown>);
 		if (entries.length === 0) return "_(empty)_";
-		return entries.map(([k, v]) => `**${k}:** ${mdCell(v)}`).join("\n");
+		return entries.map(([k, v]) => `**${stripControlChars(k)}:** ${mdCell(v)}`).join("\n");
 	}
 
 	const rows = normalizedRows(data);
 	if (rows.length === 0) return "_No results._";
 	const keys = unionKeys(rows);
 	if (keys.length === 0) return "_No results._";
-	const head = `| ${keys.join(" | ")} |`;
+	const head = `| ${keys.map((k) => stripControlChars(k)).join(" | ")} |`;
 	const divider = `| ${keys.map(() => "---").join(" | ")} |`;
 	const body = rows.map((r) => `| ${keys.map((k) => mdCell(r[k])).join(" | ")} |`);
 	const table = [head, divider, ...body].join("\n");
 	const meta = listMeta(data);
-	return meta.length === 0 ? table : `${table}\n\n_${meta.map(([k, v]) => `${k}: ${mdCell(v)}`).join(", ")}_`;
+	return meta.length === 0
+		? table
+		: `${table}\n\n_${meta.map(([k, v]) => `${stripControlChars(k)}: ${mdCell(v)}`).join(", ")}_`;
 }
 
 export function formatOutput(data: unknown, options: OutputOptions): string {
 	// A raw top-level string (e.g. file content) passes through unscrubbed, matching
-	// the bespoke/--json path — never redact a user's own file content, and keep
-	// every output format byte-identical for raw content. Objects/arrays are still
-	// recursively scrubbed for credentials.
-	let output = typeof data === "string" ? data : scrubData(data);
+	// the bespoke/--json path — never redact a user's own file content.
+	// Objects/arrays are still recursively scrubbed for credentials, except the command's raw fields.
+	let output = typeof data === "string" ? data : scrubData(data, { rawFields: options.rawFields, isContent: true });
 
 	if (options.fields) {
 		output = filterFields(output, options.fields);

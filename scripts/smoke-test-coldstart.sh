@@ -180,10 +180,10 @@ if [ -n "${SMOKE_TEST_API_KEY:-}" ]; then
     fail "elnora doctor failed"
   fi
 
-  if elnora projects list --compact >/dev/null 2>&1; then
-    pass "elnora projects list succeeds"
+  if elnora whoami --json >/dev/null 2>&1; then
+    pass "elnora whoami succeeds"
   else
-    fail "elnora projects list failed"
+    fail "elnora whoami failed"
   fi
 else
   echo "  SKIP: SMOKE_TEST_API_KEY not set — skipping API tests"

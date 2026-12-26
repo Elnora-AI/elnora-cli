@@ -5,7 +5,6 @@ import { foldersDelete } from "../../../src/commands/folders/delete.js";
 import { foldersFiles } from "../../../src/commands/folders/files.js";
 import { foldersGet } from "../../../src/commands/folders/get.js";
 import { registerFolderCommands } from "../../../src/commands/folders/index.js";
-import { foldersList } from "../../../src/commands/folders/list.js";
 import { foldersMove } from "../../../src/commands/folders/move.js";
 import { foldersRename } from "../../../src/commands/folders/rename.js";
 import { foldersRoots } from "../../../src/commands/folders/roots.js";
@@ -15,7 +14,6 @@ import { foldersUnshare } from "../../../src/commands/folders/unshare.js";
 import type { CommandContext } from "../../../src/core/command.js";
 import { ValidationError } from "../../../src/lib/errors.js";
 
-const PROJECT_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const FOLDER_ID = "d5c4b3a2-f6e5-4b7a-9d8c-1f0e2a3b4c5d";
 const PARENT_ID = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
 const ACE_ID = "e5f6a7b8-c9d0-4e1f-9a2b-3c4d5e6f7a8b";
@@ -40,33 +38,6 @@ function mockContext(overrides?: {
 		output: { format: "json", compact: false },
 	};
 }
-
-// ---------------------------------------------------------------------------
-// folders.list
-// ---------------------------------------------------------------------------
-
-describe("folders.list", () => {
-	test("has correct name and group", () => {
-		expect(foldersList.name).toBe("folders.list");
-		expect(foldersList.group).toBe("folders");
-	});
-
-	test("has readOnlyHint annotation", () => {
-		expect(foldersList.annotations?.readOnlyHint).toBe(true);
-	});
-
-	test("requires a valid UUID projectId", () => {
-		expect(() => foldersList.inputSchema.parse({})).toThrow();
-		expect(() => foldersList.inputSchema.parse({ projectId: "bad" })).toThrow();
-	});
-
-	test("is a deprecated no-op (projects removed; no backend call)", async () => {
-		const ctx = mockContext();
-		const result = await foldersList.execute({ projectId: PROJECT_ID }, ctx);
-		expect(ctx.client.get).not.toHaveBeenCalled();
-		expect(result).toMatchObject({ deprecated: true });
-	});
-});
 
 // ---------------------------------------------------------------------------
 // folders.create
@@ -94,13 +65,6 @@ describe("folders.create", () => {
 		const ctx = mockContext({ postResult: { id: FOLDER_ID } });
 		await foldersCreate.execute({ name: "Sub", parentId: PARENT_ID }, ctx);
 		expect(ctx.client.post).toHaveBeenCalledWith("folder_create", { name: "Sub", parentFolderId: PARENT_ID });
-	});
-
-	test("no-ops the legacy --project path (projects removed; no backend call)", async () => {
-		const ctx = mockContext();
-		const result = await foldersCreate.execute({ name: "Leg", project: PROJECT_ID }, ctx);
-		expect(ctx.client.post).not.toHaveBeenCalled();
-		expect(result).toMatchObject({ deprecated: true });
 	});
 });
 
@@ -335,9 +299,9 @@ describe("folders.shares", () => {
 // ---------------------------------------------------------------------------
 
 describe("registerFolderCommands", () => {
-	test("returns all 12 folder commands", () => {
+	test("returns all 27 folder commands", () => {
 		const commands = registerFolderCommands();
-		expect(commands).toHaveLength(12);
+		expect(commands).toHaveLength(27);
 	});
 
 	test("all commands belong to folders group", () => {

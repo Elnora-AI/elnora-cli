@@ -1,16 +1,12 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import type { OutputFormat } from "../../lib/output.js";
-import { projectsRemoved } from "../_shared/deprecated.js";
-import { paginationInput } from "../_shared/pagination.js";
 
 const inputSchema = z.object({
-	project: z
-		.string()
-		.uuid()
-		.optional()
-		.describe("[DEPRECATED] Legacy project filter; projects were removed and this option is a no-op."),
-	...paginationInput,
+	q: z.string().max(255).optional().describe("Case-insensitive filename substring filter"),
+	folderId: z.string().uuid().optional().describe("Filter to files placed directly in this folder UUID"),
+	page: z.number().int().min(1).default(1).describe("Page number"),
+	pageSize: z.number().int().min(1).max(200).default(50).describe("Results per page (max 200)"),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -18,25 +14,44 @@ type Input = z.infer<typeof inputSchema>;
 export const filesList: ElnoraCommand<Input> = {
 	name: "files.list",
 	group: "files",
-	description: "List files in your workspace. (The legacy `project` filter is deprecated and no longer supported.)",
+	description: "List accessible workspace files with optional name, folder, and pagination filters",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: { readOnlyHint: true, mcpScopes: ["files:read"] },
 
 	async execute(input, ctx) {
-		if (input.project) {
-			// Legacy project-scoped file listing was removed (ELN-880/881). No-op instead of
-			// calling the retired /projects/{id}/files route, which now 404s.
-			return projectsRemoved({
-				hint: "Project-scoped file listing was removed. Omit --project to list every file in your workspace.",
-			});
+		const { data, headers } = await ctx.client.getWithHeaders<unknown>("folders_files", {
+			queryParams: {
+				q: input.q,
+				folderId: input.folderId,
+				page: input.page,
+				pageSize: input.pageSize,
+			},
+		});
+		const totalHeader = headers.get("x-total-count");
+		const truncatedHeader = headers.get("x-truncated");
+		if (totalHeader !== null || truncatedHeader !== null) {
+			const totalCount = totalHeader ? Number(totalHeader) : Array.isArray(data) ? data.length : 0;
+			const truncated = truncatedHeader === "true";
+			// Truncated on the last page: older files were never looked at, so there is no total.
+			const capped = truncated && input.page * input.pageSize >= totalCount;
+			return {
+				items: data,
+				page: input.page,
+				pageSize: input.pageSize,
+				...(capped
+					? {
+							hint: "Last page, but not all files: only the most recently changed ones were looked at. Narrow with q or folder-id, or use folders files.",
+						}
+					: { totalCount }),
+				truncated,
+			};
 		}
-		// GET /folders/files is a flat, org-wide list (capped at 200) and takes no pagination.
-		return ctx.client.get("folders_files");
+		return data;
 	},
 
 	formatOutput(output: unknown, format: OutputFormat): string {
-		if (format === "compact") return (output as { id?: string }).id ?? JSON.stringify(output);
+		if (format === "compact") return JSON.stringify(output);
 		return JSON.stringify(output, null, 2);
 	},
 };

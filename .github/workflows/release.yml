@@ -5,12 +5,13 @@ on:
     types: [published]
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
   build-binaries:
     name: Build ${{ matrix.binary }}
+    permissions:
+      contents: write
     strategy:
       # Don't cancel the rest of the matrix if one arch fails. A single
       # cross-compile blip should not block npm publish, homebrew update,
@@ -42,9 +43,9 @@ jobs:
             binary: elnora-win-arm64.exe
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
           cache: "pnpm"
@@ -82,7 +83,7 @@ jobs:
           fi
 
       - name: Upload to release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: |
             dist/${{ matrix.binary }}.tar.gz
@@ -97,9 +98,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -123,9 +124,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
 
@@ -179,7 +180,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tap repo
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: Elnora-AI/homebrew-cli
           token: ${{ secrets.RELEASE_BOT_PAT }}
@@ -191,12 +192,15 @@ jobs:
           echo "Updating Homebrew formula to $VERSION"
 
       - name: Download checksums from release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          BASE="https://github.com/Elnora-AI/elnora-cli/releases/download/${{ github.event.release.tag_name }}"
+          set -euo pipefail
+          BASE="https://github.com/Elnora-AI/elnora-cli/releases/download/$GITHUB_REF_NAME"
           for asset in elnora-macos-arm64 elnora-macos-x64 elnora-linux-arm64 elnora-linux-x64; do
-            SHA=$(curl -sL "$BASE/$asset.sha256" | awk '{print $1}')
+            SHA=$(curl -fsSL --retry 3 "$BASE/$asset.sha256" | awk '{print $1}')
+            if [[ ! "$SHA" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid SHA-256 for $asset"
+              exit 1
+            fi
             VARNAME=$(echo "${asset}" | tr '-' '_')
             echo "${VARNAME}_sha256=$SHA" >> "$GITHUB_ENV"
             echo "$asset: $SHA"
@@ -232,12 +236,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout CLI repo (source of truth for skills)
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Checkout plugins repo
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: Elnora-AI/elnora-plugins
+          ref: main
           token: ${{ secrets.RELEASE_BOT_PAT }}
           path: elnora-plugins
 
@@ -245,6 +250,11 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Syncing skills and updating version to $VERSION"
+
+          # Remove skills that this repo no longer has.
+          for dir in elnora-plugins/elnora/skills/elnora-*/; do
+            [ -d "skills/$(basename "$dir")" ] || rm -rf "$dir"
+          done
 
           # Copy every skill (this repo's skills/ is the source of truth), creating
           # the destination dir so newly-added skills sync automatically instead of
@@ -262,7 +272,9 @@ jobs:
           jq --arg v "$VERSION" '.metadata.version = $v' \
             .claude-plugin/marketplace.json > tmp.json && mv tmp.json .claude-plugin/marketplace.json
 
-      - name: Commit and push
+      - name: Open plugin sync pull request
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_BOT_PAT }}
         run: |
           cd elnora-plugins
           git config user.name "elnora-bot"
@@ -271,6 +283,18 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to sync"
           else
-            git commit -m "Sync skills and version from elnora-cli ${{ github.event.release.tag_name }}"
-            git push
+            # One fixed branch, written only by this job, so releases update one pull request.
+            BRANCH="automation/elnora-cli-sync"
+            TITLE="chore: sync skills and version from elnora-cli $GITHUB_REF_NAME"
+            BODY="Sync plugin skills and metadata for CLI release $GITHUB_REF_NAME."
+            git commit -m "$TITLE"
+            git push --force origin "HEAD:refs/heads/$BRANCH"
+            # --head also finds forks that use the same branch name: skip those.
+            PR="$(gh pr list --repo Elnora-AI/elnora-plugins --head "$BRANCH" --state open \
+              --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')"
+            if [ -n "$PR" ]; then
+              gh pr edit "$PR" --repo Elnora-AI/elnora-plugins --title "$TITLE" --body "$BODY"
+            else
+              gh pr create --repo Elnora-AI/elnora-plugins --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
+            fi
           fi

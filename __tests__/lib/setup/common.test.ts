@@ -1,4 +1,15 @@
-import { mkdirSync, rmSync } from "node:fs";
+import {
+	closeSync,
+	fchmodSync,
+	fstatSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -10,7 +21,7 @@ vi.mock("node:os", async () => {
 	return { ...actual, homedir: () => TEST_HOME };
 });
 
-const { detectPlatforms } = await import("../../../src/lib/setup/common.js");
+const { detectPlatforms, writeJsonFile } = await import("../../../src/lib/setup/common.js");
 
 describe("detectPlatforms", () => {
 	beforeEach(() => {
@@ -53,5 +64,28 @@ describe("detectPlatforms", () => {
 		expect(names).toContain("cursor");
 		expect(names).toContain("vscode");
 		expect(names).toContain("codex");
+	});
+
+	test.skipIf(process.platform === "win32")("creates and rewrites configs owner-only", () => {
+		const dir = mkdtempSync(join(tmpdir(), "elnora-config-modes-"));
+		try {
+			const freshPath = join(dir, "fresh.json");
+			writeJsonFile(freshPath, { header: "fixture" });
+			expect(statSync(freshPath).mode & 0o777).toBe(0o600);
+
+			const existingPath = join(dir, "existing.json");
+			const fixture = openSync(existingPath, "wx+", 0o600);
+			try {
+				writeSync(fixture, JSON.stringify({ previous: "longer editor config content" }), 0, "utf-8");
+				fchmodSync(fixture, 0o644);
+				writeJsonFile(existingPath, { header: "updated" });
+				expect(fstatSync(fixture).mode & 0o777).toBe(0o600);
+				expect(JSON.parse(readFileSync(fixture, "utf-8"))).toEqual({ header: "updated" });
+			} finally {
+				closeSync(fixture);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

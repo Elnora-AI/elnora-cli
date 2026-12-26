@@ -6,6 +6,7 @@
  */
 
 import type { Command } from "commander";
+import { attachGlobalOptions } from "../adapters/cli.js";
 
 interface CommandInfo {
 	name: string;
@@ -135,7 +136,7 @@ function generateFish(root: CommandInfo): string {
 }
 
 export function addCompletionCommand(program: Command): void {
-	program
+	const completionCmd = program
 		.command("completion")
 		.argument("<shell>", "Shell type: bash, zsh, fish")
 		.description("Generate shell completion script")
@@ -157,4 +158,5 @@ export function addCompletionCommand(program: Command): void {
 					process.exit(1);
 			}
 		});
+	attachGlobalOptions(completionCmd);
 }

@@ -10,8 +10,11 @@
 useDefault = true
 
 [allowlist]
-description = "Unit-test fixtures use synthetic elnora_live_ placeholder keys, not real secrets."
+description = "Unit-test fixtures use synthetic placeholder keys, and one historical comment in src/lib/errors.ts named the Ed25519PrivateKey type."
 paths = [
   '''__tests__/.*''',
   '''tests/.*''',
+]
+regexes = [
+  '''^Ed25519PrivateKey$''',
 ]

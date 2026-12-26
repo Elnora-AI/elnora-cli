@@ -10,8 +10,10 @@ describe("config constants", () => {
 		expect(MCP_URL).toBe("https://mcp.elnora.ai/mcp");
 	});
 
-	test("ENDPOINTS has projects endpoint", () => {
-		expect(ENDPOINTS.projects).toBe("/projects");
+	test("ENDPOINTS has tasks and files endpoints (retired /projects removed)", () => {
+		expect(ENDPOINTS.tasks).toBe("/tasks");
+		expect(ENDPOINTS.files).toBe("/files");
+		expect(ENDPOINTS.projects).toBeUndefined();
 	});
 
 	test("ENDPOINTS has task_messages endpoint", () => {
@@ -29,22 +31,33 @@ describe("config constants", () => {
 
 describe("buildUrl", () => {
 	test("replaces single template variable", () => {
-		expect(buildUrl("project", { id: "abc-123" })).toBe("https://platform.elnora.ai/api/v1/projects/abc-123");
+		expect(buildUrl("task", { id: "abc-123" })).toBe("https://platform.elnora.ai/api/v1/tasks/abc-123");
+	});
+
+	test("encodes reserved characters in an invitation token as one path segment", () => {
+		const url = new URL(buildUrl("invitation_info", { token: "example/one?two#three" }));
+		expect(url.pathname).toBe("/api/v1/invitations/example%2Fone%3Ftwo%23three");
+		expect(url.search).toBe("");
+		expect(url.hash).toBe("");
+	});
+
+	test.each(["", ".", ".."])("rejects non-resource path segments (%j)", (id) => {
+		expect(() => buildUrl("task", { id })).toThrow("Invalid path parameter: id");
 	});
 
 	test("replaces multiple template variables", () => {
-		expect(buildUrl("project_member_role", { id: "proj-1", uid: "user-2" })).toBe(
-			"https://platform.elnora.ai/api/v1/projects/proj-1/members/user-2/role",
+		expect(buildUrl("file_version_content", { id: "file-1", vid: "ver-2" })).toBe(
+			"https://platform.elnora.ai/api/v1/files/file-1/versions/ver-2/content",
 		);
 	});
 
 	test("works without params for parameterless endpoints", () => {
-		expect(buildUrl("projects")).toBe("https://platform.elnora.ai/api/v1/projects");
+		expect(buildUrl("tasks")).toBe("https://platform.elnora.ai/api/v1/tasks");
 	});
 
 	test("accepts custom base URL", () => {
-		expect(buildUrl("projects", undefined, "https://staging.elnora.ai/api/v1")).toBe(
-			"https://staging.elnora.ai/api/v1/projects",
+		expect(buildUrl("tasks", undefined, "https://staging.elnora.ai/api/v1")).toBe(
+			"https://staging.elnora.ai/api/v1/tasks",
 		);
 	});
 
@@ -58,6 +71,7 @@ describe("env-var URL overrides", () => {
 		vi.resetModules();
 		delete process.env.ELNORA_MCP_URL;
 		delete process.env.ELNORA_API_URL;
+		delete process.env.ELNORA_AI_SERVER_URL;
 	});
 
 	test("MCP_URL honors ELNORA_MCP_URL", async () => {
@@ -67,10 +81,29 @@ describe("env-var URL overrides", () => {
 		expect(fresh.MCP_URL).toBe("https://staging-mcp.example/mcp");
 	});
 
-	test("BASE_URL honors ELNORA_API_URL", async () => {
+	test("BASE_URL honors ELNORA_API_URL and derives AI_SERVER_URL on the same origin", async () => {
 		vi.resetModules();
-		process.env.ELNORA_API_URL = "https://staging.example/api/v1";
+		process.env.ELNORA_API_URL = "http://127.0.0.1:5345/api/v1";
 		const fresh = await import("../../src/lib/config.js");
-		expect(fresh.BASE_URL).toBe("https://staging.example/api/v1");
+		expect(fresh.BASE_URL).toBe("http://127.0.0.1:5345/api/v1");
+		expect(fresh.AI_SERVER_URL).toBe("http://127.0.0.1:5345/ai-server");
+		expect(fresh.deriveAiServerUrl("https://staging.elnora.ai/api/v1")).toBe("https://staging.elnora.ai/ai-server");
+		expect(fresh.deriveAiServerUrl("http://localhost:8080")).toBe("http://localhost:8080/ai-server");
+	});
+
+	test("AI_SERVER_URL honors ELNORA_AI_SERVER_URL", async () => {
+		vi.resetModules();
+		process.env.ELNORA_API_URL = "http://127.0.0.1:5345/api/v1";
+		process.env.ELNORA_AI_SERVER_URL = "http://127.0.0.1:8000";
+		const fresh = await import("../../src/lib/config.js");
+		expect(fresh.AI_SERVER_URL).toBe("http://127.0.0.1:8000");
+	});
+
+	test("a path before /api/v1 is kept, and a broken ELNORA_API_URL does not stop the import", async () => {
+		vi.resetModules();
+		process.env.ELNORA_API_URL = "not a url";
+		const fresh = await import("../../src/lib/config.js");
+		expect(fresh.AI_SERVER_URL).toBe("https://platform.elnora.ai/ai-server");
+		expect(fresh.deriveAiServerUrl("https://lab.example/elnora/api/v1")).toBe("https://lab.example/elnora/ai-server");
 	});
 });

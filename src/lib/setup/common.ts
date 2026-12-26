@@ -2,7 +2,17 @@
  * Shared helpers for platform setup commands.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	constants,
+	existsSync,
+	fchmodSync,
+	ftruncateSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import pc from "picocolors";
@@ -62,8 +72,16 @@ export function readJsonFile(path: string): Record<string, unknown> {
 }
 
 export function writeJsonFile(path: string, data: unknown): void {
-	mkdirSync(join(path, ".."), { recursive: true });
-	writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`, "utf-8");
+	mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
+	const content = `${JSON.stringify(data, null, 2)}\n`;
+	const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT, 0o600);
+	try {
+		if (process.platform !== "win32") fchmodSync(fd, 0o600);
+		ftruncateSync(fd);
+		writeFileSync(fd, content, "utf-8");
+	} finally {
+		closeSync(fd);
+	}
 }
 
 // ---------------------------------------------------------------------------

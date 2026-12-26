@@ -150,8 +150,15 @@ function badges(cmd: ElnoraCommand): string {
 	return tags.length ? `*${tags.join(" · ")}*\n\n` : "";
 }
 
+function camelToKebab(str: string): string {
+	return str.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
+}
+
 function renderCommand(cmd: ElnoraCommand): string {
-	const invocation = `elnora ${cmd.name.replace(/\./g, " ")}`;
+	const parts = cmd.name.split(".");
+	const group = parts[0];
+	const sub = camelToKebab(parts.slice(1).join("-"));
+	const invocation = `elnora ${group} ${sub}`;
 	const rows = paramRows(cmd);
 
 	let out = `## ${invocation}\n\n`;
@@ -176,21 +183,30 @@ function renderCommand(cmd: ElnoraCommand): string {
 
 const GROUP_BLURB: Record<string, string> = {
 	account: "Manage your account profile and legal agreements.",
-	"api-keys": "Create, list, and revoke API keys for programmatic access.",
+	"api-keys": "Inspect API key metadata and organization key policy (read-only).",
 	audit: "Read your organization's audit log.",
 	auth: "Authenticate the CLI and manage profiles (CLI-only).",
+	bulk: "Run bounded-concurrency bulk operations across files, tasks, and reviews.",
+	connections: "Inspect provider registry, Slack status, and manage personal MCP connections.",
+	credits: "Inspect prepaid credit balance, billing status, orders, and auto-top-up settings.",
+	design: "Manage your organization's brand design profile and deliverable logo.",
 	feedback: "Submit product feedback.",
-	files: "Upload, manage, and organize workspace files.",
-	flags: "Read feature flags.",
-	folders: "Create and manage folders.",
+	files: "Upload, download, edit, share, and run workspace files across all 449 supported formats.",
+	folders: "Browse, manage, share, and audit Knowledge Base folders and ACL inheritance.",
 	health: "Check platform and service health.",
 	library: "Manage your organization's shared library.",
-	orgs: "Manage organizations, members, and invitations.",
-	projects: "Create and manage projects and their members.",
+	limits: "Inspect organization and personal spend limits.",
+	models: "Inspect the model catalogue, org policy, changes, and request task budget increases.",
+	orgs: "View and update organizations, list members and invitations, read SSO status, and request compliance exports.",
 	protocols: "Generate and optimize bioprotocols.",
 	review: "Approve or reject Knowledge Base auto-tidy proposals.",
-	search: "Search across your knowledge base and content.",
-	tasks: "Drive the Elnora agent — create tasks and exchange messages.",
+	routines: "Manage scheduled and command-triggered routines.",
+	search: "Search across tasks, files, and full-text file content.",
+	secrets: "Inspect saved organization and personal secret metadata (never returns secret values).",
+	skills: "Manage personal and organization skills/workflows.",
+	sources: "Manage external Knowledge Sources (SharePoint, OneDrive, Google Drive sync).",
+	tasks: "Drive the Elnora agent — create tasks, exchange messages, inspect provenance, and control live runs.",
+	usage: "Query organization and personal usage ledgers, activity CSV exports, and saved views.",
 };
 
 // ---------------------------------------------------------------------------
@@ -241,7 +257,7 @@ registry, so it always matches the installed version.
 
 \`\`\`bash
 npm install -g @elnora-ai/cli
-# or: brew install elnora-ai/tap/elnora
+# or: brew install elnora-ai/cli/elnora
 \`\`\`
 
 ## Authenticate
@@ -266,12 +282,14 @@ These apply to every command:
 
 | Command | Description |
 | --- | --- |
-| \`elnora setup\` | Interactive first-time setup. |
+| \`elnora run\` | Run one prompt from start to finish: attach files, wait for the answer, download the outputs. |
+| \`elnora setup\` | Configure your AI coding tools to use Elnora. |
 | \`elnora doctor\` | Diagnose your environment and auth. |
 | \`elnora whoami\` | Show the current authenticated identity. |
+| \`elnora config show\` | Show the resolved endpoints, active profile, and key source. |
 | \`elnora open\` | Open Elnora resources in the browser. |
 | \`elnora mcp\` | Run the local MCP server. |
-| \`elnora update\` | Update the CLI to the latest version. |
+| \`elnora update\` | Check for updates (\`--install\` applies them). |
 | \`elnora completion\` | Generate shell completions. |
 
 ## Command groups

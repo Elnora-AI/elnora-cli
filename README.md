@@ -14,7 +14,7 @@ The CLI gives you full access to the platform from your terminal — collaborate
 - **Generate and optimize protocols** — from iPSC differentiation to assay development, with citations from 36M+ PubMed articles and preprint servers
 - **Access 2,100+ scientific tools** — protein structure prediction (AlphaFold3), molecular cloning design, glycan analysis, drug-target databases (ChEMBL, UniProt, Open Targets), and more
 - **Stream agent responses in real-time** — pipe structured output directly into your scripts and workflows
-- **Manage projects and files with version control** — track protocol iterations, fork and promote versions, search across your entire knowledge base
+- **Manage files with version control** — track protocol iterations, fork and promote versions, search across your entire knowledge base
 - **Run as an MCP server** — plug Elnora into Claude Code, Cursor, or any MCP-compatible AI tool as a first-class integration
 
 ## Requirements
@@ -49,7 +49,7 @@ elnora setup
 
 This auto-detects which tools you have installed and configures them:
 
-- **Claude Code** — registers the `elnora-plugins` marketplace and enables 10 skills (`elnora-tasks`, `elnora-projects`, `elnora-files`, etc.) so you can use natural language.
+- **Claude Code** — registers the `elnora-plugins` marketplace and enables 9 skills (`elnora-tasks`, `elnora-files`, `elnora-search`, etc.) so you can use natural language.
 - **Cursor / VS Code / Codex** — writes an MCP server config pointing at `https://mcp.elnora.ai/mcp` with your API key.
 
 Target a specific tool: `elnora setup claude` · `elnora setup cursor` · `elnora setup vscode` · `elnora setup codex`.
@@ -59,7 +59,7 @@ Target a specific tool: `elnora setup claude` · `elnora setup cursor` · `elnor
 Once configured, restart Claude Code and try any natural-language request:
 
 > "Use Elnora to generate a PCR protocol for BRCA1 exon 11"
-> "Use Elnora to list my projects"
+> "Use Elnora to list my tasks"
 > "Use Elnora to optimize the protocol in task abc-123"
 
 Claude will invoke the `elnora` CLI under the hood using the bundled skills. No need to memorize command syntax.
@@ -87,8 +87,8 @@ If `elnora setup claude` doesn't work for some reason, you can install the plugi
 
 ```bash
 elnora auth login
-elnora projects list
-elnora tasks create --project <id> --message "Analyze kinase inhibitors"
+elnora tasks list
+elnora tasks create --message "Analyze kinase inhibitors"
 elnora tasks send <task-id> --message "Focus on selectivity" --stream
 ```
 
@@ -97,25 +97,43 @@ elnora tasks send <task-id> --message "Focus on selectivity" --stream
 | Group | Commands |
 |-------|----------|
 | `auth` | login, logout, status, profiles, validate |
-| `projects` | list, get, create, update, archive, members, add-member, update-role, remove-member, leave |
-| `tasks` | list, get, create, send (--stream, --wait), messages, update, archive |
-| `files` | list, get, content, create, upload, download, update, archive, versions, fork, promote, working-copy, commit |
-| `orgs` | list, get, create, update, members, billing, invite, invitations, resend-invite, cancel-invite, delete |
-| `folders` | list, create, rename, move, delete |
+| `tasks` | list, get, create and send (--stream, --wait), messages, update, archive, unarchive, attachments, attachment-content, delete-attachment, model-calls, usage, work-record, cancel, agents, stop-agents, jobs, cancel-jobs, run-limits, rendered-upload, rendered-confirm |
+| `protocols` | generate |
+| `files` | list, get, content, create, upload, upload-batch, upload-content, confirm-upload, download, update, edit, office-text, move, copy, archive, archived, restore, versions, version-content, create-version, restore-version, fork, promote, working-copy, commit, share, unshare, shares, access, search, search-content, search-attachments, formats, extraction, retry-extraction, run |
+| `folders` | roots, children, tree, get, files, file-count, create, rename, move, copy, delete, archive, archived, restore, share, unshare, shares, access, break-inheritance, contained-overrides, narrow-cascade, sharing-drift, upload, upload-batch, ensure-drafts, ensure-kb, ensure-task-uploads |
+| `bulk` | files-upload, files-download, files-move, files-copy, files-archive, files-restore, files-share, files-unshare, tasks-archive, tasks-unarchive, review-approve, review-reject |
 | `search` | tasks, files, all, file-content |
 | `library` | files, folders, create-folder, rename-folder, delete-folder |
-| `account` | get, update, agreements, accept-terms, delete, users |
-| `api-keys` | create, list, revoke, get-policy, set-policy |
+| `sources` | list, items, create, update, sync, stop, recover, delete |
+| `review` | list, approve, reject |
+| `routines` | list, get, create, update, delete, run-now, versions, org-list, org-set-enabled, take-over |
+| `skills` | list, get, update, restore, publish, delete, members, member-get, member-publish |
+| `connections` | providers, registry, inventory, list, slack, create, update, set-enabled, set-default, probe, delete |
+| `secrets` | list, mine |
+| `design` | get, update, reset, upload-logo, delete-logo |
+| `models` | catalogue, policy, zdr-preview, own-key-gaps, logos, notice, changes, requests, budget-requests, create-budget-request |
+| `usage` | summary, query, events, activity, activity-row, money, me-query, me-activity, me-activity-row, events-csv, query-csv, activity-csv, me-query-csv, me-activity-csv, views, create-view, update-view, delete-view |
+| `credits` | balance, notice, orders, top-up-options, billing-details, auto-top-up |
+| `limits` | get, me |
+| `orgs` | list, get, update, members, directory, billing, set-default, invitations, invitation-info, files, set-autotidy, sso, export-request, export-status, export-download |
+| `account` | get, update, agreements, accept-terms |
+| `api-keys` | list, get-policy |
 | `audit` | list |
 | `feedback` | submit |
-| `flags` | list, get, set |
 | `health` | check |
+
+Run `elnora <group> <command> --help` for arguments and flags. Creating and revoking API keys,
+the key policy, invitations, member changes, and account deletion are done in the web app under Settings.
 
 ### Utility Commands
 
 ```bash
+elnora run "<prompt>"      # Run one prompt headless: attach files, wait, download outputs
 elnora doctor              # Check API, auth, version, config
 elnora whoami              # Show current profile and org
+elnora config show         # Show endpoints, active profile, key source
+elnora setup               # Configure AI coding tools
+elnora update              # Check for updates (--install to apply)
 elnora open [page]         # Open platform in browser (docs, keys, billing)
 elnora completion <shell>  # Generate shell completions (bash, zsh, fish)
 elnora mcp serve           # Start built-in MCP server
@@ -141,7 +159,13 @@ elnora tasks send <task-id> --message "Analyze this" --stream > response.txt
 
 ## MCP Server
 
-The CLI includes a built-in MCP server that exposes all commands as tools:
+The CLI includes a built-in MCP server. Authentication is CLI-only. Creating or
+deleting an organization, changing its members or invitations, managing API keys and
+deleting an account need a person who is signed in at `platform.elnora.ai`.
+Uploads from local paths are available over stdio, not HTTP.
+The HTTP server rate-limits by the direct peer IP before key validation and by the
+validated user afterward. Behind a reverse proxy, clients share that proxy's IP
+budget; the server does not trust forwarded IP headers.
 
 ```bash
 # Start HTTP MCP server (for deployment)
@@ -170,7 +194,7 @@ elnora auth login
 
 # Multi-org profiles
 elnora auth login --profile university
-elnora --profile university projects list
+elnora --profile university tasks list
 
 # Check status
 elnora doctor
@@ -185,14 +209,14 @@ By default the CLI prints a **human-readable table** in an interactive terminal 
 keep getting JSON automatically, with no flag required.
 
 ```bash
-elnora projects list                    # table in a terminal, JSON when piped
-elnora projects list | jq               # JSON (piped → machine format)
-elnora projects list --json             # force JSON, even in a terminal
-elnora projects list --output table     # force the human table
-elnora projects list --md               # Markdown (great for agents/chat/docs)
-elnora projects list --output csv       # CSV
-elnora projects list --compact          # compact (single-line) JSON
-elnora projects list --fields id,name   # field filtering (works with any format)
+elnora tasks list                    # table in a terminal, JSON when piped
+elnora tasks list | jq               # JSON (piped → machine format)
+elnora tasks list --json             # force JSON, even in a terminal
+elnora tasks list --output table     # force the human table
+elnora tasks list --md               # Markdown (great for agents/chat/docs)
+elnora tasks list --output csv       # CSV
+elnora tasks list --compact          # compact (single-line) JSON
+elnora tasks list --fields id,title  # field filtering (works with any format)
 ```
 
 Other global flags: `--quiet` (suppress spinners and update notices), `--no-color`

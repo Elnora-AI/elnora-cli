@@ -4,8 +4,8 @@ import { foldersCreate } from "./create.js";
 import { foldersDelete } from "./delete.js";
 import { foldersFiles } from "./files.js";
 import { foldersGet } from "./get.js";
-import { foldersList } from "./list.js";
 import { foldersMove } from "./move.js";
+import { folderParityCommands } from "./parity.js";
 import { foldersRename } from "./rename.js";
 import { foldersRoots } from "./roots.js";
 import { foldersShare } from "./share.js";
@@ -18,7 +18,6 @@ export function registerFolderCommands(): ElnoraCommand[] {
 		foldersChildren,
 		foldersGet,
 		foldersFiles,
-		foldersList,
 		foldersCreate,
 		foldersRename,
 		foldersMove,
@@ -26,16 +25,17 @@ export function registerFolderCommands(): ElnoraCommand[] {
 		foldersShare,
 		foldersUnshare,
 		foldersShares,
+		...folderParityCommands,
 	];
 }
 
+export * from "./parity.js";
 export {
 	foldersChildren,
 	foldersCreate,
 	foldersDelete,
 	foldersFiles,
 	foldersGet,
-	foldersList,
 	foldersMove,
 	foldersRename,
 	foldersRoots,

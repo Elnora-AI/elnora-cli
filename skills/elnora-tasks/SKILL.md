@@ -196,7 +196,7 @@ elnora run "Now add a volcano plot" --task <TASK_ID> --download-outputs ./out
 | `--title <title>` | Task title, at most 100 characters |
 | `--task <taskId>` | Continue this task instead of creating a new one |
 | `--attach <path>` | Attach a local file. Repeat it for more files |
-| `--workdir <dir>` | Attach the files in a directory and its subdirectories. Hidden files, links, empty files, blocked types such as `.exe` and names that look like a secret stay out. stderr lists the secrets and the files with hard links. Files with the same name get their folder in the name: `plate1_data.csv` |
+| `--workdir <dir>` | Attach the files in a directory and its subdirectories. Hidden files, links, empty files, blocked types such as `.exe` and names that look like a secret stay out. stderr lists them, except hidden files and symbolic links. Files with the same name get their folder in the name: `plate1_data.csv` |
 | `--folder <folderId>` | Knowledge Base folder for the attached files |
 | `--timeout <seconds>` | 10 to 86400, default 1800 |
 | `--no-stream` | Poll instead of streaming |

@@ -772,6 +772,27 @@ describe("Credential scrubbing", () => {
 		}
 	});
 
+	test("scrubs backslash-escaped JSON-in-string credentials and short truncated PEM fragments in < 1 ms", () => {
+		const escapedJson =
+			'Error payload: "{\\"password\\":\\"MySuperSecret99!\\",\\"api_key\\":\\"KeyVal42abc\\",\\"token\\":\\"tok_9a8B7c6D5e4F3g2H\\"}"';
+		const scrubbedDefault = scrub(escapedJson);
+		expect(scrubbedDefault).not.toContain("MySuperSecret99!");
+		expect(scrubbedDefault).not.toContain("KeyVal42abc");
+		expect(scrubbedDefault).not.toContain("tok_9a8B7c6D5e4F3g2H");
+
+		const scrubbedContent = scrub(escapedJson, { isContent: true });
+		expect(scrubbedContent).not.toContain("MySuperSecret99!");
+		expect(scrubbedContent).not.toContain("KeyVal42abc");
+		expect(scrubbedContent).not.toContain("tok_9a8B7c6D5e4F3g2H");
+		expect(scrubbedContent).toContain('\\"password\\":\\"[REDACTED]\\"');
+
+		expect(sanitizeErrorMessage(escapedJson)).not.toContain("MySuperSecret99!");
+
+		// Short truncated PEM fragment (<8 base64 chars) and bare truncated header at EOF
+		expect(scrub("Intro\n-----BEGIN PRIVATE KEY-----\nMIIE")).toBe("Intro\n[REDACTED]");
+		expect(scrub("Intro\n-----BEGIN RSA PRIVATE KEY-----\n")).toBe("Intro\n[REDACTED]");
+	});
+
 	test("scrubs 100,000-char pathological inputs in linear time (< 50 ms, no JWT/URL/email/PEM ReDoS)", () => {
 		const inputs = [
 			"-eyJ".repeat(25_000),

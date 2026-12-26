@@ -33,14 +33,34 @@ function safeBaseName(raw: string | undefined, fallback: string): string {
 	return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : fallback;
 }
 
+const MAX_FILENAME_BYTES = 255;
+const MAX_EXTENSION_BYTES = 64;
+
+function truncateUtf8Bytes(value: string, maxBytes: number): string {
+	if (maxBytes <= 0) return "";
+	if (Buffer.byteLength(value) <= maxBytes) return value;
+	let end = Math.min(value.length, maxBytes);
+	while (end > 0 && Buffer.byteLength(value.slice(0, end)) > maxBytes) {
+		end--;
+	}
+	if (end > 0 && value.charCodeAt(end - 1) >= 0xd800 && value.charCodeAt(end - 1) <= 0xdbff) {
+		end--;
+	}
+	return value.slice(0, end);
+}
+
 function uniqueName(preferred: string, fileId: string, outDir: string, used: Set<string>): string {
-	const ext = extname(preferred);
+	const rawExt = extname(preferred);
+	const ext = Buffer.byteLength(rawExt) <= MAX_EXTENSION_BYTES ? rawExt : "";
 	const stem = ext ? preferred.slice(0, -ext.length) : preferred;
-	/** Linux allows 255 bytes for a name, so a longer one loses the end of its stem. */
+	/** Linux allows 255 bytes for a name, so both stem and oversized extensions are bounded safely. */
 	const nameWith = (suffix: string) => {
-		const end = `${suffix}${ext}`;
-		const kept = Buffer.from(stem).subarray(0, 255 - Buffer.byteLength(end));
-		return `${kept.toString().replace(/\uFFFD+$/, "")}${end}`;
+		const maxExtBytes = Math.max(0, MAX_FILENAME_BYTES - Buffer.byteLength(suffix) - (stem ? 1 : 0));
+		const safeExt = truncateUtf8Bytes(ext, maxExtBytes);
+		const end = `${suffix}${safeExt}`;
+		const kept = truncateUtf8Bytes(stem, MAX_FILENAME_BYTES - Buffer.byteLength(end));
+		const combined = `${kept}${end}`;
+		return combined || truncateUtf8Bytes(fileId, MAX_FILENAME_BYTES);
 	};
 	let candidate = nameWith("");
 	if (used.has(candidate.toLowerCase()) || existsSync(join(outDir, candidate))) {

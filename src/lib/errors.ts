@@ -150,7 +150,7 @@ const SENSITIVE_QUERY_KEYS = new Set([
 	"awsaccesskeyid",
 ]);
 const SCRUB_KEY_VALUE_RE =
-	/(?<![A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]{0,64}(?:api[_-]?key|apikey|service[_-]?key|secret[_-]?(?:access[_-]?)?key(?:[_-]?base)?|access[_-]?key[_-]?id|(?:private|signing|encryption)[_-]?key|password|passwd|passphrase|secret|token)|authorization|set-cookie|cookie|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|signature)\1(\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(\[REDACTED\]|"[^"\r\n]+"|'[^'\r\n]+'|[^\s&,;)'"}\]]+)/gi;
+	/(?<![A-Za-z0-9_.-])(\\?["']?)([A-Za-z0-9_.-]{0,64}(?:api[_-]?key|apikey|service[_-]?key|secret[_-]?(?:access[_-]?)?key(?:[_-]?base)?|access[_-]?key[_-]?id|(?:private|signing|encryption)[_-]?key|password|passwd|passphrase|secret|token)|authorization|set-cookie|cookie|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|signature)\1(\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?(\[REDACTED\]|\\"(?:[^"\\\r\n]|\\[^"\r\n])+\\"|"(?:[^"\\\r\n]|\\.)+"|'[^'\r\n]+'|[^\s&,;)'"}\]]+)/gi;
 /** A value that no credential has: a literal of a programming language, a decimal, or a number below 1000. */
 const PLAIN_VALUE_RE = /^(?:none|null|nil|undefined|true|false|[+-]?(?:\d{1,3}|\d*\.\d+))$/i;
 /** A special token of a language model: [PAD], <mask>, CLS or "*". */
@@ -326,7 +326,8 @@ function scrubPemPrivateKeys(text: string): string {
 			continue;
 		}
 
-		// Truncated PEM key: require whitespace followed by >=8 base64/whitespace chars starting with base64.
+		// Truncated PEM key: redact any whitespace + base64 fragment (even <8 chars on mid-secret EOF)
+		// or a bare header truncated right at end-of-stream.
 		let scan = bodyStart;
 		while (scan < text.length && isWhitespaceCode(text.charCodeAt(scan))) {
 			scan++;
@@ -342,12 +343,17 @@ function scrubPemPrivateKeys(text: string): string {
 					break;
 				}
 			}
-			if (scan - payloadStart >= 8) {
+			if (scan > payloadStart) {
 				parts.push(text.slice(lastEmitted, beginIdx), "[REDACTED]");
 				lastEmitted = scan;
 				pos = scan;
 				continue;
 			}
+		} else if (scan === text.length) {
+			parts.push(text.slice(lastEmitted, beginIdx), "[REDACTED]");
+			lastEmitted = scan;
+			pos = scan;
+			continue;
 		}
 
 		pos = Math.max(bodyStart, scan);
@@ -580,7 +586,7 @@ function looksLikeHighEntropySecret(token: string): boolean {
 
 /** Whether the value after a name such as `password` or `token` in an answer is a credential. */
 function looksLikeCredential(name: string, value: string): boolean {
-	const text = value.replace(/^["']|["']$/g, "");
+	const text = value.replace(/^\\?["']|\\?["']$/g, "");
 	if (PLACEHOLDER_RE.test(text)) return false;
 	// A person chooses a password, so it can be short.
 	if (/(?:password|passwd|passphrase)$/.test(name)) {
@@ -635,7 +641,7 @@ function scrubKnownSecretsOnly(text: string, options?: ScrubOptions): string {
 			if (BENIGN_TOKEN_KEYS.has(norm) || holdsNoCredential(norm, sepPart, value, next)) return match;
 			if (options?.isContent) {
 				if (!looksLikeCredential(norm, value)) return match;
-				const mark = /^["']/.exec(value)?.[0] ?? "";
+				const mark = /^\\?["']/.exec(value)?.[0] ?? "";
 				return `${match.slice(0, match.length - value.length)}${mark}[REDACTED]${mark}`;
 			}
 			// "The gene signature: TP53" is prose. A link has Signature=abc, and JSON puts the name in quotes.
@@ -644,7 +650,9 @@ function scrubKnownSecretsOnly(text: string, options?: ScrubOptions): string {
 				const isEq = sepPart.includes("=");
 				const isQuotedKey = quote.length > 0;
 				const isQuotedVal =
-					(value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"));
+					(value.startsWith('"') && value.endsWith('"')) ||
+					(value.startsWith("'") && value.endsWith("'")) ||
+					(value.startsWith('\\"') && value.endsWith('\\"'));
 				if (isEq || isQuotedKey || isQuotedVal) {
 					return "[REDACTED]";
 				}

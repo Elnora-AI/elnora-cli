@@ -57,3 +57,19 @@ test("the help of a saved view shows that a filter is a list", () => {
 	expect(help).toHaveLength(2);
 	for (const option of help) expect(option.description).toContain('"category":["research"]');
 });
+
+test("grouped usage query commands forward --top in queryParams", async () => {
+	const get = vi.fn().mockResolvedValue({});
+	const getBytes = vi.fn().mockResolvedValue({ bytes: Buffer.from("a,b"), contentType: "text/csv" });
+	const ctx = { client: { get, getBytes }, mode: "cli" } as unknown as CommandContext;
+	const grouped = registerUsageCommands().filter((c) =>
+		["usage.query", "usage.queryCsv", "usage.meQuery", "usage.meQueryCsv"].includes(c.name),
+	);
+	expect(grouped).toHaveLength(4);
+	for (const command of grouped) {
+		await command.execute(command.inputSchema.parse({ top: 7 }), ctx);
+	}
+	const calls = [...get.mock.calls, ...getBytes.mock.calls];
+	expect(calls).toHaveLength(4);
+	for (const [, options] of calls) expect(options.queryParams).toMatchObject({ top: 7 });
+});

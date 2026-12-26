@@ -14,7 +14,6 @@ export const orgsSetAutotidy: ElnoraCommand<Input> = {
 	group: "orgs",
 	description: "Enable or disable Knowledge Base auto-tidy for an organization",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true },
 
 	async execute(input, ctx) {

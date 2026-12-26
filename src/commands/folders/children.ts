@@ -13,7 +13,6 @@ export const foldersChildren: ElnoraCommand<Input> = {
 	group: "folders",
 	description: "List the child folders of a Knowledge Base folder",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

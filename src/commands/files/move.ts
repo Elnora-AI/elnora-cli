@@ -14,7 +14,6 @@ export const filesMove: ElnoraCommand<Input> = {
 	group: "files",
 	description: "Move a file to a different Knowledge Base folder",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true },
 
 	async execute(input, ctx) {

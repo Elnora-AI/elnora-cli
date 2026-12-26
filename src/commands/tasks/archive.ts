@@ -14,7 +14,6 @@ export const tasksArchive: ElnoraCommand<Input, Output> = {
 	group: "tasks",
 	description: "Archive (delete) a task",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true },
 
 	async execute(input, ctx) {

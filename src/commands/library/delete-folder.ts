@@ -15,7 +15,6 @@ export const libraryDeleteFolder: ElnoraCommand<Input, Output> = {
 	group: "library",
 	description: "Delete a folder from the organization library",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true },
 
 	async execute(input, ctx) {

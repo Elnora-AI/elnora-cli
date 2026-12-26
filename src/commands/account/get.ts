@@ -13,7 +13,6 @@ export const accountGet: ElnoraCommand<Input> = {
 	group: "account",
 	description: "Get account details for a user",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

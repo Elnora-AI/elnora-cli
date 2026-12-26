@@ -14,7 +14,6 @@ export const filesPromote: ElnoraCommand<Input> = {
 	group: "files",
 	description: "Promote a file to a new visibility level",
 	inputSchema,
-	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		return ctx.client.post(

@@ -15,7 +15,6 @@ export const orgsFiles: ElnoraCommand<Input> = {
 	group: "orgs",
 	description: "List files belonging to an organization",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

@@ -14,7 +14,6 @@ export const authValidate: ElnoraCommand<Input> = {
 	group: "auth",
 	description: "Validate a JWT or API key token",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { exposeInMcp: false },
 
 	async execute(input, ctx) {

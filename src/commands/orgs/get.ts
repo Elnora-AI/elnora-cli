@@ -13,7 +13,6 @@ export const orgsGet: ElnoraCommand<Input> = {
 	group: "orgs",
 	description: "Get details of a specific organization",
 	inputSchema,
-	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		return ctx.client.get("organization", {

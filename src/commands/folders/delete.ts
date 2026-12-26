@@ -18,7 +18,6 @@ export const foldersDelete: ElnoraCommand<Input, Output> = {
 	group: "folders",
 	description: "Delete a folder (Knowledge Base folders are archived)",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true },
 
 	async execute(input, ctx) {

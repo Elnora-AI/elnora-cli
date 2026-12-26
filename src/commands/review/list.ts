@@ -16,7 +16,6 @@ export const reviewList: ElnoraCommand<Input> = {
 	group: "review",
 	description: "List the Knowledge Base review queue (auto-tidy proposals awaiting approval)",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

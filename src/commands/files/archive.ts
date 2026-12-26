@@ -14,7 +14,6 @@ export const filesArchive: ElnoraCommand<Input, Output> = {
 	group: "files",
 	description: "Archive (delete) a file",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true },
 
 	async execute(input, ctx) {

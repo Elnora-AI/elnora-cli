@@ -11,7 +11,6 @@ export const foldersRoots: ElnoraCommand<Input> = {
 	group: "folders",
 	description: "List the top-level Knowledge Base folders you can access",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(_input, ctx) {

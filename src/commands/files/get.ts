@@ -13,7 +13,6 @@ export const filesGet: ElnoraCommand<Input> = {
 	group: "files",
 	description: "Get details of a specific file",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

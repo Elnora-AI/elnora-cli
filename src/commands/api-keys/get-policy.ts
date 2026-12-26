@@ -11,7 +11,6 @@ export const keysGetPolicy: ElnoraCommand<Input> = {
 	group: "api-keys",
 	description: "Get the API key creation policy",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(_input, ctx) {

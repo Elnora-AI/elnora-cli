@@ -11,7 +11,6 @@ export const keysList: ElnoraCommand<Input> = {
 	group: "api-keys",
 	description: "List all API keys",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(_input, ctx) {

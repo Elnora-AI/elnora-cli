@@ -14,7 +14,6 @@ export const foldersUnshare: ElnoraCommand<Input> = {
 	group: "folders",
 	description: "Revoke a folder share by its ACE id",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { destructiveHint: true, idempotentHint: true },
 
 	async execute(input, ctx) {

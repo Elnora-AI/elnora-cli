@@ -13,7 +13,6 @@ export const orgsSetDefault: ElnoraCommand<Input> = {
 	group: "orgs",
 	description: "Set an organization as the default",
 	inputSchema,
-	outputSchema: z.any(),
 	annotations: { idempotentHint: true },
 
 	async execute(input, ctx) {

@@ -323,10 +323,10 @@ export const filesRun: ElnoraCommand<z.infer<typeof runFileInput>> = {
 	name: "files.run",
 	group: "files",
 	description:
-		"Execute a script/code file inside the task's sandbox. Uses credits (requires files:write + messages:write)",
+		"Execute a script/code file inside the task's sandbox. Uses credits (requires files:read + files:write + messages:write)",
 	inputSchema: runFileInput,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["files:write", "messages:write"] },
+	annotations: { mcpScopes: ["files:read", "files:write", "messages:write"] },
 	async execute(input, ctx) {
 		return ctx.client.post(
 			"file_run",

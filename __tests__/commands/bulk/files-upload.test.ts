@@ -57,8 +57,9 @@ describe("bulk files-upload --dir leaves secret files out", () => {
 	});
 
 	test("and names hidden files, links and tool folders too", async () => {
-		for (const folder of [".ssh", "node_modules", "config/gcloud"]) mkdirSync(join(dir, folder), { recursive: true });
-		for (const name of ["plate.csv", ".env", ".ssh/key", "node_modules/a.js", "config/gcloud/b.json"]) {
+		const gcloud = ["config/gcloud", "nested/config/gcloud"];
+		for (const folder of [".ssh", "node_modules", ...gcloud]) mkdirSync(join(dir, folder), { recursive: true });
+		for (const name of ["plate.csv", ".env", ".ssh/key", "node_modules/a.js", ...gcloud.map((f) => `${f}/b.json`)]) {
 			writeFileSync(join(dir, name), "x");
 		}
 		symlinkSync(join(dir, "plate.csv"), join(dir, "link.csv"));
@@ -70,6 +71,7 @@ describe("bulk files-upload --dir leaves secret files out", () => {
 				{ path: ".ssh", reason: "hidden" },
 				{ path: join("config", "gcloud"), reason: "secret" },
 				{ path: "link.csv", reason: "symlink" },
+				{ path: join("nested", "config", "gcloud"), reason: "secret" },
 				{ path: "node_modules", reason: "hidden" },
 			],
 		});

@@ -42,11 +42,16 @@ describe("bulk.filesDownload", () => {
 
 	test.each([
 		["CON.csv", "_CON.csv"],
+		["COM¹.csv", "_COM¹.csv"],
+		["lpt³", "_lpt³"],
 		["a:b.csv", "a_b.csv"],
 		["plate?.csv. ", "plate_.csv"],
 		["desktop.ini", "_desktop.ini"],
 		[".bashrc", "_.bashrc"],
 		["gel\u202Egnp.exe", "gel_gnp.exe"],
+		["gel\u061Cgnp.exe", "gel_gnp.exe"],
+		[`${"x".repeat(254)}.${"y".repeat(70)}`, "x".repeat(254)],
+		[`${"x".repeat(254)} final version`, "x".repeat(254)],
 		["plate 1 (final).csv", "plate 1 (final).csv"],
 	])("saves %j as %j, a name that every system accepts", async (sent, saved) => {
 		const outDir = mkdtempSync(join(tmpdir(), "elnora-bulk-dl-"));

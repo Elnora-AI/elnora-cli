@@ -179,9 +179,9 @@ const SENSITIVE_WORD_RE = /(?:secrets?|token|credentials?|apikey|passwords?|pass
 /** `tokens` alone can be data (`tokens.csv`), but not after one of these words. */
 const TOKEN_KINDS = new Set(["access", "api", "auth", "id", "oauth", "refresh"]);
 
-export const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+export const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:\.|$)/i;
 export const DANGEROUS_OUTPUT_NAMES = new Set(["desktop.ini", "autorun.inf"]);
-export const UNICODE_BIDI_RE = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+export const UNICODE_BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 
 function sha256(bytes: Buffer): string {
 	return createHash("sha256").update(bytes).digest("hex");
@@ -271,8 +271,7 @@ export function collectFilesFromDir(dir: string, opts?: CollectWorkdirOptions): 
 			if (st.isSymbolicLink()) continue;
 
 			if (st.isDirectory()) {
-				const relDir = full.slice(realRootPrefix.length).replace(/\\/g, "/").toLowerCase();
-				if (relDir === ".config/gcloud" || relDir === "config/gcloud") {
+				if (lowerName === "gcloud" && /^\.?config$/i.test(basename(cur))) {
 					opts?.onSkip?.(relative(realRoot, full), "secret");
 					continue;
 				}

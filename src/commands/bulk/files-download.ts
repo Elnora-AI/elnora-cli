@@ -66,7 +66,8 @@ function uniqueName(preferred: string, fileId: string, outDir: string, used: Set
 		const safeExt = truncateUtf8Bytes(ext, maxExtBytes);
 		const end = `${suffix}${safeExt}`;
 		const kept = truncateUtf8Bytes(stem, MAX_FILENAME_BYTES - Buffer.byteLength(end));
-		const combined = `${kept}${end}`;
+		// The cut can end on a dot or a space, which Windows drops.
+		const combined = `${kept}${end}`.replace(/[. ]+$/, "");
 		return combined || truncateUtf8Bytes(fileId, MAX_FILENAME_BYTES);
 	};
 	let candidate = nameWith("");

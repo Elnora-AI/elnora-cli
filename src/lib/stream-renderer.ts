@@ -17,6 +17,54 @@ import { isColorEnabled, isTTY, stripControlChars } from "./tty.js";
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_INTERVAL_MS = 80;
 
+const PEM_BEGIN_LINE_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+const PEM_END_LINE_RE = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+/** Complete line ending in a secret key label whose value may arrive on the next line. */
+const MULTILINE_SECRET_KEY_LINE_RE =
+	/(?<![A-Za-z0-9_.-])["']?(?:[A-Za-z0-9_.-]{0,64}(?:api[_-]?key|apikey|service[_-]?key|secret[_-]?(?:access[_-]?)?key(?:[_-]?base)?|access[_-]?key[_-]?id|(?:private|signing|encryption)[_-]?key|password|passwd|passphrase|secret|token)|authorization|set-cookie|cookie|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|signature)["']?\s*[:=]\s*(?:(?:Bearer|Basic)\s*)?$/i;
+
+/**
+ * Return the largest complete-line prefix of `pending` that is safe to scrub and flush now.
+ * Holds back an unclosed PEM private key block or a trailing secret key label (`password:\n`)
+ * so header/key context stays attached when the following lines arrive or on mid-secret EOF.
+ */
+function safeFlushCutoff(pending: string): number {
+	const lastNewline = pending.lastIndexOf("\n") + 1;
+	if (lastNewline === 0) return 0;
+
+	let openPemStart: number | null = null;
+	let lastNonEmptyStart = -1;
+	let lastNonEmptyLine = "";
+	let pos = 0;
+
+	while (pos < lastNewline) {
+		const nl = pending.indexOf("\n", pos);
+		const lineEnd = nl === -1 || nl >= lastNewline ? lastNewline : nl + 1;
+		const line = pending.slice(pos, lineEnd).replace(/[\r\n]+$/, "");
+
+		if (openPemStart === null) {
+			if (line.includes("PRIVATE KEY") && PEM_BEGIN_LINE_RE.test(line)) {
+				openPemStart = pos;
+			}
+		} else if (line.includes("PRIVATE KEY") && PEM_END_LINE_RE.test(line)) {
+			openPemStart = null;
+		}
+
+		if (line.trim().length > 0) {
+			lastNonEmptyStart = pos;
+			lastNonEmptyLine = line;
+		}
+
+		pos = lineEnd;
+	}
+
+	if (openPemStart !== null) return openPemStart;
+	if (lastNonEmptyStart !== -1 && MULTILINE_SECRET_KEY_LINE_RE.test(lastNonEmptyLine)) {
+		return lastNonEmptyStart;
+	}
+	return lastNewline;
+}
+
 export class StreamRenderer {
 	private spinnerInterval: ReturnType<typeof setInterval> | null = null;
 	private spinnerFrame = 0;
@@ -115,7 +163,15 @@ export class StreamRenderer {
 	}
 
 	private printReply(withOpenLine = true): void {
-		const ready = withOpenLine ? this.reply : this.reply.slice(0, this.reply.lastIndexOf("\n") + 1);
+		let ready: string;
+		if (withOpenLine) {
+			ready = this.reply;
+		} else if (this.reply.startsWith(this.printed)) {
+			const pending = this.reply.slice(this.printed.length);
+			ready = this.reply.slice(0, this.printed.length + safeFlushCutoff(pending));
+		} else {
+			ready = this.reply.slice(0, safeFlushCutoff(this.reply));
+		}
 		if (ready === this.printed) return;
 		const continues = ready.startsWith(this.printed);
 		if (!continues) this.endLine();

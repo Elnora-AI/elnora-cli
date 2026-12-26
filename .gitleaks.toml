@@ -9,9 +9,21 @@
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Unit-test fixtures use synthetic elnora_live_ placeholder keys, not real secrets."
 paths = [
   '''__tests__/.*''',
   '''tests/.*''',
+]
+
+[[allowlists]]
+description = "Historical prose comment in src/lib/errors.ts naming the Ed25519PrivateKey type (already reworded on HEAD)."
+commits = [
+  "2ba3c0bebeacc88b6a34d4be22fb39cb1ab9842b",
+]
+paths = [
+  '''src/lib/errors\.ts''',
+]
+regexes = [
+  '''signing_key:\s*Ed25519PrivateKey''',
 ]

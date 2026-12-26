@@ -183,7 +183,10 @@ export const usageEventsCsv: ElnoraCommand<z.infer<typeof eventsCsvInputSchema>>
 	formatOutput: formatUnknown,
 };
 
-const queryInputSchema = z.object(usageFiltersShape);
+const queryInputSchema = z.object({
+	...usageFiltersShape,
+	top: z.coerce.number().int().min(1).max(50).optional().describe("Number of groups to return (default: 10)"),
+});
 
 export const usageQuery: ElnoraCommand<z.infer<typeof queryInputSchema>> = {
 	name: "usage.query",
@@ -194,7 +197,7 @@ export const usageQuery: ElnoraCommand<z.infer<typeof queryInputSchema>> = {
 	annotations: usageRead,
 
 	async execute(input, ctx) {
-		return ctx.client.get("usage_query", { queryParams: usageFilterParams(input) });
+		return ctx.client.get("usage_query", { queryParams: { ...usageFilterParams(input), top: input.top } });
 	},
 
 	formatOutput: formatUnknown,
@@ -202,6 +205,7 @@ export const usageQuery: ElnoraCommand<z.infer<typeof queryInputSchema>> = {
 
 const queryCsvInputSchema = z.object({
 	...usageFiltersShape,
+	top: z.coerce.number().int().min(1).max(50).optional().describe("Number of groups to return (default: 10)"),
 	outputFile: z.string().optional().describe("Local path to save the CSV"),
 });
 
@@ -214,7 +218,7 @@ export const usageQueryCsv: ElnoraCommand<z.infer<typeof queryCsvInputSchema>> =
 	annotations: usageRead,
 
 	async execute(input, ctx) {
-		return fetchCsv(ctx, "usage_query_csv", usageFilterParams(input), input.outputFile);
+		return fetchCsv(ctx, "usage_query_csv", { ...usageFilterParams(input), top: input.top }, input.outputFile);
 	},
 
 	formatOutput: formatUnknown,
@@ -293,7 +297,7 @@ export const usageMeQuery: ElnoraCommand<z.infer<typeof queryInputSchema>> = {
 	annotations: usageRead,
 
 	async execute(input, ctx) {
-		return ctx.client.get("usage_me_query", { queryParams: usageFilterParams(input) });
+		return ctx.client.get("usage_me_query", { queryParams: { ...usageFilterParams(input), top: input.top } });
 	},
 
 	formatOutput: formatUnknown,
@@ -308,7 +312,7 @@ export const usageMeQueryCsv: ElnoraCommand<z.infer<typeof queryCsvInputSchema>>
 	annotations: usageRead,
 
 	async execute(input, ctx) {
-		return fetchCsv(ctx, "usage_me_query_csv", usageFilterParams(input), input.outputFile);
+		return fetchCsv(ctx, "usage_me_query_csv", { ...usageFilterParams(input), top: input.top }, input.outputFile);
 	},
 
 	formatOutput: formatUnknown,

@@ -232,4 +232,53 @@ describe("StreamRenderer", () => {
 			expect(written(stdoutWrite)).toBe(terminal ? "Half a line" : "");
 		}
 	});
+
+	test("buffers multi-line PEM private keys and multiline password: values until closed, and scrubs on mid-secret EOF", () => {
+		process.stdout.isTTY = true;
+
+		// Complete PEM block streamed line-by-line
+		const pemRenderer = new StreamRenderer({ scrubLineBuffered: true });
+		pemRenderer.renderEvent({ type: "token", content: "Safe intro\n" });
+		expect(written(stdoutWrite)).toBe("Safe intro\n");
+		pemRenderer.renderEvent({ type: "token", content: "-----BEGIN RSA PRIVATE KEY-----\n" });
+		expect(written(stdoutWrite)).toBe("Safe intro\n");
+		pemRenderer.renderEvent({ type: "token", content: "MIIEowIBAAKCAQEA7SecretBodyLine1\n" });
+		expect(written(stdoutWrite)).toBe("Safe intro\n");
+		pemRenderer.renderEvent({ type: "token", content: "-----END RSA PRIVATE KEY-----\nSafe outro\n" });
+		const pemOut = written(stdoutWrite);
+		expect(pemOut).not.toContain("SecretBodyLine1");
+		expect(pemOut).not.toContain("BEGIN RSA PRIVATE KEY");
+		expect(pemOut).toContain("Safe intro\n[REDACTED]\nSafe outro\n");
+
+		// Truncated PEM on mid-secret EOF preserves prior context and still scrubs the partial body
+		stdoutWrite.mockClear();
+		const truncPem = new StreamRenderer({ scrubLineBuffered: true });
+		truncPem.renderEvent({ type: "token", content: "Before key\n-----BEGIN PRIVATE KEY-----\nMIIEowIBAAK99" });
+		expect(written(stdoutWrite)).toBe("Before key\n");
+		truncPem.close();
+		const truncOut = written(stdoutWrite);
+		expect(truncOut).toContain("Before key\n");
+		expect(truncOut).not.toContain("MIIEowIBAAK99");
+		expect(truncOut).toContain("[REDACTED]");
+
+		// Multi-line password:\n<value> streamed across lines and on mid-secret EOF
+		stdoutWrite.mockClear();
+		const kvRenderer = new StreamRenderer({ scrubLineBuffered: true });
+		kvRenderer.renderEvent({ type: "token", content: "Config:\npassword:\n" });
+		expect(written(stdoutWrite)).toBe("Config:\n");
+		kvRenderer.renderEvent({ type: "token", content: "  MyDbPass99!\nDone\n" });
+		const kvOut = written(stdoutWrite);
+		expect(kvOut).not.toContain("MyDbPass99!");
+		expect(kvOut).toContain("Config:\npassword:\n  [REDACTED]\nDone\n");
+
+		stdoutWrite.mockClear();
+		const kvEof = new StreamRenderer({ scrubLineBuffered: true });
+		kvEof.renderEvent({ type: "token", content: "Header\npassword:\n\nMidStreamSecret42" });
+		expect(written(stdoutWrite)).toBe("Header\n");
+		kvEof.close();
+		const kvEofOut = written(stdoutWrite);
+		expect(kvEofOut).toContain("Header\n");
+		expect(kvEofOut).not.toContain("MidStreamSecret42");
+		expect(kvEofOut).toContain("[REDACTED]");
+	});
 });

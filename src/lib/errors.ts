@@ -136,7 +136,7 @@ const PEM_END_MARKER = "-----END ";
 const PEM_HEADER_RE = /^-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----$/;
 const PEM_FOOTER_RE = /^-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----$/;
 const URL_HOST_START_RE =
-	/^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?){0,15}\.?)(?::\d{1,5})?(?:[/?#),;\]}]|$)/;
+	/^(?:\[[0-9a-fA-F:]+\]|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?){0,15}\.?)(?::\d{1,5})?(?![A-Za-z0-9_-])/;
 const HTTP_HOST_PORT_USER_RE = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|[a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i;
 const SENSITIVE_QUERY_KEYS = new Set([
 	"signature",
@@ -326,7 +326,7 @@ function scrubPemPrivateKeys(text: string): string {
 			continue;
 		}
 
-		// Truncated PEM key: require whitespace followed by >=20 base64/whitespace chars starting with base64.
+		// Truncated PEM key: require whitespace followed by >=8 base64/whitespace chars starting with base64.
 		let scan = bodyStart;
 		while (scan < text.length && isWhitespaceCode(text.charCodeAt(scan))) {
 			scan++;
@@ -342,7 +342,7 @@ function scrubPemPrivateKeys(text: string): string {
 					break;
 				}
 			}
-			if (scan - payloadStart >= 20) {
+			if (scan - payloadStart >= 8) {
 				parts.push(text.slice(lastEmitted, beginIdx), "[REDACTED]");
 				lastEmitted = scan;
 				pos = scan;

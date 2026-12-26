@@ -752,11 +752,33 @@ describe("Credential scrubbing", () => {
 		}
 	});
 
+	test("scrubs URL passwords before trailing punctuation, markdown, literal escapes, and env hosts in < 1 ms", () => {
+		scrub("postgres://u:p@h/d");
+
+		const cases: [string, string][] = [
+			["redis://:SuperSecret99@db: refused", "redis://:[REDACTED]@db: refused"],
+			["Run `postgres://u:SuperSecret99@db` now", "Run `postgres://u:[REDACTED]@db` now"],
+			["**postgres://u:SuperSecret99@db**", "**postgres://u:[REDACTED]@db**"],
+			["|postgres://u:SuperSecret99@db|", "|postgres://u:[REDACTED]@db|"],
+			["Failed on postgres://u:SuperSecret99@db!", "Failed on postgres://u:[REDACTED]@db!"],
+			["postgres://u:SuperSecret99@db\\nnext", "postgres://u:[REDACTED]@db\\nnext"],
+			["postgres://u:SuperSecret99@${DB_HOST}:5432/app", "postgres://u:[REDACTED]@${DB_HOST}:5432/app"],
+			["postgres://u:SuperSecret99@$DB_HOST/app", "postgres://u:[REDACTED]@$DB_HOST/app"],
+		];
+		for (const [input, expected] of cases) {
+			expect(scrub(input), `URL password leak for ${input}`).toBe(expected);
+			const elapsedMs = fastestOfThree(() => scrub(input));
+			expect(elapsedMs, `scrub took ${elapsedMs.toFixed(3)}ms on ${input}`).toBeLessThan(1);
+		}
+	});
+
 	test("scrubs 100,000-char pathological inputs in linear time (< 50 ms, no JWT/URL/email/PEM ReDoS)", () => {
 		const inputs = [
 			"-eyJ".repeat(25_000),
 			"http://".repeat(15_000),
 			`${"http://".repeat(15_000)}?`,
+			`postgres://u:${"@".repeat(50_000)}`,
+			`postgres://u:${`${"a".repeat(70)}@`.repeat(1_400)}`,
 			"a".repeat(100_000),
 			"a.b.".repeat(25_000),
 			`a@${"b.".repeat(50_000)}`,

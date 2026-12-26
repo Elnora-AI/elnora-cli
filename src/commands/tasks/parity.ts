@@ -19,7 +19,7 @@ export const tasksWithdrawQueued: ElnoraCommand<z.infer<typeof withdrawQueuedInp
 	description: "Withdraw a queued follow-up message before the agent processes it",
 	inputSchema: withdrawQueuedInput,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true, idempotentHint: true, mcpScopes: ["tasks:write"] },
+	annotations: { destructiveHint: true, idempotentHint: true, mcpScopes: ["tasks:write", "messages:write"] },
 	async execute(input, ctx) {
 		await ctx.client.del("task_queued_message", { pathParams: { id: input.taskId, queuedId: input.queuedId } });
 		return { withdrawn: true, taskId: input.taskId, queuedId: input.queuedId };

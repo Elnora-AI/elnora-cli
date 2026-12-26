@@ -197,7 +197,7 @@ const GROUP_BLURB: Record<string, string> = {
 	library: "Manage your organization's shared library.",
 	limits: "Inspect organization and personal spend limits.",
 	models: "Inspect the model catalogue, org policy, changes, and request task budget increases.",
-	orgs: "Manage organizations, members, invitations, SSO status, and compliance exports.",
+	orgs: "View and update organizations, list members and invitations, read SSO status, and request compliance exports.",
 	protocols: "Generate and optimize bioprotocols.",
 	review: "Approve or reject Knowledge Base auto-tidy proposals.",
 	routines: "Manage scheduled and command-triggered routines.",
@@ -257,7 +257,7 @@ registry, so it always matches the installed version.
 
 \`\`\`bash
 npm install -g @elnora-ai/cli
-# or: brew install elnora-ai/tap/elnora
+# or: brew install elnora-ai/cli/elnora
 \`\`\`
 
 ## Authenticate
@@ -282,12 +282,14 @@ These apply to every command:
 
 | Command | Description |
 | --- | --- |
-| \`elnora setup\` | Interactive first-time setup. |
+| \`elnora run\` | Run one prompt from start to finish: attach files, wait for the answer, download the outputs. |
+| \`elnora setup\` | Configure your AI coding tools to use Elnora. |
 | \`elnora doctor\` | Diagnose your environment and auth. |
 | \`elnora whoami\` | Show the current authenticated identity. |
+| \`elnora config show\` | Show the resolved endpoints, active profile, and key source. |
 | \`elnora open\` | Open Elnora resources in the browser. |
 | \`elnora mcp\` | Run the local MCP server. |
-| \`elnora update\` | Update the CLI to the latest version. |
+| \`elnora update\` | Check for updates (\`--install\` applies them). |
 | \`elnora completion\` | Generate shell completions. |
 
 ## Command groups

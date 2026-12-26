@@ -43,7 +43,7 @@ body:
       label: Steps to Reproduce
       description: Step-by-step instructions to reproduce the bug.
       placeholder: |
-        1. Run `elnora projects list`
+        1. Run `elnora tasks list`
         2. See error
     validations:
       required: true

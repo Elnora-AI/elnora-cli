@@ -11,7 +11,7 @@ description: >
 
 # Elnora Search
 
-Search tasks, files, or all resources across projects by keyword.
+Search tasks, files, or all resources by keyword.
 
 ## Tool Access
 
@@ -23,7 +23,7 @@ Run commands via your Bash/Shell tool as `elnora <group> <action> ...`. Verify w
 
 **Option B — MCP tools (when CLI isn't installed)**
 
-Look for tools prefixed `mcp__elnora__` in your available tools. Call them with structured parameters (camelCase — e.g. `projectId`, not `project-id`). See the "MCP Tool Names" table below for the mapping.
+Look for tools prefixed `mcp__elnora__` in your available tools. Call them with structured parameters (camelCase — e.g. `pageSize`, not `page-size`). See the "MCP Tool Names" table below for the mapping.
 
 **If neither is available, tell the user to install one:**
 
@@ -52,7 +52,7 @@ $CLI --compact search tasks --query "BRCA1" --page-size 10
 Results include `snippet` with HTML-bold match highlights and `rank` for relevance:
 
 ```json
-{"items":[{"type":"task","id":"<UUID>","title":"...","snippet":"...with <b>highlighted</b> matches...","projectId":"<UUID>","rank":0.06}],"page":1,"totalCount":N,"hasNextPage":false}
+{"items":[{"type":"task","id":"<UUID>","title":"...","snippet":"...with <b>highlighted</b> matches...","createdAt":"...","rank":0.06}],"page":1,"totalCount":N,"hasNextPage":false}
 ```
 
 ### Search Files
@@ -66,12 +66,10 @@ $CLI --compact search files --query "template" --page 2
 
 ```bash
 $CLI --compact search file-content --query "annealing temperature"
-$CLI --compact search file-content --query "BRCA1" --project-id <PROJECT_ID>
+$CLI --compact search file-content --query "BRCA1" --page-size 50
 ```
 
-Full-text search inside file contents. Also available as `files search-content` (which uses `--project` instead of `--project-id`).
-
-Note: `search file-content` uses `--project-id` (field name: `projectId`, optional so it's a flag). `files search-content` uses `--project` (field name: `project`).
+Full-text search inside file contents. Also available as `files search-content`. To find a file by its name only, use `files search --q "..."`.
 
 ### Search All
 

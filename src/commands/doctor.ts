@@ -19,14 +19,13 @@ interface CheckResult {
 	msg: string;
 }
 
-const EXPECTED_SKILLS = [
+export const EXPECTED_SKILLS = [
 	"elnora-admin",
 	"elnora-agent",
 	"elnora-files",
 	"elnora-folders",
 	"elnora-orgs",
 	"elnora-platform",
-	"elnora-projects",
 	"elnora-review",
 	"elnora-search",
 	"elnora-tasks",
@@ -304,7 +303,7 @@ function checkPluginVersion(): CheckResult {
 		}
 		return {
 			status: "warn",
-			msg: `Plugin version         v${pluginVersion} (CLI is v${VERSION}) — restart Claude Code to refresh`,
+			msg: `Plugin version         v${pluginVersion} (CLI is v${VERSION}) — update the plugin, then restart Claude Code`,
 		};
 	} catch (e) {
 		return {

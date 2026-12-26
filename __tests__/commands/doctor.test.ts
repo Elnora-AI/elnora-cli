@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Command } from "commander";
@@ -20,7 +20,7 @@ vi.mock("../../src/lib/install-discovery.js", async (importOriginal) => {
 });
 
 // Dynamic import after mock so constants are built with mocked homedir
-const { addDoctorCommand } = await import("../../src/commands/doctor.js");
+const { addDoctorCommand, EXPECTED_SKILLS } = await import("../../src/commands/doctor.js");
 const { detectAllInstalls } = await import("../../src/lib/install-discovery.js");
 const { VERSION } = await import("../../src/lib/config.js");
 
@@ -134,7 +134,6 @@ describe("elnora doctor", () => {
 			"elnora-folders",
 			"elnora-orgs",
 			"elnora-platform",
-			"elnora-projects",
 			"elnora-review",
 			"elnora-search",
 			"elnora-tasks",
@@ -157,13 +156,19 @@ describe("elnora doctor", () => {
 		const output = capture.getOutput();
 		// Verify the Claude Code section reports clean results
 		expect(output).toMatch(/✓[^\n]*Plugin enabled.*elnora@elnora-plugins/);
-		expect(output).toMatch(/✓[^\n]*Skills installed.*10 skills/);
+		expect(output).toMatch(/✓[^\n]*Skills installed.*9 skills/);
 		// Split the Plugin version check into a structure match + a literal
 		// substring check so we don't have to build a regex from VERSION
 		// (avoids regex-escaping pitfalls flagged by CodeQL).
 		expect(output).toMatch(/✓[^\n]*Plugin version/);
 		expect(output).toContain(`v${VERSION} (matches CLI)`);
 		capture.restore();
+	});
+
+	test("the expected skills are exactly the folders in skills/", () => {
+		const skills = new URL("../../skills/", import.meta.url);
+		const folders = readdirSync(skills).filter((name) => existsSync(new URL(`${name}/SKILL.md`, skills)));
+		expect(EXPECTED_SKILLS).toEqual(folders.sort());
 	});
 
 	test("fails plugin check when settings.json has legacy entry only", async () => {
@@ -195,7 +200,6 @@ describe("elnora doctor", () => {
 			"elnora-folders",
 			"elnora-orgs",
 			"elnora-platform",
-			"elnora-projects",
 			"elnora-review",
 			"elnora-search",
 			"elnora-tasks",
@@ -214,7 +218,7 @@ describe("elnora doctor", () => {
 		addDoctorCommand(program);
 		await program.parseAsync(["node", "elnora", "doctor"]);
 		const output = capture.getOutput();
-		expect(output).toMatch(/![^\n]*Plugin version.*v1\.2\.0.*restart Claude Code/);
+		expect(output).toMatch(/![^\n]*Plugin version.*v1\.2\.0.*update the plugin, then restart Claude Code/);
 		capture.restore();
 	});
 

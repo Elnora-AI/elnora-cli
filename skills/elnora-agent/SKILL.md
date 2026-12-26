@@ -52,7 +52,7 @@ CLI="elnora"
 
 ```bash
 # Create a task and wait for the response
-$CLI --compact tasks create --project <PROJECT_ID> --title "My task" --message "Your request"
+$CLI --compact tasks create --title "My task" --message "Your request" --wait
 
 # Send follow-up and wait for response
 $CLI --compact tasks send <TASK_ID> --message "Follow-up request" --wait

@@ -1,19 +1,19 @@
 ---
 name: elnora-orgs
 description: >
-  This skill should be used when the user asks to "list organizations", "create org",
-  "org members", "billing", "invite member", "manage invitations", "list invitations",
-  "resend invitation", "reinvite", "cancel invitation", "accept invitation",
-  "get invitation info", "remove member from org", "organization library",
+  This skill should be used when the user asks to "list organizations", "rename org",
+  "org members", "billing", "invite member", "list invitations",
+  "get invitation info", "organization library",
   "shared library", "library files", "library folders", "set default org",
-  "delete org", "list all orgs", "set stripe", "search members", "member directory",
+  "search members", "member directory",
   "find a member", "look up a user id to share with", "auto-tidy", "set auto-tidy",
+  "single sign-on", "export organization data",
   or any task involving Elnora Platform organization management and shared library resources.
 ---
 
 # Elnora Organizations & Library
 
-Manage organizations, members, billing, invitations, and the shared organization library.
+Read organizations, members, billing and invitations, and manage the shared organization library.
 
 ## Tool Access
 
@@ -25,7 +25,7 @@ Run commands via your Bash/Shell tool as `elnora <group> <action> ...`. Verify w
 
 **Option B — MCP tools (when CLI isn't installed)**
 
-Look for tools prefixed `mcp__elnora__` in your available tools. Call them with structured parameters (camelCase — e.g. `projectId`, not `project-id`). See the "MCP Tool Names" table below for the mapping.
+Look for tools prefixed `mcp__elnora__` in your available tools. Call them with structured parameters (camelCase — e.g. `orgId`, not `org-id`). See the "MCP Tool Names" table below for the mapping.
 
 **If neither is available, tell the user to install one:**
 
@@ -56,21 +56,13 @@ $CLI --compact orgs list
 $CLI --compact orgs get <ORG_ID>
 ```
 
-### Create Organization
-
-```bash
-$CLI --compact orgs create --name "Elnora Bio Lab"
-$CLI --compact orgs create --name "Elnora Bio Lab" --description "Main research org"
-```
-
 ### Update Organization
 
 ```bash
 $CLI --compact orgs update <ORG_ID> --name "New Name"
-$CLI --compact orgs update <ORG_ID> --description "Updated description"
 ```
 
-Must provide at least one of `--name` or `--description`.
+`--name` is required. It is the only thing this command changes.
 
 ### List Members
 
@@ -78,22 +70,9 @@ Must provide at least one of `--name` or `--description`.
 $CLI --compact orgs members <ORG_ID>
 ```
 
-### Update Member Role
+### Invite, Remove or Change Members
 
-```bash
-$CLI --compact orgs update-role <ORG_ID> <MEMBERSHIP_ID> --role Admin
-```
-
-Both positional. `--role` is required. Uses the **membership ID** (not user ID) — get it from `orgs members`.
-
-### Remove Member
-
-```bash
-$CLI --compact orgs remove-member <ORG_ID> <MEMBERSHIP_ID>
-# -> {"removed":true}
-```
-
-Both positional. Destructive — confirm with user first.
+These need a person who is signed in to the web app. No CLI command or MCP tool does them. Send the user (Owner or Admin) to Organization settings > Members. There is also no command that creates or deletes an organization.
 
 ### Get Billing
 
@@ -108,7 +87,7 @@ $CLI --compact orgs files <ORG_ID>
 $CLI --compact orgs files <ORG_ID> --page 2 --page-size 50
 ```
 
-`<ORG_ID>` is positional (`orgId`). Lists all files across all projects in the organization.
+`<ORG_ID>` is positional (`orgId`). Lists all files in the organization. Owner or Admin.
 
 ### Search Member Directory
 
@@ -133,42 +112,23 @@ $CLI --compact orgs set-autotidy <ORG_ID>             # turn off (omit --enabled
 
 Toggles KB auto-tidy for the org. When on, the agent proposes folder/file tidy-ups that land in the review queue (see the `elnora-review` skill).
 
-### Set Stripe Customer ID (SystemAdmin)
+### Single Sign-On Status
 
 ```bash
-$CLI --compact orgs set-stripe <ORG_ID> <CUSTOMER_ID>
+$CLI --compact orgs sso <ORG_ID>
 ```
 
-Both positional. Example: `elnora --compact orgs set-stripe <ORG_ID> cus_xxx`
-
-### List All Organizations (SystemAdmin)
+### Export Organization Data
 
 ```bash
-$CLI --compact orgs list-all
+$CLI --compact orgs export-request <ORG_ID> --reason "Yearly audit"
+$CLI --compact orgs export-status <ORG_ID> <JOB_ID>
+$CLI --compact orgs export-download <ORG_ID> <JOB_ID> --output-file ./export.zip
 ```
 
-### Delete Organization
-
-```bash
-$CLI --compact orgs delete <ORG_ID>
-$CLI --compact orgs delete <ORG_ID> --yes
-# -> {"deleted":true,"orgId":"<UUID>"}
-```
-
-**DANGEROUS.** Requires y/N confirmation. Use `--yes` to skip (non-interactive/CI only).
+The key needs the `orgs:export` scope. Request the export, check its status until it is ready, then download it. The archive holds the organization's data — confirm with user first.
 
 ## Invitation Commands
-
-### Send Invitation
-
-```bash
-$CLI --compact orgs invite <ORG_ID> --email user@example.com
-$CLI --compact orgs invite <ORG_ID> --email user@example.com --role Admin
-```
-
-**Smart upsert:** if an invitation already exists for this email (pending *or*
-expired), `orgs invite` routes to the resend endpoint automatically — you don't
-need to cancel first, and the invitation ID stays stable across resends.
 
 ### List Invitations
 
@@ -180,28 +140,6 @@ Returns all unaccepted invitations, both **pending** and **expired**. Use the
 `isExpired` field on each item to distinguish them. Accepted invitations are
 excluded (they're members now).
 
-### Resend Invitation
-
-```bash
-$CLI --compact orgs resend-invite <ORG_ID> <INVITATION_ID>
-```
-
-Regenerates the invitation token, extends the expiry by 7 days, and re-sends
-the invitation email. Works on both pending and expired invitations. Preserves
-the invitation ID so external references remain valid.
-
-Both positional. Prefer this command when you already have an invitation ID;
-use `orgs invite` by email when you don't.
-
-### Cancel Invitation
-
-```bash
-$CLI --compact orgs cancel-invite <ORG_ID> <INVITATION_ID>
-# -> {"cancelled":true,"invitationId":"..."}
-```
-
-Both positional. Works on pending or expired invitations (any unaccepted row).
-
 ### Get Invitation Info (by token)
 
 ```bash
@@ -210,52 +148,42 @@ $CLI --compact orgs invitation-info --token <TOKEN>
 
 `--token` is a flag (not positional — `token` doesn't end in "Id").
 
-### Accept Invitation
-
-```bash
-$CLI --compact orgs accept-invite --token <TOKEN>
-```
-
-`--token` is a flag.
-
 ## Organization Library Commands
 
-The organization library holds shared files and folders accessible to all org members.
+The organization library holds shared files and folders accessible to all org members. `<ORG_ID>` is positional in every library command. Creating, renaming and deleting folders needs an Owner or Admin.
 
 ### List Library Files
 
 ```bash
-$CLI --compact library files --org <ORG_ID>
-$CLI --compact library files --org <ORG_ID> --page 2 --page-size 50
+$CLI --compact library files <ORG_ID>
+$CLI --compact library files <ORG_ID> --page 2 --page-size 50
 ```
-
-`--org` is a flag (`org` doesn't end in "Id").
 
 ### List Library Folders
 
 ```bash
-$CLI --compact library folders --org <ORG_ID>
+$CLI --compact library folders <ORG_ID>
 ```
 
 ### Create Library Folder
 
 ```bash
-$CLI --compact library create-folder --org <ORG_ID> --name "Shared Protocols"
-$CLI --compact library create-folder --org <ORG_ID> --name "Sub Folder" --parent <PARENT_FOLDER_ID>
+$CLI --compact library create-folder <ORG_ID> --name "Shared Protocols"
+$CLI --compact library create-folder <ORG_ID> --name "Sub Folder" --parent <PARENT_FOLDER_ID>
 ```
 
 ### Rename Library Folder
 
 ```bash
-$CLI --compact library rename-folder --org <ORG_ID> <FOLDER_ID> --name "New Name"
+$CLI --compact library rename-folder <ORG_ID> <FOLDER_ID> --name "New Name"
 ```
 
-`<FOLDER_ID>` is positional (`folderId`). `--org` and `--name` are flags.
+`<ORG_ID>` and `<FOLDER_ID>` are positional. `--name` is a flag.
 
 ### Delete Library Folder
 
 ```bash
-$CLI --compact library delete-folder --org <ORG_ID> <FOLDER_ID>
+$CLI --compact library delete-folder <ORG_ID> <FOLDER_ID>
 # -> {"deleted":true,"folderId":"..."}
 ```
 
@@ -267,25 +195,19 @@ Destructive — confirm with user first.
 |-------------|---------------|
 | `orgs list` | `elnora_orgs_list` |
 | `orgs get` | `elnora_orgs_get` |
-| `orgs create` | `elnora_orgs_create` |
 | `orgs update` | `elnora_orgs_update` |
 | `orgs members` | `elnora_orgs_members` |
-| `orgs update-role` | `elnora_orgs_updateRole` |
-| `orgs remove-member` | `elnora_orgs_removeMember` |
 | `orgs billing` | `elnora_orgs_billing` |
 | `orgs files` | `elnora_orgs_files` |
 | `orgs directory` | `elnora_orgs_directory` |
 | `orgs set-autotidy` | `elnora_orgs_setAutotidy` |
 | `orgs set-default` | `elnora_orgs_setDefault` |
-| `orgs set-stripe` | `elnora_orgs_setStripe` |
-| `orgs list-all` | `elnora_orgs_listAll` |
-| `orgs delete` | `elnora_orgs_delete` |
-| `orgs invite` | `elnora_orgs_invite` |
+| `orgs sso` | `elnora_orgs_sso` |
+| `orgs export-request` | `elnora_orgs_export` with `action: "request"` |
+| `orgs export-status` | `elnora_orgs_export` with `action: "status"` |
+| `orgs export-download` | `elnora_orgs_export` with `action: "download"` |
 | `orgs invitations` | `elnora_orgs_invitations` |
-| `orgs resend-invite` | `elnora_orgs_resendInvite` |
-| `orgs cancel-invite` | `elnora_orgs_cancelInvite` |
 | `orgs invitation-info` | `elnora_orgs_invitationInfo` |
-| `orgs accept-invite` | `elnora_orgs_acceptInvite` |
 | `library files` | `elnora_library_files` |
 | `library folders` | `elnora_library_folders` |
 | `library create-folder` | `elnora_library_createFolder` |
@@ -301,32 +223,17 @@ ORG=$($CLI --compact orgs list | jq -r 'if type == "array" then .[0].id else .it
 $CLI --compact orgs billing "$ORG"
 ```
 
-**Invite a team member:**
+**Find a member to share a file with:**
 
 ```bash
-$CLI --compact orgs invite <ORG_ID> --email new.researcher@lab.com --role Member
-```
-
-**Resend a stalled or expired invitation (by email):**
-
-```bash
-# orgs invite is idempotent — if the email has any unaccepted invitation
-# (pending or expired), it automatically resends instead of creating a new one.
-$CLI --compact orgs invite <ORG_ID> --email new.researcher@lab.com
-```
-
-**Resend a specific invitation by ID:**
-
-```bash
-# 1. List invitations to find the ID (includes expired rows)
-$CLI --compact orgs invitations <ORG_ID>
-# 2. Resend the specific one
-$CLI --compact orgs resend-invite <ORG_ID> <INVITATION_ID>
+$CLI --compact orgs directory "$ORG" --query "ada"
+# Several people can match: check the name and email with the user, then:
+$CLI --compact files share <FILE_ID> --user-id <USER_ID> --role viewer
 ```
 
 **Browse shared library:**
 
 ```bash
-$CLI --compact library folders --org <ORG_ID>
-$CLI --compact library files --org <ORG_ID>
+$CLI --compact library folders <ORG_ID>
+$CLI --compact library files <ORG_ID>
 ```

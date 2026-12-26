@@ -40,8 +40,8 @@ Gates:
   (Windows) for the curl/PowerShell installers, or wherever npm/Homebrew put it.
   Surface the actual error; don't try to reinstall on the user's behalf without
   their consent.
-- `--help` lists the top-level command groups (`auth`, `projects`, `tasks`,
-  `files`, `orgs`, `folders`, `search`, `setup`, `doctor`, …). If the binary
+- `--help` lists the top-level command groups (`auth`, `tasks`, `files`,
+  `orgs`, `folders`, `search`, `setup`, `doctor`, …). If the binary
   runs but the command list is empty or truncated, the build is broken — surface
   it.
 
@@ -66,14 +66,14 @@ persist it to the profile so it survives the next shell.
 **2a. Get the key.** Tell the user, verbatim:
 
 > I need an Elnora Platform API key. Open
-> https://platform.elnora.ai/settings/api-keys in your browser, click
+> https://platform.elnora.ai/settings?section=api-keys in your browser, click
 > **Create key**, copy the value, and paste it here. The key starts with
 > `elnora_live_`.
 
 If your harness has a browser tool (for example **Chrome DevTools MCP**), offer
 to open that page for them: "Want me to open the API-keys page in your browser?"
 If they say yes, drive the browser only as far as the
-`https://platform.elnora.ai/settings/api-keys` page — the user must be signed in
+`https://platform.elnora.ai/settings?section=api-keys` page — the user must be signed in
 and clicks **Create key** themselves. Do NOT read the key out of the page DOM or
 screenshots; have the user paste it to you directly so the secret never passes
 through screen-scraped text. If no browser tool is available, just give them the
@@ -100,8 +100,9 @@ stat -f '%Sp' ~/.elnora/profiles.toml   # macOS
 ```
 
 Gates:
-- `auth login` exits 0 and reports the key verified (e.g. "N projects
-  accessible"). `auth status` exits 0 with `authenticated: true`.
+- `auth login` exits 0 and reports the key verified (`"verified": true`, or
+  "N organizations accessible" in a terminal). `auth status` exits 0 with
+  `authenticated: true`.
 - The key must start with `elnora_live_`. If the CLI rejects it with "API key
   must start with 'elnora_live_'" the user copied the wrong field — ask again.
 - `stat` must show `600` / `-rw-------`. If it's wider, run `chmod 600
@@ -115,17 +116,17 @@ Gates:
 
 ```sh
 elnora config show
-elnora projects list --limit 5
+elnora tasks list --page-size 5
 ```
 
 Gates:
 - `config show` prints the resolved endpoints (API base
   `https://platform.elnora.ai/api/v1`) and the active profile. Use this to
   confirm you're pointed at production, not a stale override.
-- `projects list` exits 0 and shows the user's projects OR an empty list with no
+- `tasks list` exits 0 and shows the user's tasks OR an empty list with no
   error. An empty list is valid (a brand-new account may have none) —
   distinguish that from a failed call. In a non-interactive shell the CLI
-  prints JSON by default, so `elnora projects list --limit 5 | jq '.items | length'`
+  prints JSON by default, so `elnora tasks list --page-size 5 | jq '.items | length'`
   is a clean programmatic check.
 
 ## Step 4 — Configure the user's AI coding tools (optional)
@@ -150,7 +151,7 @@ What each does:
 - **Claude Code** (`setup claude`) registers the `Elnora-AI/elnora-plugins`
   marketplace and enables the `elnora@elnora-plugins` plugin, which ships 9
   skills (`elnora-admin`, `elnora-agent`, `elnora-files`, `elnora-folders`,
-  `elnora-orgs`, `elnora-platform`, `elnora-projects`, `elnora-search`,
+  `elnora-orgs`, `elnora-platform`, `elnora-review`, `elnora-search`,
   `elnora-tasks`). After this the user restarts Claude Code and can drive the
   CLI in natural language. If `setup claude` can't run for some reason, the
   manual path is: `/plugin` → **Add marketplace** → `Elnora-AI/elnora-plugins`
@@ -197,10 +198,10 @@ Tell the user, in this order:
    paraphrase a clean bill of health if there were warnings.
 3. **How to use it** — a couple of entry points that match the user's harness:
    - **Under Claude Code with the plugin enabled:** natural language, e.g. "Use
-     Elnora to list my projects" or "Use Elnora to generate a PCR protocol for
+     Elnora to list my tasks" or "Use Elnora to generate a PCR protocol for
      BRCA1 exon 11."
-   - **Under any harness or standalone:** `elnora projects list`,
-     `elnora tasks create --project <id> --message "…"`,
+   - **Under any harness or standalone:** `elnora tasks list`,
+     `elnora tasks create --message "…"`,
      `elnora tasks send <task-id> --message "…" --stream`. Full command table
      in [`README.md`](README.md).
 4. **Multi-org note** — if you saved the key under a non-default `--profile`,
@@ -214,7 +215,7 @@ finish it before reporting done.
 1. `elnora --version` exits 0 and prints a semver.
 2. `elnora auth status` exits 0 with `authenticated: true`.
 3. `~/.elnora/profiles.toml` exists at mode `600` (skip on Windows).
-4. `elnora projects list --limit 5` exits 0 (an empty list is OK; an error is
+4. `elnora tasks list --page-size 5` exits 0 (an empty list is OK; an error is
    not).
 5. `elnora doctor` shows the CLI section passing (no `fail` lines); any `warn`
    or `skip` is understood and, if relevant, mentioned in the handoff.

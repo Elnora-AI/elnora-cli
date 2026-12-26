@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { getExitCode, ValidationError } from "../../lib/errors.js";
+import { ValidationError } from "../../lib/errors.js";
 import { extractExtension, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
 import type { OutputFormat } from "../../lib/output.js";
-import { confirmUpload } from "../_shared/confirm-upload.js";
+import { confirmUpload, sendUpload } from "../_shared/upload.js";
+import { runBulk } from "../bulk/_shared.js";
 
 const inputSchema = z.object({
 	filePaths: z.string().min(1).describe("Comma-separated local file paths to upload (max 50)"),
@@ -16,17 +17,6 @@ const inputSchema = z.object({
 });
 
 type Input = z.infer<typeof inputSchema>;
-
-interface FileResult {
-	fileName: string;
-	success: boolean;
-	fileId?: string;
-	versionId?: string;
-	sizeBytes?: number;
-	sha256?: string;
-	error?: string;
-	exitCode?: number;
-}
 
 export const filesUploadBatch: ElnoraCommand<Input> = {
 	name: "files.uploadBatch",
@@ -51,74 +41,43 @@ export const filesUploadBatch: ElnoraCommand<Input> = {
 			);
 		}
 
-		const results = new Array<FileResult>(paths.length);
-		let next = 0;
-
-		const worker = async () => {
-			while (true) {
-				const idx = next++;
-				if (idx >= paths.length) return;
-				const filePath = paths[idx];
+		const { results } = await runBulk({
+			action: "files.uploadBatch",
+			items: paths,
+			concurrency: input.concurrency,
+			dryRun: false,
+			itemLabel: (filePath) => basename(filePath),
+			operation: async (filePath) => {
 				const fileName = basename(filePath);
-				try {
-					if (isHazardFilename(fileName)) {
-						throw new ValidationError(`Blocked hazard extension '${extractExtension(fileName)}'`);
-					}
-					const fileBuffer = readBoundedFileSync(filePath, 104_857_600, {
-						emptyMessage: "File is empty (0 bytes)",
-						tooLargeMessage: () => "File exceeds 100 MB upload limit",
-					});
-					const fileSize = fileBuffer.byteLength;
-					const contentType = guessMimeType(fileName);
-
-					const endpoint = input.folderId ? "folder_upload" : "file_upload";
-					const uploadInfo = await ctx.client.post<Record<string, unknown>>(
-						endpoint,
-						{
-							fileName,
-							contentType,
-							fileSizeBytes: fileSize,
-							...(input.folderId ? { folderId: input.folderId } : {}),
-							...(input.taskId ? { taskId: input.taskId } : {}),
-						},
-						input.folderId ? { pathParams: { id: input.folderId } } : undefined,
-					);
-					const presignedUrl = (uploadInfo.uploadUrl ?? uploadInfo.url) as string | undefined;
-					const fileId = (uploadInfo.fileId ?? uploadInfo.id) as string | undefined;
-					const versionId = uploadInfo.versionId as string | undefined;
-					if (!presignedUrl || !fileId || !versionId) {
-						throw new ValidationError("Incomplete upload initiation response from server");
-					}
-
-					await ctx.client.putPresignedBytes(presignedUrl, fileBuffer, contentType);
-					await confirmUpload(ctx, fileId, versionId);
-
-					results[idx] = {
-						fileName,
-						success: true,
-						fileId,
-						versionId,
-						sizeBytes: fileSize,
-						sha256: createHash("sha256").update(fileBuffer).digest("hex"),
-					};
-				} catch (err) {
-					results[idx] = {
-						fileName,
-						success: false,
-						error: err instanceof Error ? err.message : String(err),
-						exitCode: getExitCode(err as Error),
-					};
+				if (isHazardFilename(fileName)) {
+					throw new ValidationError(`Blocked hazard extension '${extractExtension(fileName)}'`);
 				}
-			}
-		};
-
-		await Promise.all(Array.from({ length: Math.min(input.concurrency, paths.length) }, worker));
-		return results;
+				const bytes = readBoundedFileSync(filePath, 104_857_600, {
+					emptyMessage: "File is empty (0 bytes)",
+					tooLargeMessage: () => "File exceeds 100 MB upload limit",
+				});
+				const { fileId, versionId } = await sendUpload(ctx.client, {
+					fileName,
+					bytes,
+					contentType: guessMimeType(fileName),
+					folderId: input.folderId,
+					taskId: input.taskId,
+				});
+				await confirmUpload(ctx, fileId, versionId);
+				return {
+					fileId,
+					versionId,
+					sizeBytes: bytes.byteLength,
+					sha256: createHash("sha256").update(bytes).digest("hex"),
+				};
+			},
+		});
+		return results.map(({ item, ...result }) => ({ fileName: item, ...result }));
 	},
 
 	formatOutput(output: unknown, format: OutputFormat): string {
 		if (format === "compact") {
-			const results = output as FileResult[];
+			const results = output as { fileName: string; success: boolean }[];
 			return results.map((r) => `${r.fileName}: ${r.success ? "ok" : "FAILED"}`).join(", ");
 		}
 		return JSON.stringify(output, null, 2);

@@ -3,10 +3,10 @@ import { statSync } from "node:fs";
 import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { ElnoraError, ValidationError } from "../../lib/errors.js";
+import { ValidationError } from "../../lib/errors.js";
 import { contentTypeFor, extensionOf, isRejectedFormat, MAX_UPLOAD_BYTES } from "../../lib/formats.generated.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
-import { confirmUpload } from "../_shared/confirm-upload.js";
+import { confirmUpload, sendUpload } from "../_shared/upload.js";
 import { collectFilesFromDir, type SkipReason } from "../run.js";
 import { bulkConcurrencyInput, bulkDryRunInput, formatBulkOutput, parseCsvValues, runBulk } from "./_shared.js";
 
@@ -106,31 +106,15 @@ export const bulkFilesUpload: ElnoraCommand<Input> = {
 					emptyMessage: "Cannot upload an empty 0-byte file.",
 					tooLargeMessage: (size) => `File is ${size} bytes; the platform upload maximum is ${MAX_UPLOAD_BYTES} bytes.`,
 				});
-				const fileSize = fileBuffer.byteLength;
 				const contentType = contentTypeFor(fileName);
 
-				const endpoint = input.folder ? "folder_upload" : "file_upload";
-				const uploadInfo = await ctx.client.post<Record<string, unknown>>(
-					endpoint,
-					{
-						fileName,
-						contentType,
-						fileSizeBytes: fileSize,
-						...(input.folder ? { folderId: input.folder } : {}),
-						...(input.task ? { taskId: input.task } : {}),
-					},
-					input.folder ? { pathParams: { id: input.folder } } : undefined,
-				);
-				const presignedUrl = (uploadInfo.uploadUrl ?? uploadInfo.url) as string | undefined;
-				const fileId = (uploadInfo.fileId ?? uploadInfo.id) as string | undefined;
-				const versionId = uploadInfo.versionId as string | undefined;
-				if (!presignedUrl || !fileId || !versionId) {
-					throw new ElnoraError(
-						"Upload initiation returned an incomplete response (missing fileId/versionId/uploadUrl).",
-					);
-				}
-
-				await ctx.client.putPresignedBytes(presignedUrl, fileBuffer, contentType);
+				const { fileId, versionId } = await sendUpload(ctx.client, {
+					fileName,
+					bytes: fileBuffer,
+					contentType,
+					folderId: input.folder,
+					taskId: input.task,
+				});
 				await confirmUpload(ctx, fileId, versionId);
 
 				return {
@@ -139,7 +123,7 @@ export const bulkFilesUpload: ElnoraCommand<Input> = {
 					fileId,
 					versionId,
 					contentType,
-					sizeBytes: fileSize,
+					sizeBytes: fileBuffer.byteLength,
 					sha256: createHash("sha256").update(fileBuffer).digest("hex"),
 				};
 			},

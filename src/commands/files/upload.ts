@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { ElnoraError, ValidationError } from "../../lib/errors.js";
+import { ValidationError } from "../../lib/errors.js";
 import { extractExtension, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
 import type { OutputFormat } from "../../lib/output.js";
-import { confirmUpload } from "../_shared/confirm-upload.js";
+import { confirmUpload, sendUpload } from "../_shared/upload.js";
 
 const inputSchema = z.object({
 	filePath: z.string().min(1).describe("Local file path to upload"),
@@ -43,31 +43,15 @@ export const filesUpload: ElnoraCommand<Input> = {
 			emptyMessage: "Cannot upload an empty 0-byte file.",
 			tooLargeMessage: (size) => `File exceeds 100 MB upload limit (${size} bytes).`,
 		});
-		const fileSize = fileBuffer.byteLength;
 		const contentType = input.contentType ?? guessMimeType(fileName);
 
-		const endpoint = input.folderId ? "folder_upload" : "file_upload";
-		const initBody: Record<string, unknown> = {
+		const { fileId, versionId } = await sendUpload(ctx.client, {
 			fileName,
+			bytes: fileBuffer,
 			contentType,
-			fileSizeBytes: fileSize,
-			...(input.folderId ? { folderId: input.folderId } : {}),
-			...(input.taskId ? { taskId: input.taskId } : {}),
-		};
-		const uploadInfo = await ctx.client.post<Record<string, unknown>>(
-			endpoint,
-			initBody,
-			input.folderId ? { pathParams: { id: input.folderId } } : undefined,
-		);
-		const presignedUrl = (uploadInfo.uploadUrl ?? uploadInfo.url) as string | undefined;
-		const fileId = (uploadInfo.fileId ?? uploadInfo.id) as string | undefined;
-		const versionId = uploadInfo.versionId as string | undefined;
-		if (!presignedUrl || !fileId || !versionId) {
-			throw new ElnoraError("Upload initiation returned an incomplete response (missing fileId/versionId/uploadUrl).");
-		}
-
-		await ctx.client.putPresignedBytes(presignedUrl, fileBuffer, contentType);
-
+			folderId: input.folderId,
+			taskId: input.taskId,
+		});
 		const confirmed = await confirmUpload(ctx, fileId, versionId);
 
 		return {
@@ -75,7 +59,7 @@ export const filesUpload: ElnoraCommand<Input> = {
 			versionId,
 			fileName,
 			contentType,
-			sizeBytes: fileSize,
+			sizeBytes: fileBuffer.byteLength,
 			sha256: createHash("sha256").update(fileBuffer).digest("hex"),
 			confirmed,
 		};

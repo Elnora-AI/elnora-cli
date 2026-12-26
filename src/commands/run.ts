@@ -43,6 +43,7 @@ import { resolveStreamAiServerUrl } from "../lib/stream.js";
 import { streamReply } from "../lib/stream-reply.js";
 import { stripControlChars } from "../lib/tty.js";
 import { mayHaveArrived } from "./_shared/lost-send.js";
+import { sendUpload } from "./_shared/upload.js";
 
 const MAX_PROMPT_CHARS = 100_000;
 const MAX_TITLE_CHARS = 100;
@@ -746,29 +747,12 @@ export async function uploadLocalFile(
 		emptyMessage: `Cannot attach empty 0-byte file '${fileName}'.`,
 		tooLargeMessage: (size) => `File '${fileName}' exceeds the 100 MB upload limit (${size} bytes).`,
 	});
-	const mime = guessMimeType(fileName);
-	const { folderId } = opts;
-	const endpoint = folderId ? "folder_upload" : "file_upload";
-	const body: Record<string, unknown> = {
+	const { fileId, versionId } = await sendUpload(client, {
 		fileName: opts.uploadName ?? fileName,
-		contentType: mime,
-		fileSizeBytes: bytes.byteLength,
-		...(folderId ? { folderId } : {}),
-	};
-	const init = await client.post<{
-		fileId?: string;
-		id?: string;
-		versionId?: string;
-		uploadUrl?: string;
-		url?: string;
-	}>(endpoint, body, folderId ? { pathParams: { id: folderId } } : undefined);
-	const fileId = init.fileId ?? init.id;
-	const versionId = init.versionId;
-	const uploadUrl = init.uploadUrl ?? init.url;
-	if (!fileId || !versionId || !uploadUrl) {
-		throw new ElnoraError(`Upload initiation failed for '${fileName}': incomplete server response`);
-	}
-	await client.putPresignedBytes(uploadUrl, bytes, mime);
+		bytes,
+		contentType: guessMimeType(fileName),
+		folderId: opts.folderId,
+	});
 	await client.post("file_upload_confirm", undefined, {
 		pathParams: { id: fileId },
 		queryParams: { versionId },

@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { ElnoraError, ValidationError } from "../../lib/errors.js";
+import { ValidationError } from "../../lib/errors.js";
 import { extractExtension, FORMAT_COUNT, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
 import { formatJson } from "../../lib/output.js";
-import { confirmUpload } from "../_shared/confirm-upload.js";
+import { confirmUpload, sendUpload } from "../_shared/upload.js";
 
 const formatsInput = z.object({
 	live: z.boolean().default(true).describe("Fetch live /api/v1/formats from platform"),
@@ -60,29 +60,13 @@ export const filesUploadContent: ElnoraCommand<z.infer<typeof uploadContentInput
 		const bytes = input.encoding === "base64" ? decodeBase64(input.content) : Buffer.from(input.content, "utf8");
 		if (bytes.byteLength === 0) throw new ValidationError("Content cannot be empty.");
 		const mime = input.contentType ?? guessMimeType(input.fileName);
-		const endpoint = input.folderId ? "folder_upload" : "file_upload";
-		const init = await ctx.client.post<{
-			fileId?: string;
-			id?: string;
-			versionId?: string;
-			uploadUrl?: string;
-			url?: string;
-		}>(
-			endpoint,
-			{
-				fileName: input.fileName,
-				contentType: mime,
-				fileSizeBytes: bytes.byteLength,
-				...(input.folderId ? { folderId: input.folderId } : {}),
-				...(input.taskId ? { taskId: input.taskId } : {}),
-			},
-			input.folderId ? { pathParams: { id: input.folderId } } : undefined,
-		);
-		const fileId = init.fileId ?? init.id;
-		const versionId = init.versionId;
-		const uploadUrl = init.uploadUrl ?? init.url;
-		if (!fileId || !versionId || !uploadUrl) throw new ElnoraError("Upload initiation returned incomplete response.");
-		await ctx.client.putPresignedBytes(uploadUrl, bytes, mime);
+		const { fileId, versionId } = await sendUpload(ctx.client, {
+			fileName: input.fileName,
+			bytes,
+			contentType: mime,
+			folderId: input.folderId,
+			taskId: input.taskId,
+		});
 		const confirmed = await confirmUpload(ctx, fileId, versionId);
 		return {
 			fileId,

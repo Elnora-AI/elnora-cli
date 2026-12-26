@@ -37,7 +37,7 @@ async function runCheck(fn: () => Promise<CheckResult> | CheckResult): Promise<C
 async function checkApiReachable(): Promise<CheckResult> {
 	const start = Date.now();
 	const { origin, hostname } = new URL(BASE_URL);
-	const res = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(5000) });
+	const res = await fetch(`${origin}/health`, { redirect: "manual", signal: AbortSignal.timeout(5000) });
 	const ms = Date.now() - start;
 	if (res.ok) return { status: "pass", msg: `API reachable         ${hostname} (${res.status} OK, ${ms}ms)` };
 	return { status: "fail", msg: `API unreachable       ${hostname} (HTTP ${res.status})` };
@@ -87,7 +87,7 @@ function checkConfigPermissions(): CheckResult {
 
 async function checkAiServerReachable(): Promise<CheckResult> {
 	const start = Date.now();
-	const res = await fetch(`${AI_SERVER_URL}/health`, { signal: AbortSignal.timeout(5000) });
+	const res = await fetch(`${AI_SERVER_URL}/health`, { redirect: "manual", signal: AbortSignal.timeout(5000) });
 	const ms = Date.now() - start;
 	const host = new URL(AI_SERVER_URL).hostname;
 	if (res.ok) return { status: "pass", msg: `AI Server reachable   ${host} (${res.status} OK, ${ms}ms)` };

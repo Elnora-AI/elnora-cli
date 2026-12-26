@@ -86,7 +86,7 @@ export const sourcesUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 	group: "sources",
 	description: "Enable or disable scheduled synchronization for a knowledge source",
 	inputSchema: updateInputSchema,
-	annotations: { mcpScopes: ["sources:write"] },
+	annotations: { mcpScopes: ["sources:read", "sources:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.patch("source", { enabled: input.enabled }, { pathParams: { id: input.sourceId } });

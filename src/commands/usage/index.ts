@@ -55,7 +55,6 @@ async function fetchCsv(
 }
 
 const usageRead = { readOnlyHint: true, mcpScopes: ["usage:read"] };
-const usageWrite = { mcpScopes: ["usage:write"] };
 
 const windowShape = {
 	from: z.string().optional().describe("UTC window start (inclusive, ISO date or date-time)"),
@@ -392,7 +391,7 @@ export const usageCreateView: ElnoraCommand<z.infer<typeof createViewInputSchema
 	group: "usage",
 	description: "Save a usage view, personally or shared with the organization",
 	inputSchema: createViewInputSchema,
-	annotations: usageWrite,
+	annotations: { mcpScopes: ["usage:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.post("usage_views", {
@@ -419,7 +418,7 @@ export const usageUpdateView: ElnoraCommand<z.infer<typeof updateViewInputSchema
 	group: "usage",
 	description: "Update a saved usage view's name, query, sharing, or position",
 	inputSchema: updateViewInputSchema,
-	annotations: usageWrite,
+	annotations: { mcpScopes: ["usage:read", "usage:write"] },
 
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = {};

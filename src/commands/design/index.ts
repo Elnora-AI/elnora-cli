@@ -65,7 +65,7 @@ export const designUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 	description: "Replace the organization DESIGN.md content",
 	inputSchema: updateInputSchema,
 	stdinField: "content",
-	annotations: { mcpScopes: ["design:write"] },
+	annotations: { mcpScopes: ["design:read", "design:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.put("design_profile", { content: input.content });
@@ -101,7 +101,7 @@ export const designUploadLogo: ElnoraCommand<z.infer<typeof uploadLogoInputSchem
 	group: "design",
 	description: "Upload the organization logo as a PNG, JPEG, or WebP image (at most 1 MB)",
 	inputSchema: uploadLogoInputSchema,
-	annotations: { usesLocalFilesystem: true, mcpScopes: ["design:write"] },
+	annotations: { usesLocalFilesystem: true, mcpScopes: ["design:read", "design:write"] },
 
 	async execute(input, ctx) {
 		let mime: string;

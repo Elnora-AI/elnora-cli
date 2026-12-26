@@ -168,7 +168,7 @@ export const connectionsUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>>
 		"Update a user-scoped connection's name, transport, headers, tool allowlist, or saved key reference. The address cannot change: create a new connection for a new address.",
 	stdinField: "headersJson",
 	inputSchema: updateInputSchema,
-	annotations: { mcpScopes: ["connections:write"] },
+	annotations: { mcpScopes: ["connections:read", "connections:write"] },
 
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = {};
@@ -229,7 +229,7 @@ export const connectionsSetEnabled: ElnoraCommand<z.infer<typeof setEnabledInput
 	group: "connections",
 	description: "Enable or pause a user-scoped connection",
 	inputSchema: setEnabledInputSchema,
-	annotations: { mcpScopes: ["connections:write"] },
+	annotations: { mcpScopes: ["connections:read", "connections:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.post(
@@ -247,7 +247,7 @@ export const connectionsSetDefault = connectionAction(
 	"Mark a user-scoped connection as the default account for its provider",
 	"connection_default",
 	"post",
-	{ mcpScopes: ["connections:write"] },
+	{ mcpScopes: ["connections:read", "connections:write"] },
 );
 
 export const connectionsProbe = connectionAction(
@@ -255,7 +255,7 @@ export const connectionsProbe = connectionAction(
 	"Probe a user-scoped connection and list the tools it exposes",
 	"connection_probe",
 	"post",
-	{ mcpScopes: ["connections:write"] },
+	{ mcpScopes: ["connections:read", "connections:write"] },
 );
 
 export const connectionsDelete = connectionAction(

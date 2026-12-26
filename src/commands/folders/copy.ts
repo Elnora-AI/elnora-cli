@@ -12,7 +12,7 @@ export const foldersCopy: ElnoraCommand<z.infer<typeof copyFolderInput>> = {
 	group: "folders",
 	description: "Copy a folder and its contents into a destination folder",
 	inputSchema: copyFolderInput,
-	annotations: { mcpScopes: ["files:write"] },
+	annotations: { mcpScopes: ["files:read", "files:write"] },
 	async execute(input, ctx) {
 		return ctx.client.post(
 			"folder_copy",

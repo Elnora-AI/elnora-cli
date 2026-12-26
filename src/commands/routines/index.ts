@@ -127,7 +127,7 @@ export const routinesRunNow: ElnoraCommand<RoutineIdInput> = {
 	group: "routines",
 	description: "Start a routine run immediately",
 	inputSchema: routineIdInputSchema,
-	annotations: { mcpScopes: ["routines:write"] },
+	annotations: { mcpScopes: ["routines:read", "routines:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.post("routine_run_now", undefined, { pathParams: { id: input.routineId } });
@@ -183,7 +183,7 @@ export const routinesOrgSetEnabled: ElnoraCommand<z.infer<typeof orgSetEnabledIn
 	group: "routines",
 	description: "Enable or disable every routine in the active organization (Owner or Admin only)",
 	inputSchema: orgSetEnabledInputSchema,
-	annotations: { mcpScopes: ["routines:write"] },
+	annotations: { mcpScopes: ["routines:read", "routines:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.put("routines_org", { enabled: input.enabled });

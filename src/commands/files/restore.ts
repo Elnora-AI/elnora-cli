@@ -14,7 +14,7 @@ export const filesRestore: ElnoraCommand<Input> = {
 	group: "files",
 	description: "Restore an archived file (or restore a specific historical version when --version-id is passed)",
 	inputSchema,
-	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
+	annotations: { idempotentHint: true, mcpScopes: ["files:read", "files:write"] },
 
 	async execute(input, ctx) {
 		if (input.versionId) {

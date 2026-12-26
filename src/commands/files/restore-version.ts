@@ -12,7 +12,7 @@ export const filesRestoreVersion: ElnoraCommand<z.infer<typeof restoreVersionInp
 	group: "files",
 	description: "Restore a file to a specific historical version",
 	inputSchema: restoreVersionInput,
-	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
+	annotations: { idempotentHint: true, mcpScopes: ["files:read", "files:write"] },
 	async execute(input, ctx) {
 		return ctx.client.post("file_version_restore", undefined, {
 			pathParams: { id: input.fileId, vid: input.versionId },

@@ -86,7 +86,7 @@ export const skillsUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 	description: "Update a saved skill or workflow, creating a new version when its behavior changes",
 	stdinField: "instructions",
 	inputSchema: updateInputSchema,
-	annotations: { mcpScopes: ["skills:write"] },
+	annotations: { mcpScopes: ["skills:read", "skills:write"] },
 
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = {};

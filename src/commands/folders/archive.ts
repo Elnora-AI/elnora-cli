@@ -38,7 +38,7 @@ export const foldersRestore: ElnoraCommand<z.infer<typeof folderOnlyInput>> = {
 	group: "folders",
 	description: "Restore an archived Knowledge Base folder",
 	inputSchema: folderOnlyInput,
-	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
+	annotations: { idempotentHint: true, mcpScopes: ["files:read", "files:write"] },
 	async execute(input, ctx) {
 		return (
 			(await ctx.client.post("folder_restore", {}, { pathParams: { id: input.folderId } })) ?? {

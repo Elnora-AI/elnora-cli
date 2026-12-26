@@ -178,10 +178,19 @@ describe("createElnoraServer", () => {
 
 	// The platform asks for both scopes on the routes of these commands.
 	test.each([
-		["files", ["files.update", "files.edit", "review.approve", "review.reject"]],
-		["files", ["bulk.reviewApprove", "bulk.reviewReject"]],
-		["tasks", ["tasks.update", "tasks.unarchive", "bulk.tasksUnarchive"]],
-		["routines", ["routines.update", "routines.takeOver"]],
+		["files", ["files.update", "files.edit", "files.move", "files.restore", "files.restoreVersion"]],
+		["files", ["files.promote", "files.fork", "files.copy", "review.approve", "review.reject"]],
+		["files", ["folders.rename", "folders.move", "folders.copy", "folders.restore", "library.renameFolder"]],
+		["files", ["bulk.filesMove", "bulk.filesRestore", "bulk.filesCopy", "bulk.reviewApprove", "bulk.reviewReject"]],
+		["tasks", ["tasks.update"]],
+		["routines", ["routines.update", "routines.runNow", "routines.takeOver", "routines.orgSetEnabled"]],
+		["connections", ["connections.update", "connections.setEnabled", "connections.setDefault", "connections.probe"]],
+		["orgs", ["orgs.update", "orgs.setDefault", "orgs.setAutotidy"]],
+		["design", ["design.update", "design.uploadLogo"]],
+		["account", ["account.update"]],
+		["skills", ["skills.update"]],
+		["sources", ["sources.update"]],
+		["usage", ["usage.updateView"]],
 	])("a change of %s that needs read and write: %j", (scope, names) => {
 		const commands = buildRegistry().all();
 		for (const name of names) {

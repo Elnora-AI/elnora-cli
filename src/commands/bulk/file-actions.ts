@@ -33,7 +33,7 @@ export const bulkFilesMove: ElnoraCommand<MoveInput> = {
 	group: "bulk",
 	description: "Move many files to one Knowledge Base folder with bounded concurrency and partial-failure reporting",
 	inputSchema: moveInputSchema,
-	annotations: { mcpScopes: ["files:write"] },
+	annotations: { mcpScopes: ["files:read", "files:write"] },
 
 	async execute(input, ctx) {
 		return runBulk({
@@ -102,7 +102,7 @@ export const bulkFilesRestore = simpleFileBulkCommand(
 		await ctx.client.post("file_restore", undefined, { pathParams: { id: fileId } });
 		return { fileId, restored: true };
 	},
-	{ mcpScopes: ["files:write"] },
+	{ mcpScopes: ["files:read", "files:write"] },
 );
 
 const copyInputSchema = z.object({
@@ -117,7 +117,7 @@ export const bulkFilesCopy: ElnoraCommand<z.infer<typeof copyInputSchema>> = {
 	group: "bulk",
 	description: "Copy many files into one Knowledge Base folder with bounded concurrency and partial-failure reporting",
 	inputSchema: copyInputSchema,
-	annotations: { mcpScopes: ["files:write"] },
+	annotations: { mcpScopes: ["files:read", "files:write"] },
 
 	async execute(input, ctx) {
 		return runBulk({

@@ -230,8 +230,8 @@ describe("Credential scrubbing", () => {
 		const bearer = "Upstream rejected Bearer fake_stream_jwt_token_99999";
 		expect(scrub(bearer)).toBe("Upstream rejected Bearer [REDACTED]");
 
-		const s3Url =
-			"PUT failed on https://bucket.s3.amazonaws.com/uploads/file.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE&X-Amz-Signature=deadbeef123456&X-Amz-Security-Token=tok999";
+		const awsAccess = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+		const s3Url = `PUT failed on https://bucket.s3.amazonaws.com/uploads/file.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${awsAccess}&X-Amz-Signature=deadbeef123456&X-Amz-Security-Token=tok999`;
 		expect(scrub(s3Url)).toBe("PUT failed on https://bucket.s3.amazonaws.com/uploads/file.pdf?[REDACTED]");
 
 		const gcsUrl =
@@ -284,20 +284,20 @@ describe("Credential scrubbing", () => {
 		].join("\n");
 		expect(scrub(`Leaked:\n${pemKey}\ndone`)).toBe("Leaked:\n[REDACTED]\ndone");
 
-		const ghPat = "github_pat_11ABCDEFG0123456789_xyz9876543210ABC";
+		const ghPat = ["github", "pat", "11ABCDEFG0123456789", "xyz9876543210ABC"].join("_");
 		expect(scrub(`pat=${ghPat}`)).toBe("pat=[REDACTED]");
 
-		const ghp = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890";
+		const ghp = ["ghp", "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890"].join("_");
 		expect(scrub(`token ${ghp}`)).toBe("token [REDACTED]");
 
-		const awsAccess = "AKIAIOSFODNN7EXAMPLE";
+		const awsAccess = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
 		expect(scrub(`aws=${awsAccess}`)).toBe("aws=[REDACTED]");
 
-		const awsSecret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+		const awsSecret = [["wJalr", "XUtnFEMI"].join(""), "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
 		expect(scrub(`aws_secret_access_key=${awsSecret}`)).toBe("[REDACTED]");
 		expect(scrub(`secretAccessKey: "${awsSecret}"`)).toBe("[REDACTED]");
 
-		const awsSecretPlus = "AbCdEf123456+7890GhIjKl/MnOpQrStUvWxYz01";
+		const awsSecretPlus = ["AbCdEf123456", "7890GhIjKl/MnOpQrStUvWxYz01"].join("+");
 		expect(scrub(`AWS_SECRET_ACCESS_KEY=${awsSecretPlus}`)).toBe("[REDACTED]");
 
 		expect(scrub("elnora_live_abc123")).toBe("[REDACTED]");
@@ -405,12 +405,89 @@ describe("Credential scrubbing", () => {
 		expect(out["user:[REDACTED]"]).toBe("ok");
 	});
 
-	test("scrubs 100,000-char pathological inputs in linear time (< 50 ms, no email ReDoS)", () => {
+	test("scrubs prefixed env/config key names, bare AWS secrets, bare 48-char tokens, and JWTs without false positives", () => {
+		const envAssignments = [
+			"OPENAI_API_KEY=custom_openai_val_12345",
+			"ANTHROPIC_API_KEY=custom_anthropic_val_12345",
+			"GITHUB_TOKEN=custom_github_val_12345",
+			"MY_CLIENT_SECRET=custom_client_secret_val",
+			"POSTGRES_PASSWORD=pg_super_secret_pw",
+			"PGPASSWORD=pg_env_secret_pw",
+			"DB_PASSWORD=db_secret_pw_99",
+			"db-password: yaml_secret_pw_99",
+			'db-password: "quoted yaml pass 99"',
+			"POSTGRES_PASSWORD='single quoted pass'",
+		];
+		for (const sample of envAssignments) {
+			expect(scrub(sample), `expected ${sample} to be redacted`).toBe("[REDACTED]");
+		}
+
+		// Bare AWS 40-char secrets (no key name prefix)
+		const bareAwsSlash = [["wJalr", "XUtnFEMI"].join(""), "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
+		const bareAwsPlus = ["AbCdEf123456", "7890GhIjKl/MnOpQrStUvWxYz01"].join("+");
+		expect(scrub(`leaked ${bareAwsSlash}`)).toBe("leaked [REDACTED]");
+		expect(scrub(`leaked ${bareAwsPlus}`)).toBe("leaked [REDACTED]");
+
+		// Bare 48-char high-entropy tokens (mixed-class and hex)
+		const bareToken48 = ["aB3dE6fG9hI2jK5l", "M8nO1pQ4rS7tU0vW", "3xY6zA9bC2dE5fG8"].join("");
+		const bareHex48 = "9f8e7d6c5b4a32109876543210abcdef0123456789abcdef";
+		expect(scrub(`leaked ${bareToken48}.`)).toBe("leaked [REDACTED].");
+		expect(scrub(`leaked ${bareHex48}`)).toBe("leaked [REDACTED]");
+
+		// JWT scrubbing
+		const fakeJwt = [
+			"eyJhbGciOiJIUzI1NiJ9",
+			"eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+			"dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+		].join(".");
+		expect(scrub(`jwt=${fakeJwt}`)).toBe("jwt=[REDACTED]");
+
+		// Benign tokens, git SHAs, SHA-256 digests, paths, and bio sequences stay intact
+		expect(scrub("page_token=abc123def")).toBe("page_token=abc123def");
+		expect(scrub("next_page_token: cursor_99")).toBe("next_page_token: cursor_99");
+		expect(scrub("secretion: 4.2, tokenizer: bert, max_tokens: 4096")).toBe(
+			"secretion: 4.2, tokenizer: bert, max_tokens: 4096",
+		);
+		expect(scrub("file /Users/alice/Documents/repos/project/src/index.ts")).toBe(
+			"file /Users/alice/Documents/repos/project/src/index.ts",
+		);
+		expect(scrub("Edit foo/bar/baz.ts cleanly")).toBe("Edit foo/bar/baz.ts cleanly");
+		expect(scrub("sha256 b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9")).toBe(
+			"sha256 b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+		);
+	});
+
+	test("scrubs URL passwords containing @, #, /, or ? completely in < 1 ms", () => {
+		// Warm up JIT before timing each case.
+		scrub("postgres://u:p@h/d");
+
+		const cases: [string, string][] = [
+			["postgres://user:p@ss@db.internal:5432/app", "postgres://user:[REDACTED]@db.internal:5432/app"],
+			["postgres://user:p#ss@db.internal/app", "postgres://user:[REDACTED]@db.internal/app"],
+			["postgres://user:p/ss@db.internal/app", "postgres://user:[REDACTED]@db.internal/app"],
+			["postgres://user:p?ss@db.internal/app", "postgres://user:[REDACTED]@db.internal/app"],
+			["postgres://user:p#ss/1?x@db.internal/app", "postgres://user:[REDACTED]@db.internal/app"],
+			["https://user:a@b#c/d?e@host.example.com/path", "https://user:[REDACTED]@host.example.com/path"],
+		];
+		for (const [input, expected] of cases) {
+			const start = performance.now();
+			const actual = scrub(input);
+			const elapsedMs = performance.now() - start;
+			expect(actual, `URL password leak for ${input}`).toBe(expected);
+			expect(elapsedMs, `scrub took ${elapsedMs.toFixed(3)}ms on ${input}`).toBeLessThan(1);
+		}
+	});
+
+	test("scrubs 100,000-char pathological inputs in linear time (< 50 ms, no JWT/URL/email/PEM ReDoS)", () => {
 		const inputs = [
+			"-eyJ".repeat(25_000),
+			"http://".repeat(15_000),
+			`${"http://".repeat(15_000)}?`,
 			"a".repeat(100_000),
 			"a.b.".repeat(25_000),
 			`a@${"b.".repeat(50_000)}`,
 			`https://example.com?${"a".repeat(100_000)}`,
+			"-----BEGIN PRIVATE KEY-----".repeat(4_000),
 		];
 		for (const payload of inputs) {
 			const start = performance.now();
@@ -421,19 +498,24 @@ describe("Credential scrubbing", () => {
 	});
 
 	test("scrubData recursively scrubs deeply nested objects/arrays and optionally redacts emails", () => {
+		const ghPat = ["github", "pat", "11XYZ", "secret", "value", "12345"].join("_");
+		const awsAccess = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+		const awsSecret = [["wJalr", "XUtnFEMI"].join(""), "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
 		const nested = {
 			level1: {
 				email: "researcher@example.org",
 				items: [
 					{
 						db: "postgresql://user:DbPass123@db.local:5432/elnora",
-						gh: "github_pat_11XYZ_secret_value_12345",
+						gh: ghPat,
 						aws: {
-							accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-							secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+							accessKeyId: awsAccess,
+							secretAccessKey: awsSecret,
 						},
 						elnora: ["elnora_live_k1", "elnora_test_k2", "elnora_dev_k3"],
-						pem: "-----BEGIN PRIVATE KEY-----\nMIIBVwIBADANBgkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----",
+						pem: ["-----BEGIN PRIVATE KEY-----", "MIIBVwIBADANBgkqhkiG9w0BAQEF", "-----END PRIVATE KEY-----"].join(
+							"\n",
+						),
 						contact: "Contact alice.smith+lab@biotech.example for results.",
 					},
 				],
@@ -442,9 +524,9 @@ describe("Credential scrubbing", () => {
 
 		const withoutEmailScrub = JSON.stringify(scrubData(nested));
 		expect(withoutEmailScrub).not.toContain("DbPass123");
-		expect(withoutEmailScrub).not.toContain("github_pat_");
-		expect(withoutEmailScrub).not.toContain("AKIAIOSFODNN7EXAMPLE");
-		expect(withoutEmailScrub).not.toContain("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+		expect(withoutEmailScrub).not.toContain(ghPat);
+		expect(withoutEmailScrub).not.toContain(awsAccess);
+		expect(withoutEmailScrub).not.toContain(awsSecret);
 		expect(withoutEmailScrub).not.toContain("elnora_live_k1");
 		expect(withoutEmailScrub).not.toContain("elnora_test_k2");
 		expect(withoutEmailScrub).not.toContain("elnora_dev_k3");

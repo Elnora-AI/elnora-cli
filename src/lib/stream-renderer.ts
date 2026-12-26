@@ -19,10 +19,13 @@ export class StreamRenderer {
 	private currentLabel = "";
 	private useColor: boolean;
 	private quiet: boolean;
+	private scrubLineBuffered: boolean;
+	private tokenBuffer = "";
 
-	constructor(opts?: { quiet?: boolean }) {
+	constructor(opts?: { quiet?: boolean; scrubLineBuffered?: boolean }) {
 		this.useColor = isColorEnabled();
 		this.quiet = opts?.quiet ?? false;
+		this.scrubLineBuffered = opts?.scrubLineBuffered ?? false;
 	}
 
 	renderEvent(event: StreamEvent): void {
@@ -45,21 +48,35 @@ export class StreamRenderer {
 				this.startSpinner((event as { content: string }).content);
 				break;
 
-			case "token":
+			case "token": {
 				this.stopSpinner();
-				process.stdout.write(stripControlChars(event.content, true));
+				const clean = stripControlChars(event.content, true);
+				if (this.scrubLineBuffered) {
+					this.tokenBuffer += clean;
+					const lastNewline = this.tokenBuffer.lastIndexOf("\n");
+					if (lastNewline !== -1) {
+						const ready = this.tokenBuffer.slice(0, lastNewline + 1);
+						this.tokenBuffer = this.tokenBuffer.slice(lastNewline + 1);
+						process.stdout.write(scrub(ready));
+					}
+				} else {
+					process.stdout.write(scrub(clean));
+				}
 				break;
+			}
 
 			case "completed":
 			case "done":
 			case "awaiting_input":
 			case "awaiting_approval":
 				this.stopSpinner();
+				this.flushTokenBuffer();
 				process.stdout.write("\n");
 				break;
 
 			case "error":
 				this.stopSpinner();
+				this.flushTokenBuffer();
 				process.stderr.write(
 					`\n${this.useColor ? pc.red("Error:") : "Error:"} ${sanitizeErrorMessage(event.content)}\n`,
 				);
@@ -67,8 +84,17 @@ export class StreamRenderer {
 
 			case "timeout":
 				this.stopSpinner();
+				this.flushTokenBuffer();
 				process.stderr.write(`\n${this.useColor ? pc.yellow("Stream timed out.") : "Stream timed out."}\n`);
 				break;
+		}
+	}
+
+	flushTokenBuffer(): void {
+		if (this.tokenBuffer.length > 0) {
+			const remaining = this.tokenBuffer;
+			this.tokenBuffer = "";
+			process.stdout.write(scrub(remaining));
 		}
 	}
 

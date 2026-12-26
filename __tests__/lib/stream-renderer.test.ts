@@ -112,4 +112,28 @@ describe("StreamRenderer", () => {
 		const output = stderrWrite.mock.calls.map((c) => String(c[0])).join("");
 		expect(output).toContain("timed out");
 	});
+
+	test("scrubs credentials in streamed token output (both immediate and line-buffered across chunks)", () => {
+		const fakeKey = ["elnora", "live", "streamTokenLeak12345"].join("_");
+		const immediate = new StreamRenderer();
+		immediate.renderEvent({ type: "token", content: `Key: ${fakeKey} and postgres://u:p@ss@db.internal/app` });
+		immediate.stopSpinner();
+		const immOut = stdoutWrite.mock.calls.map((c) => String(c[0])).join("");
+		expect(immOut).not.toContain(fakeKey);
+		expect(immOut).not.toContain("p@ss");
+		expect(immOut).toContain("Key: [REDACTED]");
+		expect(immOut).toContain("postgres://u:[REDACTED]@db.internal/app");
+
+		stdoutWrite.mockClear();
+		const buffered = new StreamRenderer({ scrubLineBuffered: true });
+		buffered.renderEvent({ type: "token", content: "Key: elnora_" });
+		buffered.renderEvent({ type: "token", content: "live_streamTokenLeak12345\nDB: postgres://u:p@" });
+		buffered.renderEvent({ type: "token", content: "ss@db.internal/app" });
+		buffered.renderEvent({ type: "completed" });
+		const bufOut = stdoutWrite.mock.calls.map((c) => String(c[0])).join("");
+		expect(bufOut).not.toContain(fakeKey);
+		expect(bufOut).not.toContain("p@ss");
+		expect(bufOut).toContain("Key: [REDACTED]\n");
+		expect(bufOut).toContain("DB: postgres://u:[REDACTED]@db.internal/app\n");
+	});
 });

@@ -19,6 +19,7 @@ import {
 	formatErrorPayload,
 	getExitCode,
 	sanitizeErrorMessage,
+	scrub,
 	scrubData,
 	ValidationError,
 } from "../lib/errors.js";
@@ -104,6 +105,7 @@ const SENSITIVE_FILE_EXTENSIONS = new Set([
 ]);
 const SENSITIVE_EXACT_NAMES = new Set([
 	".env",
+	"profiles.toml",
 	"kubeconfig",
 	"netrc",
 	"_netrc",
@@ -164,6 +166,9 @@ const SENSITIVE_WORD_SEGMENTS = new Set([
 	"apikey",
 	"password",
 	"passwords",
+	"passwd",
+	"passphrase",
+	"kubeconfig",
 ]);
 
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
@@ -171,6 +176,7 @@ const DANGEROUS_OUTPUT_NAMES = new Set(["desktop.ini", "autorun.inf"]);
 const UNICODE_BIDI_RE = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 const FAILED_RUN_STATUSES = new Set(["error", "failed", "cancelled", "canceled"]);
 const WAITING_RUN_STATUSES = new Set(["awaiting_input", "awaiting_approval"]);
+const NON_TERMINAL_RUN_STATUSES = new Set(["streaming", "running", "pending", "in_progress", "draft", "queued"]);
 
 function isErrnoCode(err: unknown, code: string): boolean {
 	return typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === code;
@@ -180,9 +186,11 @@ function isErrnoCode(err: unknown, code: string): boolean {
  * Explicit denylist for sensitive credential, key, and configuration files when
  * scanning a local directory via `--workdir`.
  *
- * Uses exact filenames, extensions, prefixes, and separator-bounded segments so
- * legitimate life-sciences files (e.g. `secretion_assay.csv`, `secretory_pathway.md`,
- * `tokenizer_config.json`) are never dropped.
+ * Uses exact filenames, extensions, prefixes, and camelCase/separator-bounded
+ * word tokens so `clientSecret.json`, `serviceAccountKey.json`, `profiles.toml`,
+ * `apiKey.txt`, and `dbPassword.yaml` are blocked while legitimate life-sciences
+ * files (`secretion_assay.csv`, `secretory_pathway.md`, `tokenizer_config.json`)
+ * are never dropped.
  */
 export function isSensitiveWorkdirFile(fileName: string): boolean {
 	const lower = fileName.toLowerCase();
@@ -199,11 +207,17 @@ export function isSensitiveWorkdirFile(fileName: string): boolean {
 	if ((lower.startsWith("service-account") || lower.startsWith("service_account")) && lower.endsWith(".json")) {
 		return true;
 	}
-	const segments = lower.split(/[._-]+/).filter(Boolean);
+	const camelSplit = fileName
+		.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+		.toLowerCase();
+	const segments = camelSplit.split(/[._-]+/).filter(Boolean);
 	for (let i = 0; i < segments.length; i++) {
 		if (SENSITIVE_WORD_SEGMENTS.has(segments[i])) return true;
 		if (segments[i] === "api" && segments[i + 1] === "key") return true;
 		if (segments[i] === "private" && segments[i + 1] === "key") return true;
+		if (segments[i] === "sa" && segments[i + 1] === "key") return true;
+		if (segments[i] === "service" && segments[i + 1] === "account") return true;
 	}
 	return false;
 }
@@ -421,7 +435,7 @@ export async function collectTaskModelCalls(
 	client: Pick<ElnoraApiClient, "get">,
 	taskId: string,
 	maxPages = MAX_MODEL_CALL_PAGES,
-): Promise<CollectedModelCalls | null> {
+): Promise<CollectedModelCalls> {
 	const allItems: Record<string, unknown>[] = [];
 	const servedSet = new Set<string>();
 	const seenCursors = new Set<string>();
@@ -431,21 +445,14 @@ export async function collectTaskModelCalls(
 	let hasMore = false;
 
 	for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
-		let page: Record<string, unknown> | unknown[] | null;
-		try {
-			page = await client.get<Record<string, unknown>>("task_model_calls", {
-				pathParams: { id: taskId },
-				queryParams: {
-					used: pageIndex === 0 ? true : undefined,
-					limit: 100,
-					...(cursor ? { cursor } : {}),
-				},
-			});
-		} catch {
-			if (pageIndex === 0) return null;
-			hasMore = true;
-			break;
-		}
+		const page = await client.get<Record<string, unknown>>("task_model_calls", {
+			pathParams: { id: taskId },
+			queryParams: {
+				used: pageIndex === 0 ? true : undefined,
+				limit: 100,
+				...(cursor ? { cursor } : {}),
+			},
+		});
 
 		if (!page || typeof page !== "object") break;
 		pagesFetched++;
@@ -515,7 +522,7 @@ function extractRecordStatus(record: Record<string, unknown> | null | undefined)
 
 export interface TerminalFailure {
 	status: string;
-	code: "TASK_FAILED" | "TASK_AWAITING_INPUT" | "TASK_AWAITING_APPROVAL";
+	code: "TASK_FAILED" | "TASK_AWAITING_INPUT" | "TASK_AWAITING_APPROVAL" | "TASK_INCOMPLETE";
 	message: string;
 }
 
@@ -597,6 +604,30 @@ export function extractTerminalFailure(
 			status: streamTerminalEvent,
 			code: waitingCodeForStatus(streamTerminalEvent),
 			message: sanitizeErrorMessage(detail),
+		};
+	}
+
+	if (msgStatus && NON_TERMINAL_RUN_STATUSES.has(msgStatus)) {
+		return {
+			status: msgStatus,
+			code: "TASK_INCOMPLETE",
+			message: sanitizeErrorMessage(`Persisted assistant message is still in non-terminal status '${msgStatus}'`),
+		};
+	}
+
+	if (taskStatus && NON_TERMINAL_RUN_STATUSES.has(taskStatus)) {
+		return {
+			status: taskStatus,
+			code: "TASK_INCOMPLETE",
+			message: sanitizeErrorMessage(`Persisted task is still in non-terminal status '${taskStatus}'`),
+		};
+	}
+
+	if (taskDetail && taskDetail.isRunning === true) {
+		return {
+			status: taskStatus ?? "running",
+			code: "TASK_INCOMPLETE",
+			message: "Persisted task still reports isRunning=true",
 		};
 	}
 
@@ -764,13 +795,16 @@ export async function downloadTaskOutputs(
 	return { downloaded, errors };
 }
 
-async function uploadLocalFile(
-	client: ElnoraApiClient,
+export async function uploadLocalFile(
+	client: Pick<ElnoraApiClient, "post" | "putPresignedBytes">,
 	localPath: string,
-	opts: { folderId?: string; taskId?: string },
+	opts: { folderId?: string; taskId?: string; enforceSecretDenylist?: boolean },
 ): Promise<UploadedArtifact> {
 	const safePath = assertNoSymlinkSegments(localPath, { allowMissingLeaf: false, label: "--attach" });
 	const fileName = basename(safePath);
+	if (opts.enforceSecretDenylist !== false && isSensitiveWorkdirFile(fileName)) {
+		throw new ValidationError(`Refusing to upload sensitive credential/config file '${fileName}'.`);
+	}
 	if (isHazardFilename(fileName)) {
 		throw new ValidationError(`File '${fileName}' has blocked hazard extension '${extractExtension(fileName)}'.`);
 	}
@@ -895,7 +929,10 @@ export function addRunCommand(program: Command): void {
 					explicitAttachPaths.push(safePath);
 				}
 				const workdirPaths = opts.workdir ? collectFilesFromDir(opts.workdir as string) : [];
-				const attachPaths = [...explicitAttachPaths, ...workdirPaths];
+				const attachItems = [
+					...explicitAttachPaths.map((path) => ({ path, fromWorkdir: false })),
+					...workdirPaths.map((path) => ({ path, fromWorkdir: true })),
+				];
 
 				// 1. Resolve prompt text
 				let prompt = "";
@@ -947,8 +984,14 @@ export function addRunCommand(program: Command): void {
 
 				// 3. Upload validated --attach / --workdir inputs
 				const uploaded: UploadedArtifact[] = [];
-				for (const p of attachPaths) {
-					uploaded.push(await uploadLocalFile(client, p, { folderId: opts.folder as string | undefined, taskId }));
+				for (const item of attachItems) {
+					uploaded.push(
+						await uploadLocalFile(client, item.path, {
+							folderId: opts.folder as string | undefined,
+							taskId,
+							enforceSecretDenylist: item.fromWorkdir,
+						}),
+					);
 				}
 				trace.uploadedFiles = uploaded;
 
@@ -970,7 +1013,7 @@ export function addRunCommand(program: Command): void {
 				let streamError: string | undefined;
 				let streamTerminalEvent: string | undefined;
 				if (opts.stream !== false && !jsonMode) {
-					const renderer = new StreamRenderer({ quiet });
+					const renderer = new StreamRenderer({ quiet, scrubLineBuffered: true });
 					let sawTerminal = false;
 					try {
 						for await (const ev of streamTask(taskId, apiKey, { timeoutMs, apiBaseUrl: client.baseUrl })) {
@@ -992,6 +1035,7 @@ export function addRunCommand(program: Command): void {
 						}
 					} finally {
 						renderer.stopSpinner();
+						renderer.flushTokenBuffer();
 					}
 					if (!sawTerminal || streamError || !finalText.trim()) {
 						// Fall back to persisted final assistant message on premature EOF, error, or empty stdout,
@@ -1012,7 +1056,7 @@ export function addRunCommand(program: Command): void {
 						if (!polledFailure && typeof polled?.content === "string" && polled.content.length > finalText.length) {
 							const suffix = finalText ? polled.content.slice(finalText.length) : polled.content;
 							finalText = polled.content;
-							if (suffix) process.stdout.write(`${suffix}\n`);
+							if (suffix) process.stdout.write(`${scrub(suffix)}\n`);
 						} else if (typeof polled?.content === "string" && !finalText) {
 							finalText = polled.content;
 						}
@@ -1022,7 +1066,7 @@ export function addRunCommand(program: Command): void {
 					finalMessage = polled;
 					finalText = typeof polled?.content === "string" ? polled.content : "";
 					if (!jsonMode && finalText && !extractTerminalFailure(polled, null)) {
-						process.stdout.write(`${finalText}\n`);
+						process.stdout.write(`${scrub(finalText)}\n`);
 					}
 				}
 
@@ -1030,6 +1074,8 @@ export function addRunCommand(program: Command): void {
 
 				// 6. Collect benchmark provenance & verify persisted assistant message status even after SSE completion
 				let taskDetailError: unknown;
+				let persistedMessagesError: unknown;
+				let modelCallsError: unknown;
 				let attachmentsError: unknown;
 				const [whoami, taskDetail, persistedMessages, collectedModelCalls, usage, workRecord, attachments] =
 					await Promise.all([
@@ -1050,8 +1096,14 @@ export function addRunCommand(program: Command): void {
 										pathParams: { id: taskId },
 										queryParams: { limit: 20 },
 									})
-									.catch(() => null),
-						collectTaskModelCalls(client, taskId),
+									.catch((err) => {
+										persistedMessagesError = err;
+										return null;
+									}),
+						collectTaskModelCalls(client, taskId).catch((err) => {
+							modelCallsError = err;
+							return null;
+						}),
 						client.get("task_usage", { pathParams: { id: taskId } }).catch(() => null),
 						client.get("task_work_record", { pathParams: { id: taskId } }).catch(() => null),
 						client.get("task_attachments", { pathParams: { id: taskId } }).catch((err) => {
@@ -1090,7 +1142,8 @@ export function addRunCommand(program: Command): void {
 				trace.usage = usage;
 				trace.workRecord = workRecord;
 
-				// 6b. Never exit 0 as "completed" when the task or terminal message ended in error/failed/cancelled or awaiting_* state.
+				// 6b. Fail closed on terminal task failures, waiting/incomplete persisted states,
+				// missing persisted assistant replies, or failed status/model-calls checks.
 				const terminalFailure = extractTerminalFailure(finalMessage, taskDetail, streamError, streamTerminalEvent);
 				if (terminalFailure) {
 					if (terminalFailure.code === "TASK_AWAITING_INPUT") {
@@ -1105,9 +1158,42 @@ export function addRunCommand(program: Command): void {
 							suggestion: `Review and approve or inspect with: elnora tasks messages ${taskId}`,
 						});
 					}
+					if (terminalFailure.code === "TASK_INCOMPLETE") {
+						throw new ElnoraError(
+							`Task ${taskId} is not in a terminal completed state (${terminalFailure.status}): ${terminalFailure.message}`,
+							{
+								code: "TASK_INCOMPLETE",
+								suggestion: `Inspect task status with: elnora tasks messages ${taskId}`,
+							},
+						);
+					}
 					throw new ElnoraError(`Task ${taskId} failed (${terminalFailure.status}): ${terminalFailure.message}`, {
 						code: "TASK_FAILED",
 					});
+				}
+				if (taskDetailError) {
+					throw new ElnoraError(
+						`Failed to verify persisted task status for ${taskId}: ${sanitizeErrorMessage(taskDetailError)}`,
+						{ code: "PERSISTED_STATE_UNAVAILABLE" },
+					);
+				}
+				if (persistedMessagesError) {
+					throw new ElnoraError(
+						`Failed to verify persisted task messages for ${taskId}: ${sanitizeErrorMessage(persistedMessagesError)}`,
+						{ code: "PERSISTED_STATE_UNAVAILABLE" },
+					);
+				}
+				if (!finalMessage) {
+					throw new ElnoraError(`Persisted assistant reply is missing for task ${taskId} after stream completion.`, {
+						code: "TASK_INCOMPLETE",
+						suggestion: `Inspect task messages with: elnora tasks messages ${taskId}`,
+					});
+				}
+				if (modelCallsError) {
+					throw new ElnoraError(
+						`Failed to fetch served-model provenance for task ${taskId}: ${sanitizeErrorMessage(modelCallsError)}`,
+						{ code: "MODEL_CALLS_FAILED" },
+					);
 				}
 
 				// 7. Download outputs binary-safely if --download-outputs was specified (fail closed on any error).

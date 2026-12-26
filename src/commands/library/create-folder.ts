@@ -4,7 +4,7 @@ import type { OutputFormat } from "../../lib/output.js";
 
 const inputSchema = z.object({
 	orgId: z.string().uuid().describe("Organization ID"),
-	name: z.string().min(1).describe("Folder name"),
+	name: z.string().min(1).max(100).describe("Folder name, up to 100 characters"),
 	parent: z.string().uuid().optional().describe("Parent folder ID"),
 });
 
@@ -19,7 +19,7 @@ export const libraryCreateFolder: ElnoraCommand<Input> = {
 
 	async execute(input, ctx) {
 		const body: Record<string, string> = { name: input.name };
-		if (input.parent) body.parentId = input.parent;
+		if (input.parent) body.parentFolderId = input.parent;
 		return ctx.client.post("library_folders", body, {
 			pathParams: { orgId: input.orgId },
 		});

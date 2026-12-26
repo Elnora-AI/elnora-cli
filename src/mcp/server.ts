@@ -28,7 +28,7 @@ const LEGACY_COMMAND_SCOPES: Record<string, readonly string[]> = {
 	"tasks.update": ["tasks:write"],
 	"tasks.archive": ["tasks:write"],
 	"tasks.unarchive": ["tasks:write"],
-	"tasks.attachments": ["tasks:read"],
+	"tasks.attachments": ["tasks:read", "files:read"],
 	"tasks.attachmentContent": ["tasks:read", "files:read"],
 	"files.get": ["files:read"],
 	"files.content": ["files:read"],
@@ -108,7 +108,7 @@ export function resolveCommandScopes(
 		if (params?.stream === true) return [...base, "tasks:read", "messages:read", "tasks:write"];
 		if (params?.wait === true) return [...base, "messages:read"];
 	}
-	if (command.name === "tasks.stopAgents" && params !== undefined && !params.agent) {
+	if (command.name === "tasks.stopAgents" && params !== undefined && !params.agentId) {
 		return [...base, "tasks:read", "messages:read"];
 	}
 	return base;
@@ -197,7 +197,7 @@ export function createElnoraServer(
 
 					const result = await command.execute(input, commandCtx);
 					return {
-						content: [{ type: "text" as const, text: JSON.stringify(result) }],
+						content: [{ type: "text" as const, text: JSON.stringify(result ?? { success: true }) }],
 					};
 				} catch (error) {
 					const payload = formatErrorPayload(error instanceof Error ? error : new Error(String(error)));

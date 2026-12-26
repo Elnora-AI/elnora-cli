@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ValidationError } from "../../lib/errors.js";
+import { getExitCode, ValidationError } from "../../lib/errors.js";
 import type { OutputFormat } from "../../lib/output.js";
 
 /** Maximum items per bulk invocation (matches elnora-mcp-server; bounds rate-limit fan-out). */
@@ -18,6 +18,8 @@ export interface BulkItemResult extends Record<string, unknown> {
 	item: string;
 	success: boolean;
 	error?: string;
+	/** The code the command would exit with for this error alone. */
+	exitCode?: number;
 }
 
 export interface BulkSummary {
@@ -103,6 +105,7 @@ export async function runBulk<T>(options: RunBulkOptions<T>): Promise<BulkSummar
 					success: false,
 					...(options.dryRun ? { dryRun: true } : {}),
 					error: errorMessage(error),
+					exitCode: getExitCode(error as Error),
 				};
 			}
 		}

@@ -18,6 +18,7 @@ import {
 	formatErrorForHuman,
 	formatErrorPayload,
 	getExitCode,
+	NotFoundError,
 	scrubData,
 	ValidationError,
 } from "../lib/errors.js";
@@ -25,11 +26,13 @@ import { extractExtension, guessMimeType, isHazardFilename } from "../lib/format
 import { readBoundedFileSync } from "../lib/fs-safe.js";
 import { pollForResponse } from "../lib/poll.js";
 import { resolveApiKey } from "../lib/profiles.js";
+import { exitCodeOf, outcomeOf, type RunOutcome, reportOutcome, TIMEOUT_EXIT_CODE } from "../lib/run-outcome.js";
 import { readStdin } from "../lib/stdin.js";
-import { streamTask } from "../lib/stream.js";
-import { StreamRenderer } from "../lib/stream-renderer.js";
+import { streamReply } from "../lib/stream-reply.js";
+import { stripControlChars } from "../lib/tty.js";
 
 const MAX_PROMPT_CHARS = 100_000;
+const MAX_TITLE_CHARS = 100;
 
 interface UploadedArtifact {
 	fileId: string;
@@ -47,6 +50,13 @@ interface DownloadedArtifact {
 	sizeBytes: number;
 	sha256: string;
 	contentType: string;
+}
+
+interface FailedDownload {
+	/** Empty when a whole list could not be read. */
+	fileId: string;
+	fileName: string;
+	error: string;
 }
 
 const IGNORED_WORKDIR_DIRS = new Set(["node_modules", "__pycache__"]);
@@ -91,6 +101,10 @@ function safeFileName(raw: string, fallback: string): string {
 		clean += code < 32 || ch === "/" || ch === "\\" ? "_" : ch;
 	}
 	return clean && clean !== "." && clean !== ".." ? clean : fallback;
+}
+
+function sha256(bytes: Buffer): string {
+	return createHash("sha256").update(bytes).digest("hex");
 }
 
 const MAX_UPLOAD_BYTES = 104_857_600;
@@ -141,7 +155,7 @@ async function uploadLocalFile(
 		fileName,
 		localPath,
 		sizeBytes: bytes.byteLength,
-		sha256: createHash("sha256").update(bytes).digest("hex"),
+		sha256: sha256(bytes),
 	};
 }
 
@@ -151,7 +165,7 @@ export function addRunCommand(program: Command): void {
 		.argument("[prompt]", "Prompt text (use '-' to read from stdin)")
 		.description("Headless end-to-end agent execution for CI, automation, and benchmarks")
 		.option("--prompt-file <path>", "Read prompt text from a local file (up to 100K chars)")
-		.option("--title <title>", "Task title (defaults to first 80 chars of prompt)")
+		.option("--title <title>", "Task title, up to 100 chars (defaults to first 80 chars of prompt)")
 		.option("--task <taskId>", "Continue an existing task UUID instead of creating a new one")
 		.option("--folder <folderId>", "Destination KB folder UUID for attached files")
 		.option(
@@ -180,6 +194,7 @@ export function addRunCommand(program: Command): void {
 				exitCode: 1,
 				uploadedFiles: [] as UploadedArtifact[],
 				downloadedOutputs: [] as DownloadedArtifact[],
+				failedDownloads: [] as FailedDownload[],
 			};
 
 			const flushTrace = () => {
@@ -220,6 +235,11 @@ export function addRunCommand(program: Command): void {
 				}
 				trace.promptChars = prompt.length;
 
+				const givenTitle = opts.title as string | undefined;
+				if (givenTitle && givenTitle.length > MAX_TITLE_CHARS) {
+					throw new ValidationError(`--title exceeds ${MAX_TITLE_CHARS} characters (got ${givenTitle.length}).`);
+				}
+
 				const timeoutSec = Number.parseInt(String(opts.timeout ?? "1800"), 10);
 				if (!Number.isFinite(timeoutSec) || timeoutSec < 10 || timeoutSec > 86_400) {
 					throw new ValidationError("--timeout must be between 10 and 86400 seconds.");
@@ -229,10 +249,22 @@ export function addRunCommand(program: Command): void {
 				const apiKey = resolveApiKey(profileName);
 				const client = new ElnoraApiClient(apiKey);
 
+				// Without files:read the platform sends an empty file list, not an error, so check before the paid run.
+				// No scope list (or an empty one) means that the scopes are unknown.
+				const readWhoami = () => client.get<Record<string, unknown>>("auth_whoami").catch(() => null);
+				const earlyWhoami = opts.downloadOutputs ? await readWhoami() : null;
+				const scopes = earlyWhoami?.scopes;
+				if (Array.isArray(scopes) && scopes.length > 0 && !scopes.includes("files:read") && !scopes.includes("*")) {
+					throw new ElnoraError("--download-outputs needs an API key with the files:read scope.", {
+						code: "FORBIDDEN",
+						suggestion: "Run 'elnora whoami' to see the scopes of your key, or run again without --download-outputs.",
+					});
+				}
+
 				// 2. Create or reuse task
 				let taskId = opts.task as string | undefined;
 				if (!taskId) {
-					const title = (opts.title as string | undefined) ?? prompt.replace(/\s+/g, " ").slice(0, 80);
+					const title = givenTitle ?? prompt.replace(/\s+/g, " ").slice(0, 80);
 					const created = await client.post<{ id: string }>("tasks", { title });
 					taskId = created.id;
 				}
@@ -245,7 +277,9 @@ export function addRunCommand(program: Command): void {
 				}
 				const uploaded: UploadedArtifact[] = [];
 				for (const p of attachPaths) {
-					uploaded.push(await uploadLocalFile(client, p, { folderId: opts.folder as string | undefined, taskId }));
+					// No task id here: the platform would file the upload as an output of the task. The message below
+					// names the files in referencedFileIds, which links them as inputs.
+					uploaded.push(await uploadLocalFile(client, p, { folderId: opts.folder as string | undefined }));
 				}
 				trace.uploadedFiles = uploaded;
 
@@ -260,63 +294,50 @@ export function addRunCommand(program: Command): void {
 				);
 				const afterSeq = (sent?.sequence as number) ?? (sent?.sequenceNumber as number) ?? 0;
 
-				// 5. Stream (with silent-empty & premature-EOF fallback) or poll
-				const deadline = Date.now() + timeoutMs;
-				let finalText = "";
-				let finalMessage: Record<string, unknown> | undefined;
+				// 5. Stream or poll; the saved reply decides the text and the outcome
+				let finalMessage: Record<string, unknown>;
+				let outcome: RunOutcome;
 				if (opts.stream !== false && !jsonMode) {
-					const renderer = new StreamRenderer({ quiet });
-					let streamError: string | undefined;
-					let sawTerminal = false;
-					try {
-						for await (const ev of streamTask(taskId, apiKey, { timeoutMs, apiBaseUrl: client.baseUrl })) {
-							if (ev.type === "token") finalText += ev.content;
-							if (ev.type === "completed" || ev.type === "done" || ev.type === "awaiting_input") {
-								sawTerminal = true;
-							}
-							if (ev.type === "error") streamError = ev.content;
-							if (ev.type === "timeout") {
-								throw new ElnoraError(`Run timed out after ${timeoutSec}s`, { code: "RESPONSE_TIMEOUT" });
-							}
-							renderer.renderEvent(ev);
-						}
-					} finally {
-						renderer.stopSpinner();
-					}
-					if (!sawTerminal || streamError || !finalText.trim()) {
-						// Always fall back to persisted final assistant message on premature EOF, error, or empty stdout
-						const remainingMs = Math.max(10_000, deadline - Date.now());
-						const polled = (await pollForResponse(client, taskId, afterSeq, { timeoutMs: remainingMs })) as Record<
-							string,
-							unknown
-						>;
-						finalMessage = polled;
-						if (typeof polled?.content === "string" && polled.content.length > finalText.length) {
-							const suffix = finalText ? polled.content.slice(finalText.length) : polled.content;
-							finalText = polled.content;
-							if (suffix) process.stdout.write(`${suffix}\n`);
-						}
-					}
+					({ message: finalMessage, outcome } = await streamReply(client, {
+						taskId,
+						afterSequence: afterSeq,
+						apiKey,
+						timeoutMs,
+						quiet,
+					}));
 				} else {
-					const polled = (await pollForResponse(client, taskId, afterSeq, { timeoutMs })) as Record<string, unknown>;
-					finalMessage = polled;
-					finalText = typeof polled?.content === "string" ? polled.content : "";
-					if (!jsonMode && finalText) {
-						process.stdout.write(`${finalText}\n`);
+					finalMessage = (await pollForResponse(client, taskId, afterSeq, { timeoutMs })) as Record<string, unknown>;
+					outcome = outcomeOf(finalMessage, taskId);
+					if (!jsonMode && finalMessage.content) {
+						process.stdout.write(`${stripControlChars(String(finalMessage.content), true)}\n`);
 					}
 				}
+				reportOutcome(outcome);
 
-				trace.finalMessage = finalMessage ?? { content: finalText };
+				trace.finalMessage = finalMessage;
 
 				// 6. Collect benchmark provenance (best-effort so missing optional endpoints never break run)
+				const failedDownloads: FailedDownload[] = [];
+				let outputsMissing = false;
+				const failDownload = (fileId: string, fileName: string, err: unknown, mayBeGone = false) => {
+					const { error } = formatErrorPayload(err instanceof Error ? err : new Error(String(err)));
+					failedDownloads.push({ fileId, fileName, error });
+					process.stderr.write(`Download failed: ${stripControlChars(`${fileName}: ${error}`)}\n`);
+					// A file of an earlier run may have been deleted on purpose.
+					if (!(mayBeGone && err instanceof NotFoundError)) outputsMissing = true;
+				};
+				const unknownList = (list: string) => (err: unknown) => {
+					if (opts.downloadOutputs) failDownload("", `(${list} of the task)`, err);
+					return null;
+				};
 				const [whoami, taskDetail, modelCalls, usage, workRecord, attachments] = await Promise.all([
-					client.get<Record<string, unknown>>("auth_whoami").catch(() => null),
+					earlyWhoami ?? readWhoami(),
 					client
 						.get<Record<string, unknown>>("task", {
 							pathParams: { id: taskId },
 							queryParams: { includeMessages: false },
 						})
-						.catch(() => null),
+						.catch(unknownList("file list")),
 					client
 						.get<Record<string, unknown>>("task_model_calls", {
 							pathParams: { id: taskId },
@@ -325,7 +346,7 @@ export function addRunCommand(program: Command): void {
 						.catch(() => null),
 					client.get("task_usage", { pathParams: { id: taskId } }).catch(() => null),
 					client.get("task_work_record", { pathParams: { id: taskId } }).catch(() => null),
-					client.get("task_attachments", { pathParams: { id: taskId } }).catch(() => null),
+					client.get("task_attachments", { pathParams: { id: taskId } }).catch(unknownList("attachment list")),
 				]);
 				trace.whoami = whoami
 					? {
@@ -343,15 +364,42 @@ export function addRunCommand(program: Command): void {
 				trace.workRecord = workRecord;
 
 				// 7. Download outputs binary-safely if --download-outputs was specified.
-				// Collects BOTH agent-created workspace outputs (task.fileReferences where referenceType === "output")
-				// AND non-uploaded task attachments (downloaded via task_attachment_content).
+				// Collects the files uploaded by this run that the agent changed, the agent-created workspace outputs
+				// (task.fileReferences where referenceType === "output"), and the task attachments
+				// (downloaded via task_attachment_content).
 				const downloaded: DownloadedArtifact[] = [];
 				if (opts.downloadOutputs) {
 					const outDir = resolve(opts.downloadOutputs as string);
 					mkdirSync(outDir, { recursive: true });
-					const uploadedIds = new Set(uploaded.map((u) => u.fileId));
 					const seenIds = new Set<string>();
 					const usedNames = new Set<string>();
+					const continuesTask = Boolean(opts.task);
+
+					const save = (fileId: string, name: string, bytes: Buffer, contentType: string) => {
+						const { fileName, dest } = uniqueDestPath(outDir, name, usedNames);
+						writeFileSync(dest, bytes, { flag: "wx" });
+						downloaded.push({
+							fileId,
+							fileName,
+							localPath: dest,
+							sizeBytes: bytes.byteLength,
+							sha256: sha256(bytes),
+							contentType,
+						});
+					};
+
+					// First, because the list below calls an edited input an input and would skip it.
+					for (const input of uploaded) {
+						seenIds.add(input.fileId);
+						try {
+							const { bytes, contentType } = await client.getBytes("file_download", {
+								pathParams: { id: input.fileId },
+							});
+							if (sha256(bytes) !== input.sha256) save(input.fileId, input.fileName, bytes, contentType);
+						} catch (err) {
+							failDownload(input.fileId, input.fileName, err);
+						}
+					}
 
 					const fileRefs = Array.isArray(taskDetail?.fileReferences)
 						? (taskDetail.fileReferences as Record<string, unknown>[])
@@ -360,24 +408,15 @@ export function addRunCommand(program: Command): void {
 						const refType = String(ref.referenceType ?? "").toLowerCase();
 						if (refType && refType !== "output") continue;
 						const fid = String(ref.fileId ?? ref.id ?? "");
-						if (!fid || uploadedIds.has(fid) || seenIds.has(fid)) continue;
+						if (!fid || seenIds.has(fid)) continue;
 						seenIds.add(fid);
 						const rawName = String(ref.fileName ?? ref.name ?? `${fid}.bin`);
 						const cleanName = safeFileName(rawName, `${fid}.bin`);
 						try {
 							const { bytes, contentType } = await client.getBytes("file_download", { pathParams: { id: fid } });
-							const { fileName, dest } = uniqueDestPath(outDir, cleanName, usedNames);
-							writeFileSync(dest, bytes, { flag: "wx" });
-							downloaded.push({
-								fileId: fid,
-								fileName,
-								localPath: dest,
-								sizeBytes: bytes.byteLength,
-								sha256: createHash("sha256").update(bytes).digest("hex"),
-								contentType,
-							});
-						} catch {
-							/* skip workspace references that are not downloadable */
+							save(fid, cleanName, bytes, contentType);
+						} catch (err) {
+							failDownload(fid, cleanName, err, continuesTask);
 						}
 					}
 
@@ -390,7 +429,7 @@ export function addRunCommand(program: Command): void {
 						const rec = item as Record<string, unknown>;
 						const aid = String(rec.id ?? rec.attachmentId ?? "");
 						const linkedFileId = rec.fileId ? String(rec.fileId) : "";
-						if (!aid || (linkedFileId && (uploadedIds.has(linkedFileId) || seenIds.has(linkedFileId)))) continue;
+						if (!aid || (linkedFileId && seenIds.has(linkedFileId))) continue;
 						if (seenIds.has(aid)) continue;
 						seenIds.add(aid);
 						const rawName = String(rec.filename ?? rec.fileName ?? rec.name ?? `${aid}.bin`);
@@ -410,37 +449,32 @@ export function addRunCommand(program: Command): void {
 								bytes = res.bytes;
 								contentType = res.contentType;
 							} else {
-								continue;
+								throw new ElnoraError("The platform gave no download link.");
 							}
-							const { fileName, dest } = uniqueDestPath(outDir, cleanName, usedNames);
-							writeFileSync(dest, bytes, { flag: "wx" });
-							downloaded.push({
-								fileId: linkedFileId || aid,
-								fileName,
-								localPath: dest,
-								sizeBytes: bytes.byteLength,
-								sha256: createHash("sha256").update(bytes).digest("hex"),
-								contentType,
-							});
-						} catch {
-							/* skip attachments that aren't downloadable */
+							save(linkedFileId || aid, cleanName, bytes, contentType);
+						} catch (err) {
+							failDownload(linkedFileId || aid, cleanName, err, continuesTask);
 						}
 					}
 				}
+				const exitCode = exitCodeOf(outcome) || (outputsMissing ? 1 : 0);
+				const result = { status: outcome.status, partial: outcome.partial, stopReason: outcome.stopReason };
 				trace.downloadedOutputs = downloaded;
-				trace.status = "completed";
-				trace.exitCode = 0;
+				trace.failedDownloads = failedDownloads;
+				Object.assign(trace, result, { exitCode });
 				flushTrace();
+				if (exitCode !== 0) process.exitCode = exitCode;
 
 				if (jsonMode) {
 					console.log(
 						JSON.stringify(
 							{
 								taskId,
-								status: "completed",
-								content: finalText,
+								...result,
+								content: finalMessage.content ?? "",
 								uploadedFiles: uploaded,
 								downloadedOutputs: downloaded,
+								failedDownloads,
 								usage,
 							},
 							null,
@@ -450,8 +484,9 @@ export function addRunCommand(program: Command): void {
 				}
 			} catch (err) {
 				const error = err instanceof Error ? err : new Error(String(err));
-				const code = error instanceof ElnoraError && error.code === "RESPONSE_TIMEOUT" ? 124 : getExitCode(error);
-				trace.status = code === 124 ? "timeout" : "failed";
+				const code =
+					error instanceof ElnoraError && error.code === "RESPONSE_TIMEOUT" ? TIMEOUT_EXIT_CODE : getExitCode(error);
+				trace.status = code === TIMEOUT_EXIT_CODE ? "timeout" : "failed";
 				trace.exitCode = code;
 				trace.error = formatErrorPayload(error);
 				flushTrace();

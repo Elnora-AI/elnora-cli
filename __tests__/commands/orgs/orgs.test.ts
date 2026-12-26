@@ -1,32 +1,21 @@
 import { describe, expect, test, vi } from "vitest";
-import { orgsAcceptInvite } from "../../../src/commands/orgs/accept-invite.js";
+import { zodToCommanderOptions } from "../../../src/adapters/cli.js";
 import { orgsBilling } from "../../../src/commands/orgs/billing.js";
-import { orgsCancelInvite } from "../../../src/commands/orgs/cancel-invite.js";
-import { orgsCreate } from "../../../src/commands/orgs/create.js";
-import { orgsDelete } from "../../../src/commands/orgs/delete.js";
 import { orgsDirectory } from "../../../src/commands/orgs/directory.js";
 import { orgsFiles } from "../../../src/commands/orgs/files.js";
 import { orgsGet } from "../../../src/commands/orgs/get.js";
 import { registerOrgCommands } from "../../../src/commands/orgs/index.js";
 import { orgsInvitationInfo } from "../../../src/commands/orgs/invitation-info.js";
 import { orgsInvitations } from "../../../src/commands/orgs/invitations.js";
-import { orgsInvite } from "../../../src/commands/orgs/invite.js";
 import { orgsList } from "../../../src/commands/orgs/list.js";
-import { orgsListAll } from "../../../src/commands/orgs/list-all.js";
 import { orgsMembers } from "../../../src/commands/orgs/members.js";
-import { orgsRemoveMember } from "../../../src/commands/orgs/remove-member.js";
-import { orgsResendInvite } from "../../../src/commands/orgs/resend-invite.js";
 import { orgsSetAutotidy } from "../../../src/commands/orgs/set-autotidy.js";
 import { orgsSetDefault } from "../../../src/commands/orgs/set-default.js";
-import { orgsSetStripe } from "../../../src/commands/orgs/set-stripe.js";
 import { orgsUpdate } from "../../../src/commands/orgs/update.js";
-import { orgsUpdateRole } from "../../../src/commands/orgs/update-role.js";
 import type { CommandContext } from "../../../src/core/command.js";
-import { ValidationError } from "../../../src/lib/errors.js";
 
 const ORG_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const MEMBER_ID = "d5c4b3a2-f6e5-4b7a-9d8c-1f0e2a3b4c5d";
-const INVITE_ID = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
 
 function mockContext(overrides?: {
 	getResult?: unknown;
@@ -98,33 +87,6 @@ describe("orgs.get", () => {
 });
 
 // ---------------------------------------------------------------------------
-// orgs.create
-// ---------------------------------------------------------------------------
-
-describe("orgs.create", () => {
-	test("has correct name and group", () => {
-		expect(orgsCreate.name).toBe("orgs.create");
-		expect(orgsCreate.group).toBe("orgs");
-	});
-
-	test("requires name, optional description", () => {
-		expect(() => orgsCreate.inputSchema.parse({})).toThrow();
-		expect(orgsCreate.inputSchema.parse({ name: "My Org" })).toEqual({ name: "My Org" });
-		expect(orgsCreate.inputSchema.parse({ name: "O", description: "Desc" })).toEqual({
-			name: "O",
-			description: "Desc",
-		});
-	});
-
-	test("calls POST /organizations", async () => {
-		const ctx = mockContext({ postResult: { id: ORG_ID, name: "New Org" } });
-		const result = await orgsCreate.execute({ name: "New Org" }, ctx);
-		expect(ctx.client.post).toHaveBeenCalledWith("organizations", { name: "New Org" });
-		expect(result).toEqual({ id: ORG_ID, name: "New Org" });
-	});
-});
-
-// ---------------------------------------------------------------------------
 // orgs.update
 // ---------------------------------------------------------------------------
 
@@ -134,9 +96,10 @@ describe("orgs.update", () => {
 		expect(orgsUpdate.group).toBe("orgs");
 	});
 
-	test("throws ValidationError when no fields provided", async () => {
-		const ctx = mockContext();
-		await expect(orgsUpdate.execute({ orgId: ORG_ID }, ctx)).rejects.toThrow(ValidationError);
+	test("orgs update needs a name and offers no description", () => {
+		expect(orgsUpdate.inputSchema.safeParse({ orgId: ORG_ID }).success).toBe(false);
+		expect(orgsUpdate.inputSchema.safeParse({ orgId: ORG_ID, name: "" }).success).toBe(false);
+		expect(zodToCommanderOptions(orgsUpdate.inputSchema).map((o) => o.flags)).toEqual(["<org-id>", "--name <value>"]);
 	});
 
 	test("calls PUT /organizations/{id} with fields", async () => {
@@ -144,30 +107,6 @@ describe("orgs.update", () => {
 		const result = await orgsUpdate.execute({ orgId: ORG_ID, name: "Updated" }, ctx);
 		expect(ctx.client.put).toHaveBeenCalledWith("organization", { name: "Updated" }, { pathParams: { id: ORG_ID } });
 		expect(result).toEqual({ id: ORG_ID, name: "Updated" });
-	});
-});
-
-// ---------------------------------------------------------------------------
-// orgs.delete
-// ---------------------------------------------------------------------------
-
-describe("orgs.delete", () => {
-	test("has correct name and group", () => {
-		expect(orgsDelete.name).toBe("orgs.delete");
-		expect(orgsDelete.group).toBe("orgs");
-	});
-
-	test("has destructiveHint annotation", () => {
-		expect(orgsDelete.annotations?.destructiveHint).toBe(true);
-	});
-
-	test("calls DELETE /organizations/{id} when --yes is true", async () => {
-		const ctx = mockContext();
-		const result = await orgsDelete.execute({ orgId: ORG_ID, yes: true }, ctx);
-		expect(ctx.client.del).toHaveBeenCalledWith("organization", {
-			pathParams: { id: ORG_ID },
-		});
-		expect(result).toEqual({ deleted: true, orgId: ORG_ID });
 	});
 });
 
@@ -197,56 +136,6 @@ describe("orgs.members", () => {
 });
 
 // ---------------------------------------------------------------------------
-// orgs.updateRole
-// ---------------------------------------------------------------------------
-
-describe("orgs.updateRole", () => {
-	test("has correct name and group", () => {
-		expect(orgsUpdateRole.name).toBe("orgs.updateRole");
-		expect(orgsUpdateRole.group).toBe("orgs");
-	});
-
-	test("has idempotentHint annotation", () => {
-		expect(orgsUpdateRole.annotations?.idempotentHint).toBe(true);
-	});
-
-	test("calls PUT /organizations/{id}/members/{mid}/role", async () => {
-		const ctx = mockContext({ putResult: { role: "Admin" } });
-		const result = await orgsUpdateRole.execute({ orgId: ORG_ID, membershipId: MEMBER_ID, role: "Admin" }, ctx);
-		expect(ctx.client.put).toHaveBeenCalledWith(
-			"organization_member_role",
-			{ role: "Admin" },
-			{ pathParams: { id: ORG_ID, mid: MEMBER_ID } },
-		);
-		expect(result).toEqual({ role: "Admin" });
-	});
-});
-
-// ---------------------------------------------------------------------------
-// orgs.removeMember
-// ---------------------------------------------------------------------------
-
-describe("orgs.removeMember", () => {
-	test("has correct name and group", () => {
-		expect(orgsRemoveMember.name).toBe("orgs.removeMember");
-		expect(orgsRemoveMember.group).toBe("orgs");
-	});
-
-	test("has destructiveHint annotation", () => {
-		expect(orgsRemoveMember.annotations?.destructiveHint).toBe(true);
-	});
-
-	test("calls DELETE /organizations/{id}/members/{mid}", async () => {
-		const ctx = mockContext();
-		const result = await orgsRemoveMember.execute({ orgId: ORG_ID, membershipId: MEMBER_ID }, ctx);
-		expect(ctx.client.del).toHaveBeenCalledWith("organization_member", {
-			pathParams: { id: ORG_ID, mid: MEMBER_ID },
-		});
-		expect(result).toEqual({ removed: true });
-	});
-});
-
-// ---------------------------------------------------------------------------
 // orgs.billing
 // ---------------------------------------------------------------------------
 
@@ -272,36 +161,6 @@ describe("orgs.billing", () => {
 });
 
 // ---------------------------------------------------------------------------
-// orgs.setStripe
-// ---------------------------------------------------------------------------
-
-describe("orgs.setStripe", () => {
-	test("has correct name and group", () => {
-		expect(orgsSetStripe.name).toBe("orgs.setStripe");
-		expect(orgsSetStripe.group).toBe("orgs");
-	});
-
-	test("accepts non-UUID Stripe customer ID", () => {
-		const parsed = orgsSetStripe.inputSchema.parse({
-			orgId: ORG_ID,
-			stripeCustomerId: "cus_abc123xyz",
-		});
-		expect(parsed.stripeCustomerId).toBe("cus_abc123xyz");
-	});
-
-	test("calls PUT /organizations/{id}/stripe-customer with stripeCustomerId field", async () => {
-		const ctx = mockContext({ putResult: { id: ORG_ID, stripeCustomerId: "cus_abc" } });
-		const result = await orgsSetStripe.execute({ orgId: ORG_ID, stripeCustomerId: "cus_abc" }, ctx);
-		expect(ctx.client.put).toHaveBeenCalledWith(
-			"organization_stripe_customer",
-			{ stripeCustomerId: "cus_abc" },
-			{ pathParams: { id: ORG_ID } },
-		);
-		expect(result).toEqual({ id: ORG_ID, stripeCustomerId: "cus_abc" });
-	});
-});
-
-// ---------------------------------------------------------------------------
 // orgs.setDefault
 // ---------------------------------------------------------------------------
 
@@ -316,69 +175,6 @@ describe("orgs.setDefault", () => {
 		const result = await orgsSetDefault.execute({ orgId: ORG_ID }, ctx);
 		expect(ctx.client.put).toHaveBeenCalledWith("organization_set_default", undefined, { pathParams: { id: ORG_ID } });
 		expect(result).toEqual({ id: ORG_ID });
-	});
-});
-
-// ---------------------------------------------------------------------------
-// orgs.invite (idempotent)
-// ---------------------------------------------------------------------------
-
-describe("orgs.invite", () => {
-	test("has correct name and group", () => {
-		expect(orgsInvite.name).toBe("orgs.invite");
-		expect(orgsInvite.group).toBe("orgs");
-	});
-
-	test("has idempotentHint annotation", () => {
-		expect(orgsInvite.annotations?.idempotentHint).toBe(true);
-	});
-
-	test("defaults role to Member", () => {
-		const parsed = orgsInvite.inputSchema.parse({ orgId: ORG_ID, email: "a@b.com" });
-		expect(parsed.role).toBe("Member");
-	});
-
-	test("routes to resend endpoint when a pending invitation matches", async () => {
-		const existingInvite = { id: INVITE_ID, email: "user@example.com", isExpired: false };
-		const resendResult = { id: INVITE_ID, email: "user@example.com", isExpired: false, token: "fresh" };
-		const ctx = mockContext({ getResult: [existingInvite], postResult: resendResult });
-		const result = await orgsInvite.execute({ orgId: ORG_ID, email: "User@Example.com", role: "Member" }, ctx);
-		expect(ctx.client.get).toHaveBeenCalledWith("org_invitations", {
-			pathParams: { orgId: ORG_ID },
-		});
-		expect(ctx.client.post).toHaveBeenCalledWith(
-			"org_invitation_resend",
-			{},
-			{ pathParams: { orgId: ORG_ID, invId: INVITE_ID } },
-		);
-		expect(result).toEqual(resendResult);
-	});
-
-	test("routes to resend endpoint when an expired invitation matches", async () => {
-		const expiredInvite = { id: INVITE_ID, email: "stale@example.com", isExpired: true };
-		const resendResult = { id: INVITE_ID, email: "stale@example.com", isExpired: false, token: "fresh" };
-		const ctx = mockContext({ getResult: [expiredInvite], postResult: resendResult });
-		const result = await orgsInvite.execute({ orgId: ORG_ID, email: "stale@example.com", role: "Member" }, ctx);
-		expect(ctx.client.post).toHaveBeenCalledWith(
-			"org_invitation_resend",
-			{},
-			{ pathParams: { orgId: ORG_ID, invId: INVITE_ID } },
-		);
-		expect(result).toEqual(resendResult);
-	});
-
-	test("creates new invitation when no existing row matches", async () => {
-		const ctx = mockContext({
-			getResult: [],
-			postResult: { id: INVITE_ID, email: "new@example.com" },
-		});
-		const result = await orgsInvite.execute({ orgId: ORG_ID, email: "new@example.com", role: "Admin" }, ctx);
-		expect(ctx.client.post).toHaveBeenCalledWith(
-			"org_invitations",
-			{ email: "new@example.com", role: "Admin" },
-			{ pathParams: { orgId: ORG_ID } },
-		);
-		expect(result).toEqual({ id: INVITE_ID, email: "new@example.com" });
 	});
 });
 
@@ -402,62 +198,6 @@ describe("orgs.invitations", () => {
 		expect(ctx.client.get).toHaveBeenCalledWith("org_invitations", {
 			pathParams: { orgId: ORG_ID },
 		});
-	});
-});
-
-// ---------------------------------------------------------------------------
-// orgs.cancelInvite
-// ---------------------------------------------------------------------------
-
-describe("orgs.cancelInvite", () => {
-	test("has correct name and group", () => {
-		expect(orgsCancelInvite.name).toBe("orgs.cancelInvite");
-		expect(orgsCancelInvite.group).toBe("orgs");
-	});
-
-	test("has destructiveHint annotation", () => {
-		expect(orgsCancelInvite.annotations?.destructiveHint).toBe(true);
-	});
-
-	test("calls DELETE /organizations/{orgId}/invitations/{invId}", async () => {
-		const ctx = mockContext();
-		const result = await orgsCancelInvite.execute({ orgId: ORG_ID, invitationId: INVITE_ID }, ctx);
-		expect(ctx.client.del).toHaveBeenCalledWith("org_invitation", {
-			pathParams: { orgId: ORG_ID, invId: INVITE_ID },
-		});
-		expect(result).toEqual({ cancelled: true, invitationId: INVITE_ID });
-	});
-});
-
-// ---------------------------------------------------------------------------
-// orgs.resendInvite
-// ---------------------------------------------------------------------------
-
-describe("orgs.resendInvite", () => {
-	test("has correct name and group", () => {
-		expect(orgsResendInvite.name).toBe("orgs.resendInvite");
-		expect(orgsResendInvite.group).toBe("orgs");
-	});
-
-	test("has idempotentHint annotation", () => {
-		expect(orgsResendInvite.annotations?.idempotentHint).toBe(true);
-	});
-
-	test("calls POST /organizations/{orgId}/invitations/{invId}/resend", async () => {
-		const resendResult = { id: INVITE_ID, email: "user@example.com", isExpired: false };
-		const ctx = mockContext({ postResult: resendResult });
-		const result = await orgsResendInvite.execute({ orgId: ORG_ID, invitationId: INVITE_ID }, ctx);
-		expect(ctx.client.post).toHaveBeenCalledWith(
-			"org_invitation_resend",
-			{},
-			{ pathParams: { orgId: ORG_ID, invId: INVITE_ID } },
-		);
-		expect(result).toEqual(resendResult);
-	});
-
-	test("compact output returns invitation id", () => {
-		const formatted = orgsResendInvite.formatOutput?.({ id: INVITE_ID }, "compact");
-		expect(formatted).toBe(INVITE_ID);
 	});
 });
 
@@ -491,26 +231,6 @@ describe("orgs.invitationInfo", () => {
 });
 
 // ---------------------------------------------------------------------------
-// orgs.acceptInvite
-// ---------------------------------------------------------------------------
-
-describe("orgs.acceptInvite", () => {
-	test("has correct name and group", () => {
-		expect(orgsAcceptInvite.name).toBe("orgs.acceptInvite");
-		expect(orgsAcceptInvite.group).toBe("orgs");
-	});
-
-	test("calls POST /invitations/{token}/accept", async () => {
-		const ctx = mockContext({ postResult: { joined: true } });
-		const result = await orgsAcceptInvite.execute({ token: "my-token" }, ctx);
-		expect(ctx.client.post).toHaveBeenCalledWith("invitation_accept", undefined, {
-			pathParams: { token: "my-token" },
-		});
-		expect(result).toEqual({ joined: true });
-	});
-});
-
-// ---------------------------------------------------------------------------
 // orgs.files
 // ---------------------------------------------------------------------------
 
@@ -538,28 +258,6 @@ describe("orgs.files", () => {
 			queryParams: { page: 2, pageSize: 10 },
 		});
 		expect(result).toEqual({ items: [], total: 0 });
-	});
-});
-
-// ---------------------------------------------------------------------------
-// orgs.listAll
-// ---------------------------------------------------------------------------
-
-describe("orgs.listAll", () => {
-	test("has correct name and group", () => {
-		expect(orgsListAll.name).toBe("orgs.listAll");
-		expect(orgsListAll.group).toBe("orgs");
-	});
-
-	test("has readOnlyHint annotation", () => {
-		expect(orgsListAll.annotations?.readOnlyHint).toBe(true);
-	});
-
-	test("calls GET /organizations/all", async () => {
-		const ctx = mockContext({ getResult: [{ id: ORG_ID }] });
-		const result = await orgsListAll.execute({}, ctx);
-		expect(ctx.client.get).toHaveBeenCalledWith("organizations_all");
-		expect(result).toEqual([{ id: ORG_ID }]);
 	});
 });
 

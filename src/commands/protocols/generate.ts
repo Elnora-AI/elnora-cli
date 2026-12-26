@@ -9,7 +9,7 @@ import type { OutputFormat } from "../../lib/output.js";
  */
 const inputSchema = z.object({
 	description: z.string().min(10).max(5000).describe("Protocol description"),
-	title: z.string().max(200).optional().describe("Task title (defaults to first 100 chars of description)"),
+	title: z.string().max(100).optional().describe("Task title (defaults to first 100 chars of description)"),
 	project: z.string().uuid().optional().describe("Project UUID to associate with"),
 });
 
@@ -33,7 +33,11 @@ export const protocolsGenerate: ElnoraCommand<Input> = {
 			throw new Error("Task creation returned no ID");
 		}
 		try {
-			const response = await ctx.client.post(`tasks/${task.id}/messages`, { content: input.description });
+			const response = await ctx.client.post(
+				"task_messages",
+				{ content: input.description },
+				{ pathParams: { id: task.id } },
+			);
 			return { taskId: task.id, response };
 		} catch (err) {
 			// Task exists but message send failed — surface the taskId so the caller
@@ -41,7 +45,7 @@ export const protocolsGenerate: ElnoraCommand<Input> = {
 			const message = err instanceof Error ? err.message : String(err);
 			throw Object.assign(
 				new Error(
-					`Task ${task.id} created but message send failed: ${message}. Retry with 'elnora tasks send --task-id ${task.id}'.`,
+					`Task ${task.id} created but message send failed: ${message}. Retry with: elnora tasks send ${task.id} --message "<description>"`,
 				),
 				{ taskId: task.id },
 			);

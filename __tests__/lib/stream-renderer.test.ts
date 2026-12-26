@@ -4,8 +4,13 @@ import { StreamRenderer } from "../../src/lib/stream-renderer.js";
 describe("StreamRenderer", () => {
 	let stdoutWrite: ReturnType<typeof vi.spyOn>;
 	let stderrWrite: ReturnType<typeof vi.spyOn>;
+	const originalIsTTY = process.stdout.isTTY;
+
+	/** What the spied stream received, as one text. */
+	const written = (spy: ReturnType<typeof vi.spyOn>) => spy.mock.calls.map((c) => String(c[0])).join("");
 
 	beforeEach(() => {
+		process.stdout.isTTY = false;
 		stdoutWrite = vi.spyOn(process.stdout, "write").mockReturnValue(true);
 		stderrWrite = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 	});
@@ -13,9 +18,58 @@ describe("StreamRenderer", () => {
 	afterEach(() => {
 		stdoutWrite.mockRestore();
 		stderrWrite.mockRestore();
+		process.stdout.isTTY = originalIsTTY;
+	});
+
+	test("a piped reply holds only the final text", () => {
+		const renderer = new StreamRenderer();
+		renderer.renderEvent({ type: "token", content: "I will search now." });
+		renderer.renderEvent({ type: "token", content: "The answer is 41.", replace: true });
+		renderer.renderEvent({ type: "completed", content: "The answer is 42." });
+		expect(stdoutWrite).not.toHaveBeenCalled();
+		renderer.finish("The answer is 42.");
+		expect(written(stdoutWrite)).toBe("The answer is 42.\n");
+		renderer.finish("The answer is 42.");
+		expect(written(stdoutWrite)).toBe("The answer is 42.\n");
+	});
+
+	test("a piped reply without a saved text holds the collected tokens", () => {
+		const renderer = new StreamRenderer();
+		renderer.renderEvent({ type: "token", content: "Hello " });
+		renderer.renderEvent({ type: "token", content: "world" });
+		renderer.finish();
+		expect(written(stdoutWrite)).toBe("Hello world\n");
+	});
+
+	test("a terminal prints only the rest of a longer final text", () => {
+		process.stdout.isTTY = true;
+		const renderer = new StreamRenderer();
+		renderer.renderEvent({ type: "token", content: "The answer" });
+		renderer.renderEvent({ type: "token", content: "The answer is", replace: true });
+		renderer.finish("The answer is 42.");
+		renderer.finish("The answer is 42.");
+		expect(written(stdoutWrite)).toBe("The answer is 42.\n");
+	});
+
+	test("a terminal starts a new line for a text that differs from the draft", () => {
+		process.stdout.isTTY = true;
+		const renderer = new StreamRenderer();
+		renderer.renderEvent({ type: "token", content: "Let me check." });
+		renderer.renderEvent({ type: "token", content: "", replace: true });
+		renderer.renderEvent({ type: "ask_user", content: "Which cell line?" });
+		renderer.finish("Which cell line?");
+		expect(written(stdoutWrite)).toBe("Let me check.\nWhich cell line?\n");
+	});
+
+	test("a piped question is printed once", () => {
+		const renderer = new StreamRenderer();
+		renderer.renderEvent({ type: "approval_required", content: "Approve this?" });
+		renderer.finish("Approve this?");
+		expect(written(stdoutWrite)).toBe("Approve this?\n");
 	});
 
 	test("writes token content to stdout", () => {
+		process.stdout.isTTY = true;
 		const renderer = new StreamRenderer();
 		renderer.renderEvent({ type: "token", content: "Hello world" });
 		renderer.stopSpinner();
@@ -23,6 +77,7 @@ describe("StreamRenderer", () => {
 	});
 
 	test("removes terminal control characters from streamed content", () => {
+		process.stdout.isTTY = true;
 		const renderer = new StreamRenderer();
 		renderer.renderEvent({ type: "think", content: "plan\u001bning" });
 		renderer.renderEvent({ type: "progress", content: "work\u007fing" });
@@ -47,6 +102,7 @@ describe("StreamRenderer", () => {
 	});
 
 	test("quiet:true suppresses spinner/status chrome but still emits tokens", () => {
+		process.stdout.isTTY = true;
 		const renderer = new StreamRenderer({ quiet: true });
 		renderer.renderEvent({ type: "think", content: "Planning approach..." });
 		renderer.renderEvent({ type: "tool_start", tool: "pubmed_search" });
@@ -71,6 +127,7 @@ describe("StreamRenderer", () => {
 	});
 
 	test("writes newline on completed", () => {
+		process.stdout.isTTY = true;
 		const renderer = new StreamRenderer();
 		renderer.renderEvent({ type: "completed" });
 		expect(stdoutWrite).toHaveBeenCalledWith("\n");

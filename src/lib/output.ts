@@ -198,29 +198,32 @@ function toTable(data: unknown): string {
 function mdCell(value: unknown): string {
 	// Escape backslashes first, then pipes, so an input backslash can't combine
 	// with the escape we add (correct, complete escaping order).
-	return cellString(value).replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+	const oneLine = stripControlChars(cellString(value).replace(/\r?\n/g, " "));
+	return oneLine.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
 }
 
 /** GitHub-flavored markdown: pipe table for lists, headed key/value for objects. */
 function toMarkdown(data: unknown): string {
-	if (typeof data === "string") return data;
+	if (typeof data === "string") return stripControlChars(data, true);
 
 	if (!isListShape(data) && typeof data === "object" && data !== null) {
 		const entries = Object.entries(data as Record<string, unknown>);
 		if (entries.length === 0) return "_(empty)_";
-		return entries.map(([k, v]) => `**${k}:** ${mdCell(v)}`).join("\n");
+		return entries.map(([k, v]) => `**${stripControlChars(k)}:** ${mdCell(v)}`).join("\n");
 	}
 
 	const rows = normalizedRows(data);
 	if (rows.length === 0) return "_No results._";
 	const keys = unionKeys(rows);
 	if (keys.length === 0) return "_No results._";
-	const head = `| ${keys.join(" | ")} |`;
+	const head = `| ${keys.map((k) => stripControlChars(k)).join(" | ")} |`;
 	const divider = `| ${keys.map(() => "---").join(" | ")} |`;
 	const body = rows.map((r) => `| ${keys.map((k) => mdCell(r[k])).join(" | ")} |`);
 	const table = [head, divider, ...body].join("\n");
 	const meta = listMeta(data);
-	return meta.length === 0 ? table : `${table}\n\n_${meta.map(([k, v]) => `${k}: ${mdCell(v)}`).join(", ")}_`;
+	return meta.length === 0
+		? table
+		: `${table}\n\n_${meta.map(([k, v]) => `${stripControlChars(k)}: ${mdCell(v)}`).join(", ")}_`;
 }
 
 export function formatOutput(data: unknown, options: OutputOptions): string {

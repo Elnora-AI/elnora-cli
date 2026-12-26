@@ -1,10 +1,13 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
+import { scrub } from "../../lib/errors.js";
 import type { OutputFormat } from "../../lib/output.js";
 import { pollForResponse } from "../../lib/poll.js";
 import { resolveApiKey } from "../../lib/profiles.js";
-import { collectStreamResponse, streamTask } from "../../lib/stream.js";
-import { StreamRenderer } from "../../lib/stream-renderer.js";
+import { outcomeOf, reportOutcome } from "../../lib/run-outcome.js";
+import { collectStreamResponse } from "../../lib/stream.js";
+import { streamReply } from "../../lib/stream-reply.js";
+import { stripControlChars } from "../../lib/tty.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -78,9 +81,8 @@ export const tasksSend: ElnoraCommand<Input> = {
 					}
 				} catch (err) {
 					if (ctx.signal?.aborted) throw err;
-					process.stderr.write(
-						`Stream failed (${err instanceof Error ? err.message : String(err)}), polling fallback.\n`,
-					);
+					const reason = stripControlChars(scrub(err instanceof Error ? err.message : String(err)));
+					process.stderr.write(`Stream failed (${reason}), polling fallback.\n`);
 				}
 			}
 			const remainingMs = Math.max(10_000, deadline - Date.now());
@@ -88,39 +90,20 @@ export const tasksSend: ElnoraCommand<Input> = {
 		}
 
 		if (input.stream) {
-			try {
-				const apiKey = resolveApiKey(ctx.profileName);
-				const renderer = new StreamRenderer({ quiet: ctx.output.quiet });
-				let tokenChars = 0;
-				let sawTerminal = false;
-				let streamError: string | undefined;
-				try {
-					for await (const event of streamTask(input.taskId, apiKey, { timeoutMs, apiBaseUrl: ctx.client.baseUrl })) {
-						if (event.type === "token") tokenChars += event.content.length;
-						if (event.type === "completed" || event.type === "done" || event.type === "awaiting_input") {
-							sawTerminal = true;
-						}
-						if (event.type === "error") streamError = event.content;
-						if (event.type === "timeout") throw new Error("Stream timed out");
-						renderer.renderEvent(event);
-					}
-				} finally {
-					renderer.stopSpinner();
-				}
-				// If SSE ended prematurely, errored, or yielded zero tokens, retrieve the persisted reply.
-				if (!sawTerminal || streamError || tokenChars === 0) {
-					const remainingMs = Math.max(10_000, deadline - Date.now());
-					return pollForResponse(ctx.client, input.taskId, sequence, { timeoutMs: remainingMs });
-				}
-				return { sent: true, taskId: input.taskId, streamed: true };
-			} catch {
-				process.stderr.write("Streaming failed — falling back to polling.\n");
-				const remainingMs = Math.max(10_000, deadline - Date.now());
-				return pollForResponse(ctx.client, input.taskId, sequence, { timeoutMs: remainingMs });
-			}
+			const { outcome } = await streamReply(ctx.client, {
+				taskId: input.taskId,
+				afterSequence: sequence,
+				apiKey: resolveApiKey(ctx.profileName),
+				timeoutMs,
+				quiet: ctx.output.quiet,
+			});
+			reportOutcome(outcome);
+			return { sent: true, taskId: input.taskId, streamed: true };
 		}
 
-		return pollForResponse(ctx.client, input.taskId, sequence, { timeoutMs });
+		const reply = await pollForResponse(ctx.client, input.taskId, sequence, { timeoutMs });
+		reportOutcome(outcomeOf(reply, input.taskId));
+		return reply;
 	},
 
 	formatOutput(output: unknown, format: OutputFormat): string {

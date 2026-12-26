@@ -34,6 +34,8 @@ export interface CommandContext {
 		format: OutputFormat;
 		compact: boolean;
 		fields?: string[];
+		/** True when the user typed a format flag (--json, --md, --output, --compact or --fields). */
+		explicit?: boolean;
 		/** Suppress non-essential chrome (spinners, progress) on stderr. */
 		quiet?: boolean;
 	};

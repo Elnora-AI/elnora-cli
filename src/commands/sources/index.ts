@@ -86,7 +86,7 @@ export const sourcesCreate: ElnoraCommand<z.infer<typeof createInputSchema>> = {
 
 const updateInputSchema = z.object({
 	sourceId: sourceIdSchema,
-	enabled: z.boolean().describe("Enable scheduled synchronization (pass --enabled for true, omit for false)"),
+	enabled: z.boolean().describe("Enable scheduled synchronization. Pass --enabled or --no-enabled."),
 });
 
 export const sourcesUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {

@@ -5,28 +5,6 @@ import type { OutputFormat } from "../../lib/output.js";
 const fmt = (output: unknown, format: OutputFormat): string =>
 	format === "compact" ? JSON.stringify(output) : JSON.stringify(output, null, 2);
 
-const withdrawQueuedInput = z.object({
-	taskId: z.string().uuid().describe("Task UUID"),
-	queuedId: z
-		.string()
-		.regex(/^[A-Za-z0-9-]{1,64}$/)
-		.describe("Queued message ID"),
-});
-
-export const tasksWithdrawQueued: ElnoraCommand<z.infer<typeof withdrawQueuedInput>> = {
-	name: "tasks.withdrawQueued",
-	group: "tasks",
-	description: "Withdraw a queued follow-up message before the agent processes it",
-	inputSchema: withdrawQueuedInput,
-	outputSchema: z.any(),
-	annotations: { destructiveHint: true, idempotentHint: true, mcpScopes: ["tasks:write", "messages:write"] },
-	async execute(input, ctx) {
-		await ctx.client.del("task_queued_message", { pathParams: { id: input.taskId, queuedId: input.queuedId } });
-		return { withdrawn: true, taskId: input.taskId, queuedId: input.queuedId };
-	},
-	formatOutput: fmt,
-};
-
 const deleteAttachmentInput = z.object({
 	taskId: z.string().uuid().describe("Task UUID"),
 	attachmentId: z.string().uuid().describe("Attachment UUID"),
@@ -91,7 +69,7 @@ export const tasksWorkRecord: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	description: "Get structured execution work record (tool calls, steps, artifacts, subagents) for a task",
 	inputSchema: taskOnlyInput,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
+	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read", "files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("task_work_record", { pathParams: { id: input.taskId } });
 	},
@@ -129,10 +107,13 @@ export const tasksAgents: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	formatOutput: fmt,
 };
 
-const stopAgentsInput = z.object({
-	taskId: z.string().uuid().describe("Task UUID"),
-	agent: z.string().max(128).optional().describe("Specific subagent ID (omit to stop all)"),
-});
+// Strict: without an id this stops everything, so a misspelled name must not be dropped.
+const stopAgentsInput = z
+	.object({
+		taskId: z.string().uuid().describe("Task UUID"),
+		agentId: z.string().min(1).max(128).optional().describe("Specific subagent ID (omit to stop all)"),
+	})
+	.strict();
 
 export const tasksStopAgents: ElnoraCommand<z.infer<typeof stopAgentsInput>> = {
 	name: "tasks.stopAgents",
@@ -142,12 +123,16 @@ export const tasksStopAgents: ElnoraCommand<z.infer<typeof stopAgentsInput>> = {
 	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["tasks:write"] },
 	async execute(input, ctx) {
-		if (input.agent) {
+		if (input.agentId) {
 			return (
-				(await ctx.client.post("task_agents_stop", { address: input.agent }, { pathParams: { id: input.taskId } })) ?? {
+				(await ctx.client.post(
+					"task_agents_stop",
+					{ address: input.agentId },
+					{ pathParams: { id: input.taskId } },
+				)) ?? {
 					stopped: true,
 					taskId: input.taskId,
-					address: input.agent,
+					address: input.agentId,
 				}
 			);
 		}
@@ -190,10 +175,13 @@ export const tasksJobs: ElnoraCommand<z.infer<typeof taskOnlyInput>> = {
 	formatOutput: fmt,
 };
 
-const cancelJobsInput = z.object({
-	taskId: z.string().uuid().describe("Task UUID"),
-	job: z.string().max(128).optional().describe("Specific job ID (omit to cancel all)"),
-});
+// Strict for the same reason: without an id this cancels everything.
+const cancelJobsInput = z
+	.object({
+		taskId: z.string().uuid().describe("Task UUID"),
+		jobId: z.string().min(1).max(128).optional().describe("Specific job ID (omit to cancel all)"),
+	})
+	.strict();
 
 export const tasksCancelJobs: ElnoraCommand<z.infer<typeof cancelJobsInput>> = {
 	name: "tasks.cancelJobs",
@@ -204,7 +192,7 @@ export const tasksCancelJobs: ElnoraCommand<z.infer<typeof cancelJobsInput>> = {
 	annotations: { idempotentHint: true, mcpScopes: ["tasks:write"] },
 	async execute(input, ctx) {
 		return (
-			(await ctx.client.post("task_jobs_cancel", input.job ? { ids: [input.job] } : {}, {
+			(await ctx.client.post("task_jobs_cancel", input.jobId ? { ids: [input.jobId] } : {}, {
 				pathParams: { id: input.taskId },
 			})) ?? { cancelled: true, taskId: input.taskId }
 		);
@@ -230,9 +218,9 @@ const renderedUploadInput = z.object({
 	fileName: z.string().min(1).max(255).describe("Deliverable filename"),
 	contentType: z.string().max(100).optional().describe("MIME content type"),
 	sizeBytes: z.number().int().min(1).max(104_857_600).optional().describe("File size in bytes"),
-	sourceFile: z.string().uuid().optional().describe("Source markdown file UUID"),
-	sourceVersion: z.string().uuid().optional().describe("Source markdown version UUID"),
-	folder: z.string().uuid().optional().describe("Target workspace folder UUID"),
+	sourceFileId: z.string().uuid().optional().describe("Source markdown file UUID"),
+	sourceVersionId: z.string().uuid().optional().describe("Source markdown version UUID"),
+	folderId: z.string().uuid().optional().describe("Target workspace folder UUID"),
 });
 
 export const tasksRenderedUpload: ElnoraCommand<z.infer<typeof renderedUploadInput>> = {
@@ -246,9 +234,9 @@ export const tasksRenderedUpload: ElnoraCommand<z.infer<typeof renderedUploadInp
 		const body: Record<string, unknown> = { fileName: input.fileName };
 		if (input.contentType) body.contentType = input.contentType;
 		if (input.sizeBytes !== undefined) body.sizeBytes = input.sizeBytes;
-		if (input.sourceFile) body.sourceFileId = input.sourceFile;
-		if (input.sourceVersion) body.sourceVersionId = input.sourceVersion;
-		if (input.folder) body.folderId = input.folder;
+		if (input.sourceFileId) body.sourceFileId = input.sourceFileId;
+		if (input.sourceVersionId) body.sourceVersionId = input.sourceVersionId;
+		if (input.folderId) body.folderId = input.folderId;
 		return ctx.client.post("task_rendered_upload", body, { pathParams: { id: input.taskId } });
 	},
 	formatOutput: fmt,
@@ -258,7 +246,6 @@ const renderedConfirmInput = z.object({
 	taskId: z.string().uuid().describe("Task UUID"),
 	fileId: z.string().uuid().describe("Rendered file UUID"),
 	versionId: z.string().uuid().describe("Version UUID returned by initiate"),
-	extract: z.boolean().optional().describe("Optional override for text extraction queueing"),
 });
 
 export const tasksRenderedConfirm: ElnoraCommand<z.infer<typeof renderedConfirmInput>> = {
@@ -269,17 +256,16 @@ export const tasksRenderedConfirm: ElnoraCommand<z.infer<typeof renderedConfirmI
 	outputSchema: z.any(),
 	annotations: { idempotentHint: true, mcpScopes: ["tasks:write", "files:write"] },
 	async execute(input, ctx) {
-		const body: Record<string, unknown> = { versionId: input.versionId };
-		if (input.extract !== undefined) body.extract = input.extract;
-		return ctx.client.post("task_rendered_confirm", body, {
-			pathParams: { id: input.taskId, fileId: input.fileId },
-		});
+		return ctx.client.post(
+			"task_rendered_confirm",
+			{ versionId: input.versionId },
+			{ pathParams: { id: input.taskId, fileId: input.fileId } },
+		);
 	},
 	formatOutput: fmt,
 };
 
 export const taskParityCommands: ElnoraCommand[] = [
-	tasksWithdrawQueued,
 	tasksDeleteAttachment,
 	tasksModelCalls,
 	tasksUsage,

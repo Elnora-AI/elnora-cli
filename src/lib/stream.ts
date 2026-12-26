@@ -2,11 +2,12 @@
  * Resilient SSE streaming consumer for real-time agent output.
  *
  * Uses a configurable timeout (default 30 min), reconnects on transient stream
- * drops with a refreshed stream token, and recognizes `awaiting_input` and `done`
- * terminal signals cleanly.
+ * drops with a refreshed stream token, and recognizes the terminal signals of a
+ * finished, paused or failed turn cleanly.
  */
 
 import { AI_SERVER_URL, BASE_URL, DEFAULT_HEADERS } from "./config.js";
+import { outcomeOf, type RunOutcome } from "./run-outcome.js";
 
 async function getStreamToken(taskId: string, apiKey: string, apiBaseUrl?: string): Promise<string> {
 	const url = `${apiBaseUrl ?? BASE_URL}/auth/stream-token`;
@@ -38,14 +39,25 @@ export type StreamEvent =
 	| { type: "tool_start"; tool: string }
 	| { type: "tool_end"; tool: string; duration_ms?: number; success?: boolean }
 	| { type: "progress"; content: string }
-	| { type: "token"; content: string; agent?: string }
-	| { type: "completed"; content?: string }
+	/** `replace`: the text so far was a draft, and `content` takes its place. */
+	| { type: "token"; content: string; agent?: string; replace?: boolean }
+	| { type: "completed"; content?: string; partial?: boolean; stop_reason?: string; background_jobs?: number }
 	| { type: "done"; content?: string }
 	| { type: "awaiting_input"; content?: string }
+	| { type: "ask_user"; content?: string }
+	| { type: "approval_required"; content?: string }
 	| { type: "error"; content: string }
 	| { type: "timeout" };
 
-const TERMINAL_EVENTS = new Set(["completed", "done", "awaiting_input", "error", "timeout"]);
+const TERMINAL_EVENTS = new Set([
+	"completed",
+	"done",
+	"awaiting_input",
+	"ask_user",
+	"approval_required",
+	"error",
+	"timeout",
+]);
 const DEFAULT_STREAM_TIMEOUT_MS = 1_800_000; // 30 minutes for deep research runs
 const MAX_RECONNECTS = 3;
 
@@ -216,15 +228,33 @@ export async function* streamTask(
 	}
 }
 
+/** Message status that a turn is saved with when its stream ends on this event. */
+const SAVED_STATUS: Partial<Record<StreamEvent["type"], string>> = {
+	completed: "completed",
+	done: "completed",
+	awaiting_input: "awaiting_input",
+	ask_user: "awaiting_input",
+	approval_required: "awaiting_approval",
+};
+
+/** How the turn ended, as far as its last event tells. Undefined when the stream broke or failed. */
+export function outcomeOfEvent(event: StreamEvent | undefined, taskId: string): RunOutcome | undefined {
+	const status = event && SAVED_STATUS[event.type];
+	return status ? outcomeOf({ metadata: { ...event, status } }, taskId) : undefined;
+}
+
 /**
- * Collect all streamed content into a single string.
+ * Collect the streamed reply into a single string. Empty when the reply is not a finished answer
+ * (a question, an approval, a cut-off turn, open helpers): the saved reply carries that status.
  */
 export async function collectStreamResponse(taskId: string, apiKey: string, options?: StreamOptions): Promise<string> {
 	let content = "";
+	let last: StreamEvent | undefined;
 	for await (const event of streamTask(taskId, apiKey, options)) {
+		last = event;
 		if (event.type === "token") {
-			content += event.content;
-		} else if ((event.type === "completed" || event.type === "done") && !content && event.content) {
+			content = event.replace ? event.content : content + event.content;
+		} else if ((event.type === "completed" || event.type === "done") && event.content) {
 			content = event.content;
 		} else if (event.type === "error") {
 			throw new Error(event.content);
@@ -232,5 +262,5 @@ export async function collectStreamResponse(taskId: string, apiKey: string, opti
 			throw new Error("Stream timed out");
 		}
 	}
-	return content;
+	return outcomeOfEvent(last, taskId)?.status === "completed" ? content : "";
 }

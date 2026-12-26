@@ -31,8 +31,8 @@ const uploadContentInput = z.object({
 	content: z.string().min(1).describe("UTF-8 text or base64 content"),
 	encoding: z.enum(["utf8", "base64"]).default("utf8").describe("Content encoding: utf8 or base64"),
 	contentType: z.string().max(100).optional().describe("Optional MIME type override"),
-	folder: z.string().uuid().optional().describe("Destination KB folder UUID"),
-	task: z.string().uuid().optional().describe("Optional task UUID to link upload to"),
+	folderId: z.string().uuid().optional().describe("Destination KB folder UUID"),
+	taskId: z.string().uuid().optional().describe("Optional task UUID to link upload to"),
 });
 
 export const filesUploadContent: ElnoraCommand<z.infer<typeof uploadContentInput>> = {
@@ -51,7 +51,7 @@ export const filesUploadContent: ElnoraCommand<z.infer<typeof uploadContentInput
 			input.encoding === "base64" ? Buffer.from(input.content, "base64") : Buffer.from(input.content, "utf8");
 		if (bytes.byteLength === 0) throw new ValidationError("Content cannot be empty.");
 		const mime = input.contentType ?? guessMimeType(input.fileName);
-		const endpoint = input.folder ? "folder_upload" : "file_upload";
+		const endpoint = input.folderId ? "folder_upload" : "file_upload";
 		const init = await ctx.client.post<{
 			fileId?: string;
 			id?: string;
@@ -64,10 +64,10 @@ export const filesUploadContent: ElnoraCommand<z.infer<typeof uploadContentInput
 				fileName: input.fileName,
 				contentType: mime,
 				fileSizeBytes: bytes.byteLength,
-				...(input.folder ? { folderId: input.folder } : {}),
-				...(input.task ? { taskId: input.task } : {}),
+				...(input.folderId ? { folderId: input.folderId } : {}),
+				...(input.taskId ? { taskId: input.taskId } : {}),
 			},
-			input.folder ? { pathParams: { id: input.folder } } : undefined,
+			input.folderId ? { pathParams: { id: input.folderId } } : undefined,
 		);
 		const fileId = init.fileId ?? init.id;
 		const versionId = init.versionId;
@@ -130,11 +130,11 @@ export const filesRestoreVersion: ElnoraCommand<z.infer<typeof restoreVersionInp
 
 const editInput = z.object({
 	fileId: z.string().uuid().describe("File UUID"),
-	baseVersion: z.string().uuid().describe("Base version UUID the edits target"),
+	baseVersionId: z.string().uuid().describe("Base version UUID the edits target"),
 	opsJson: z.string().min(2).describe("JSON array of edit ops (text.replace or office.text)"),
 	encoding: z.string().max(32).optional().describe("Text encoding (default utf-8)"),
 	bom: z.boolean().optional().describe("Whether base starts with BOM"),
-	session: z.string().max(128).optional().describe("Optional edit session ID"),
+	sessionId: z.string().max(128).optional().describe("Optional edit session ID"),
 });
 
 export const filesEdit: ElnoraCommand<z.infer<typeof editInput>> = {
@@ -156,11 +156,11 @@ export const filesEdit: ElnoraCommand<z.infer<typeof editInput>> = {
 		return ctx.client.post(
 			"file_edits",
 			{
-				baseVersionId: input.baseVersion,
+				baseVersionId: input.baseVersionId,
 				ops,
 				...(input.encoding ? { encoding: input.encoding } : {}),
 				...(input.bom !== undefined ? { bom: input.bom } : {}),
-				...(input.session ? { sessionId: input.session } : {}),
+				...(input.sessionId ? { sessionId: input.sessionId } : {}),
 			},
 			{ pathParams: { id: input.fileId } },
 		);
@@ -170,20 +170,20 @@ export const filesEdit: ElnoraCommand<z.infer<typeof editInput>> = {
 
 const officeTextInput = z.object({
 	fileId: z.string().uuid().describe("File UUID"),
-	version: z.string().uuid().optional().describe("Optional specific version UUID"),
+	versionId: z.string().uuid().optional().describe("Optional specific version UUID"),
 });
 
 export const filesOfficeText: ElnoraCommand<z.infer<typeof officeTextInput>> = {
 	name: "files.officeText",
 	group: "files",
-	description: "Extract structured editable text runs from an Office document (DOCX/PPTX/XLSX)",
+	description: "Extract structured editable text runs from an Office document (DOCX or PPTX)",
 	inputSchema: officeTextInput,
 	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
 	async execute(input, ctx) {
 		return ctx.client.get("file_office_text", {
 			pathParams: { id: input.fileId },
-			queryParams: input.version ? { versionId: input.version } : undefined,
+			queryParams: input.versionId ? { versionId: input.versionId } : undefined,
 		});
 	},
 	formatOutput: fmt,
@@ -191,7 +191,7 @@ export const filesOfficeText: ElnoraCommand<z.infer<typeof officeTextInput>> = {
 
 const copyInput = z.object({
 	fileId: z.string().uuid().describe("Source file UUID"),
-	destinationFolder: z.string().uuid().describe("Destination KB folder UUID"),
+	destinationFolderId: z.string().uuid().describe("Destination KB folder UUID"),
 });
 
 export const filesCopy: ElnoraCommand<z.infer<typeof copyInput>> = {
@@ -204,7 +204,7 @@ export const filesCopy: ElnoraCommand<z.infer<typeof copyInput>> = {
 	async execute(input, ctx) {
 		return ctx.client.post(
 			"file_copy",
-			{ destinationFolderId: input.destinationFolder },
+			{ destinationFolderId: input.destinationFolderId },
 			{ pathParams: { id: input.fileId } },
 		);
 	},
@@ -260,7 +260,7 @@ export const filesAccess: ElnoraCommand<z.infer<typeof fileOnlyInput>> = {
 export const filesExtraction: ElnoraCommand<z.infer<typeof fileOnlyInput>> = {
 	name: "files.extraction",
 	group: "files",
-	description: "Get text/OCR/Docling extraction status for an uploaded file",
+	description: "Get the text extraction status of an uploaded file",
 	inputSchema: fileOnlyInput,
 	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["files:read"] },
@@ -299,15 +299,15 @@ function normalizeRunLanguage(raw: string): string {
 
 const runFileInput = z.object({
 	fileId: z.string().uuid().describe("Code file UUID"),
-	task: z.string().uuid().describe("Task UUID providing the E2B sandbox"),
+	taskId: z.string().uuid().describe("Task UUID; the file runs in the task's sandbox"),
 	language: z.string().min(1).max(64).describe("Script language (Python, R, or Shell)"),
-	version: z.string().uuid().optional().describe("Optional file version UUID (defaults to head)"),
+	versionId: z.string().uuid().optional().describe("Optional file version UUID (defaults to head)"),
 });
 
 export const filesRun: ElnoraCommand<z.infer<typeof runFileInput>> = {
 	name: "files.run",
 	group: "files",
-	description: "Execute a script/code file inside a task's E2B sandbox (requires files:write + messages:write)",
+	description: "Execute a script/code file inside the task's sandbox (requires files:write + messages:write)",
 	inputSchema: runFileInput,
 	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write", "messages:write"] },
@@ -315,9 +315,9 @@ export const filesRun: ElnoraCommand<z.infer<typeof runFileInput>> = {
 		return ctx.client.post(
 			"file_run",
 			{
-				taskId: input.task,
+				taskId: input.taskId,
 				language: normalizeRunLanguage(input.language),
-				...(input.version ? { versionId: input.version } : {}),
+				...(input.versionId ? { versionId: input.versionId } : {}),
 			},
 			{ pathParams: { id: input.fileId } },
 		);

@@ -8,6 +8,9 @@ function formatUnknown(output: unknown, format: OutputFormat): string {
 	return JSON.stringify(output, null, 2);
 }
 
+/** The hosted MCP server says the same sentence; "Save routine" is the button in the web app. */
+const WAITS_FOR_OWNER = "It waits until its owner clicks Save routine in Elnora under Settings > Routines.";
+
 const paginationSchema = {
 	page: z.number().int().min(1).default(1).describe("Page number"),
 	pageSize: z.number().int().min(1).max(100).default(25).describe("Results per page"),
@@ -64,7 +67,7 @@ const createInputSchema = z.object({
 export const routinesCreate: ElnoraCommand<z.infer<typeof createInputSchema>> = {
 	name: "routines.create",
 	group: "routines",
-	description: "Create a routine that runs unattended on a schedule or command",
+	description: `Create a routine that runs unattended on a schedule or command. ${WAITS_FOR_OWNER}`,
 	stdinField: "instructions",
 	inputSchema: createInputSchema,
 	outputSchema: z.any(),
@@ -92,14 +95,12 @@ const updateInputSchema = z.object({
 	cronExpression: z.string().max(100).optional().describe("New five-field cron expression"),
 	timezone: z.string().max(64).optional().describe("New IANA timezone"),
 	status: z.string().optional().describe("Routine status, such as active or paused"),
-	commandName: z.string().max(64).optional().describe("New command name"),
-	commandHint: z.string().max(100).optional().describe("New command hint"),
 });
 
 export const routinesUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 	name: "routines.update",
 	group: "routines",
-	description: "Update a routine's name, instructions, schedule, command metadata, or status",
+	description: `Change a routine. An edit of its name, instructions or schedule does not apply at once. ${WAITS_FOR_OWNER} Pausing and resuming work at once.`,
 	stdinField: "instructions",
 	inputSchema: updateInputSchema,
 	outputSchema: z.any(),
@@ -187,7 +188,7 @@ export const routinesOrgList: ElnoraCommand<z.infer<typeof orgListInputSchema>> 
 };
 
 const orgSetEnabledInputSchema = z.object({
-	enabled: z.boolean().describe("Enable organization routines (pass --enabled for true, omit for false)"),
+	enabled: z.boolean().describe("Enable organization routines. Pass --enabled or --no-enabled."),
 });
 
 export const routinesOrgSetEnabled: ElnoraCommand<z.infer<typeof orgSetEnabledInputSchema>> = {

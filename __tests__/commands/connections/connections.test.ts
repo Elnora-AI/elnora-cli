@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { zodToCommanderOptions } from "../../../src/adapters/cli.js";
-import { connectionsCreate } from "../../../src/commands/connections/index.js";
+import { connectionsCreate, connectionsUpdate } from "../../../src/commands/connections/index.js";
 import type { CommandContext } from "../../../src/core/command.js";
 
 describe("connections.create", () => {
@@ -42,5 +42,37 @@ describe("connections.create", () => {
 			},
 			{ queryParams: { scope: "user" } },
 		);
+	});
+});
+
+const optionsOf = (command: typeof connectionsCreate | typeof connectionsUpdate) =>
+	zodToCommanderOptions(command.inputSchema);
+
+describe("connections offer only what works", () => {
+	test("rest is not offered", () => {
+		const input = { name: "Lab", url: "https://mcp.example.com" };
+		expect(connectionsCreate.inputSchema.safeParse({ ...input, transport: "sse" }).success).toBe(true);
+		expect(connectionsCreate.inputSchema.safeParse({ ...input, transport: "rest" }).success).toBe(false);
+		for (const command of [connectionsCreate, connectionsUpdate]) {
+			const texts = [command.description, ...optionsOf(command).map((o) => o.description)];
+			expect(texts.filter((text) => /\bREST\b|\bAPI base URL\b/.test(text))).toEqual([]);
+		}
+	});
+
+	test("update offers no address", () => {
+		expect(optionsOf(connectionsUpdate).filter((o) => o.flags.startsWith("--url"))).toEqual([]);
+		expect(connectionsUpdate.description).toContain("create a new connection");
+	});
+
+	test("headers can be read from stdin on create and update", () => {
+		for (const command of [connectionsCreate, connectionsUpdate]) {
+			expect(command.stdinField).toBe("headersJson");
+			const help = optionsOf(command).find((o) => o.flags.startsWith("--headers-json"))?.description;
+			expect(help).toContain("shell history");
+		}
+	});
+
+	test("create says how to use a key saved in Elnora", () => {
+		expect(connectionsCreate.description).toContain("connections update <id> --secret-id <id>");
 	});
 });

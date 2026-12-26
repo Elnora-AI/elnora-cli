@@ -3,11 +3,14 @@
  *
  * Design: status (thinking, tools) → stderr, content (tokens) → stdout.
  * This makes streaming pipeable: elnora tasks send ... --stream > response.txt
+ *
+ * The platform can withdraw a draft. A terminal shows tokens as they come and the corrected
+ * text on a new line; a pipe or file gets only the final text, from finish().
  */
 
 import pc from "picocolors";
 import type { StreamEvent } from "./stream.js";
-import { isColorEnabled, stripControlChars } from "./tty.js";
+import { isColorEnabled, isTTY, stripControlChars } from "./tty.js";
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_INTERVAL_MS = 80;
@@ -18,10 +21,23 @@ export class StreamRenderer {
 	private currentLabel = "";
 	private useColor: boolean;
 	private quiet: boolean;
+	/** Print tokens as they come (stdout is a terminal). */
+	private live: boolean;
+	/** The reply so far. */
+	private reply = "";
+	/** The part of the reply that is on stdout. */
+	private printed = "";
+	private lineEnded = false;
 
 	constructor(opts?: { quiet?: boolean }) {
 		this.useColor = isColorEnabled();
+		this.live = isTTY();
 		this.quiet = opts?.quiet ?? false;
+	}
+
+	/** The reply as the stream told it so far. */
+	get text(): string {
+		return this.reply;
 	}
 
 	renderEvent(event: StreamEvent): void {
@@ -46,12 +62,21 @@ export class StreamRenderer {
 
 			case "token":
 				this.stopSpinner();
-				process.stdout.write(stripControlChars(event.content, true));
+				this.reply = event.replace ? event.content : this.reply + event.content;
+				if (this.live) this.printReply();
 				break;
 
 			case "completed":
+			case "done":
+			case "awaiting_input":
+			case "ask_user":
+			case "approval_required":
 				this.stopSpinner();
-				process.stdout.write("\n");
+				if (event.content) this.reply = event.content;
+				if (this.live) {
+					this.printReply();
+					this.endLine();
+				}
 				break;
 
 			case "error":
@@ -64,6 +89,30 @@ export class StreamRenderer {
 				process.stderr.write(`\n${this.useColor ? pc.yellow("Stream timed out.") : "Stream timed out."}\n`);
 				break;
 		}
+	}
+
+	/** Print what is still missing. The saved reply wins: the platform adds notices after the last token. */
+	finish(finalText?: string): void {
+		this.stopSpinner();
+		if (finalText) this.reply = finalText;
+		this.printReply();
+		if (this.reply) this.endLine();
+	}
+
+	private printReply(): void {
+		if (this.reply === this.printed) return;
+		const continues = this.reply.startsWith(this.printed);
+		if (!continues) this.endLine();
+		const missing = continues ? this.reply.slice(this.printed.length) : this.reply;
+		this.printed = this.reply;
+		if (!missing) return;
+		process.stdout.write(stripControlChars(missing, true));
+		this.lineEnded = false;
+	}
+
+	private endLine(): void {
+		if (!this.lineEnded) process.stdout.write("\n");
+		this.lineEnded = true;
 	}
 
 	private startSpinner(label: string): void {

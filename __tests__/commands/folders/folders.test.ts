@@ -5,7 +5,6 @@ import { foldersDelete } from "../../../src/commands/folders/delete.js";
 import { foldersFiles } from "../../../src/commands/folders/files.js";
 import { foldersGet } from "../../../src/commands/folders/get.js";
 import { registerFolderCommands } from "../../../src/commands/folders/index.js";
-import { foldersList } from "../../../src/commands/folders/list.js";
 import { foldersMove } from "../../../src/commands/folders/move.js";
 import { foldersRename } from "../../../src/commands/folders/rename.js";
 import { foldersRoots } from "../../../src/commands/folders/roots.js";
@@ -40,33 +39,6 @@ function mockContext(overrides?: {
 		output: { format: "json", compact: false },
 	};
 }
-
-// ---------------------------------------------------------------------------
-// folders.list
-// ---------------------------------------------------------------------------
-
-describe("folders.list", () => {
-	test("has correct name and group", () => {
-		expect(foldersList.name).toBe("folders.list");
-		expect(foldersList.group).toBe("folders");
-	});
-
-	test("has readOnlyHint annotation", () => {
-		expect(foldersList.annotations?.readOnlyHint).toBe(true);
-	});
-
-	test("requires a valid UUID projectId", () => {
-		expect(() => foldersList.inputSchema.parse({})).toThrow();
-		expect(() => foldersList.inputSchema.parse({ projectId: "bad" })).toThrow();
-	});
-
-	test("is a deprecated no-op (projects removed; no backend call)", async () => {
-		const ctx = mockContext();
-		const result = await foldersList.execute({ projectId: PROJECT_ID }, ctx);
-		expect(ctx.client.get).not.toHaveBeenCalled();
-		expect(result).toMatchObject({ deprecated: true });
-	});
-});
 
 // ---------------------------------------------------------------------------
 // folders.create

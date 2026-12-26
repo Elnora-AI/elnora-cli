@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { ValidationError } from "../../lib/errors.js";
+import { getExitCode, ValidationError } from "../../lib/errors.js";
 import { extractExtension, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
 import type { OutputFormat } from "../../lib/output.js";
@@ -24,6 +24,7 @@ interface FileResult {
 	sizeBytes?: number;
 	sha256?: string;
 	error?: string;
+	exitCode?: number;
 }
 
 export const filesUploadBatch: ElnoraCommand<Input> = {
@@ -108,6 +109,7 @@ export const filesUploadBatch: ElnoraCommand<Input> = {
 						fileName,
 						success: false,
 						error: err instanceof Error ? err.message : String(err),
+						exitCode: getExitCode(err as Error),
 					};
 				}
 			}

@@ -4,6 +4,7 @@ import {
 	AuthError,
 	ElnoraError,
 	EXIT_CODES,
+	formatErrorForHuman,
 	formatErrorPayload,
 	getExitCode,
 	NetworkError,
@@ -161,6 +162,17 @@ describe("formatErrorPayload", () => {
 	});
 });
 
+describe("formatErrorForHuman", () => {
+	test("an error message cannot send escape codes", () => {
+		const err = new ElnoraError("bad\u001b]52;c;aGk=\u0007 name\r\nsecond\u009b2J line", {
+			suggestion: "Run:\u001b[2J elnora whoami\nThen\u0007 retry.",
+		});
+		expect(formatErrorForHuman(err)).toBe(
+			"Error: bad]52;c;aGk= name second2J line\n\nNext steps:\n  Run:[2J elnora whoami\n  Then retry.",
+		);
+	});
+});
+
 describe("Credential scrubbing", () => {
 	test("scrubs elnora_live_ tokens", () => {
 		const input = "key is elnora_live_orgA_abcdefgh12345678";
@@ -184,6 +196,19 @@ describe("Credential scrubbing", () => {
 		expect(scrub(`Uploaded ${fname}`)).toBe(`Uploaded ${fname}`);
 		const snake = "patient_001_ngs_paired_end_trimmed_reads_lane_2";
 		expect(scrub(`Sample ${snake}`)).toBe(`Sample ${snake}`);
+	});
+
+	test("a long line is scrubbed in under a second", () => {
+		const line = `${"ACGT".repeat(15_000)}.`;
+		const start = performance.now();
+		expect(scrub(line)).toBe(line);
+		expect(performance.now() - start).toBeLessThan(1000);
+	});
+
+	test("a key after a slash or a dot is still hidden", () => {
+		const key = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9fG1h";
+		expect(scrub(`https://h.example/hook/${key}`)).toBe("https://h.example/hook/[REDACTED]");
+		expect(scrub(`prefix.${key}`)).toBe("prefix.[REDACTED]");
 	});
 
 	test("scrubs key=value patterns", () => {

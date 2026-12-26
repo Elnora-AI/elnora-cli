@@ -5,7 +5,8 @@
  * - z.string() → --flag <value> (required)
  * - z.string().optional() → --flag [value] (optional)
  * - z.number().default(1) → --flag <value> (default: 1)
- * - z.boolean() → --flag (boolean flag)
+ * - z.boolean() → --flag and --no-flag (nothing typed: nothing sent)
+ * - z.boolean().default(false) → --flag only
  * - z.enum([...]) → --flag <value> (choices)
  *
  * Convention: fields ending in "Id" that are required strings are
@@ -44,6 +45,8 @@ export interface CommanderOption {
 	choices?: string[];
 	isArgument?: boolean;
 	isNumber?: boolean;
+	/** Boolean that also gets a --no-<flag> form, because leaving it out does not mean false. */
+	negatable?: boolean;
 }
 
 /**
@@ -139,7 +142,8 @@ export function zodToCommanderOptions(schema: ZodType): CommanderOption[] {
 				flags: `--${kebabKey}`,
 				description: meta.description,
 				required: false,
-				defaultValue: meta.defaultValue ?? false,
+				defaultValue: meta.defaultValue,
+				negatable: meta.defaultValue !== false,
 			});
 			continue;
 		}
@@ -249,6 +253,27 @@ export function resolveGlobalOptions(cmd: Command): GlobalOptions {
 // ---------------------------------------------------------------------------
 
 /**
+ * Exit code for a bulk summary or a list of per-item rows with failed items;
+ * undefined when nothing failed. When every item failed with the same code
+ * (e.g. 3 for a rejected key), that code is kept; anything else is 1.
+ */
+function failureExitCode(result: unknown): number | undefined {
+	const summary = result as { failedCount?: unknown; results?: unknown };
+	const isList = Array.isArray(result);
+	const source = isList ? result : summary.results;
+	if (!Array.isArray(source)) return undefined;
+
+	const rows = source as ({ success?: unknown; exitCode?: number } | null)[];
+	const anyFailed = isList
+		? rows.some((row) => row?.success === false)
+		: typeof summary.failedCount === "number" && summary.failedCount > 0;
+	if (!anyFailed) return undefined;
+
+	const code = rows[0]?.exitCode;
+	return code !== undefined && rows.every((row) => row?.success === false && row.exitCode === code) ? code : 1;
+}
+
+/**
  * Build a Commander.js program from a CommandRegistry.
  */
 export function buildProgram(registry: CommandRegistry): Command {
@@ -304,6 +329,7 @@ export function buildProgram(registry: CommandRegistry): Command {
 				} else {
 					sub.option(opt.flags, describeOpt(opt), opt.defaultValue as string | boolean | undefined);
 				}
+				if (opt.negatable) sub.option(opt.flags.replace(/^--/, "--no-"), "Turn this off");
 			}
 			attachGlobalOptions(sub);
 
@@ -387,6 +413,7 @@ export function buildProgram(registry: CommandRegistry): Command {
 							format: resolvedFormat,
 							compact,
 							fields: globalOpts.fields ? globalOpts.fields.split(",").map((f: string) => f.trim()) : undefined,
+							explicit: Boolean(explicitFormat || compact || globalOpts.fields),
 							quiet: globalOpts.quiet,
 						},
 					};
@@ -445,6 +472,8 @@ export function buildProgram(registry: CommandRegistry): Command {
 								process.stdout.write(`${formatted}\n`);
 							}
 						}
+						const failureCode = failureExitCode(result);
+						if (failureCode !== undefined) process.exitCode = failureCode;
 					}
 				} catch (err) {
 					const error = err instanceof Error ? err : new Error(String(err));

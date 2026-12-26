@@ -80,7 +80,12 @@ const usageFiltersShape = {
 	...windowShape,
 	range: z.string().optional().describe("Preset window (e.g. today, last_7_days, last_30_days, this_month)"),
 	granularity: z.string().optional().describe("Time bucket granularity (auto, hour, day, week, month, none)"),
-	by: z.string().optional().describe("Primary grouping dimension (model, service, member, category, task, etc.)"),
+	by: z
+		.string()
+		.optional()
+		.describe(
+			"Primary grouping dimension: section, group, item, model, provider, route, role, member, task, paid_by, paid_from or outcome",
+		),
 	groupBy: z.string().optional().describe("Alias for --by (dimension to group usage by)"),
 	metric: z.string().optional().describe("Ranking metric (credits_used, calls, input_tokens, output_tokens, etc.)"),
 	model: z.string().optional().describe("Model or service name filter"),

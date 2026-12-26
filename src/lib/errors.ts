@@ -10,6 +10,7 @@
  */
 
 import { z } from "zod";
+import { stripControlChars } from "./tty.js";
 
 // ---------------------------------------------------------------------------
 // Error hierarchy
@@ -121,7 +122,8 @@ const SCRUB_KEY_VALUE_RE =
 	/"?(?:ELNORA_API_KEY|ELNORA_MCP_API_KEY|ELNORA_MCP_SERVICE_KEY|api_key|x-api-key|x-service-key|authorization|refresh_token|access_token|client_secret|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential)"?\s*[=:]\s*"?(?:Bearer\s+)?([^\s"'&]+)"?/gi;
 const SCRUB_KNOWN_SECRET_RE =
 	/\b(?:elnora_(?:live|pair|rt)_[a-zA-Z0-9_-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?:sk-[a-zA-Z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}))\b/g;
-const SCRUB_HIGH_ENTROPY_RE = /(?<![./\\])[A-Za-z0-9_-]{40,}(?![.\w/\\])/g;
+// Starts only at the beginning of a word: restarting at every letter takes quadratic time on long text.
+const SCRUB_HIGH_ENTROPY_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{40,}(?![.\w/\\])/g;
 
 function shannonEntropy(str: string): number {
 	const freq = new Map<string, number>();
@@ -232,11 +234,11 @@ export function formatErrorPayload(err: Error): Record<string, string> {
  */
 export function formatErrorForHuman(err: Error): string {
 	const lines: string[] = [];
-	const message = scrub(err.message);
+	const message = stripControlChars(scrub(err.message).replace(/\r?\n/g, " "));
 	lines.push(`Error: ${message}`);
 
 	if (err instanceof ElnoraError && err.suggestion) {
-		const steps = err.suggestion
+		const steps = stripControlChars(err.suggestion, true)
 			.split("\n")
 			.map((s) => s.trim())
 			.filter(Boolean);

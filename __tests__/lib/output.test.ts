@@ -205,6 +205,18 @@ describe("markdown format", () => {
 		expect(result).toContain("a\\\\b\\|c");
 	});
 
+	test("markdown cells and keys hold no escape codes", () => {
+		const row = { "na\u001bme": "Al\u001b]52;c;aGk=\u0007pha\r\nBe\u009bta" };
+		expect(formatOutput({ items: [row], "pa\u007fge": "1\u001b" }, { format: "markdown" })).toBe(
+			"| name |\n| --- |\n| Al]52;c;aGk=pha Beta |\n\n_page: 1_",
+		);
+		expect(formatOutput(row, { format: "markdown" })).toBe("**name:** Al]52;c;aGk=pha Beta");
+	});
+
+	test("a markdown string loses escape codes and keeps its lines", () => {
+		expect(formatOutput("# Title\u001b[2J\n\tstep\u0007 1\n", { format: "markdown" })).toBe("# Title[2J\n\tstep 1\n");
+	});
+
 	test("empty list → italic No results", () => {
 		expect(formatOutput([], { format: "markdown" })).toBe("_No results._");
 	});

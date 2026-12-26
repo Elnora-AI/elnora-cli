@@ -251,6 +251,11 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Syncing skills and updating version to $VERSION"
 
+          # Remove skills that this repo no longer has.
+          for dir in elnora-plugins/elnora/skills/elnora-*/; do
+            [ -d "skills/$(basename "$dir")" ] || rm -rf "$dir"
+          done
+
           # Copy every skill (this repo's skills/ is the source of truth), creating
           # the destination dir so newly-added skills sync automatically instead of
           # being silently dropped by a hard-coded list.
@@ -278,10 +283,18 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to sync"
           else
-            BRANCH="automation/elnora-cli-sync-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            # One fixed branch, written only by this job, so releases update one pull request.
+            BRANCH="automation/elnora-cli-sync"
             TITLE="chore: sync skills and version from elnora-cli $GITHUB_REF_NAME"
+            BODY="Sync plugin skills and metadata for CLI release $GITHUB_REF_NAME."
             git commit -m "$TITLE"
-            git push origin "HEAD:refs/heads/$BRANCH"
-            gh pr create --repo Elnora-AI/elnora-plugins --base main --head "$BRANCH" \
-              --title "$TITLE" --body "Sync plugin skills and metadata for CLI release $GITHUB_REF_NAME."
+            git push --force origin "HEAD:refs/heads/$BRANCH"
+            # --head also finds forks that use the same branch name: skip those.
+            PR="$(gh pr list --repo Elnora-AI/elnora-plugins --head "$BRANCH" --state open \
+              --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')"
+            if [ -n "$PR" ]; then
+              gh pr edit "$PR" --repo Elnora-AI/elnora-plugins --title "$TITLE" --body "$BODY"
+            else
+              gh pr create --repo Elnora-AI/elnora-plugins --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
+            fi
           fi

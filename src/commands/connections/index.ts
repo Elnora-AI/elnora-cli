@@ -106,13 +106,18 @@ export const connectionsList: ElnoraCommand<z.infer<typeof listInputSchema>> = {
 	formatOutput: formatUnknown,
 };
 
-const transportSchema = z.enum(["http", "streamable_http", "sse", "rest"]);
+const transportSchema = z.enum(["http", "streamable_http", "sse"]);
+// The adapter adds "(use '-' to read from stdin)" to the field named in stdinField.
+const HEADERS_HISTORY_NOTE = "A key typed on the command line stays in your shell history";
 
 const createInputSchema = z.object({
 	name: z.string().min(1).max(64).describe("Display name for the connection"),
-	url: z.string().url().max(2048).describe("MCP server or API base URL"),
+	url: z.string().url().max(2048).describe("MCP server URL"),
 	transport: transportSchema.default("streamable_http").describe("Connection transport"),
-	headersJson: z.string().optional().describe('JSON object of static headers, for example {"X-API-Key":"..."}'),
+	headersJson: z
+		.string()
+		.optional()
+		.describe(`JSON object of static headers, for example {"X-API-Key":"..."}. ${HEADERS_HISTORY_NOTE}`),
 	allowedTools: z.string().optional().describe("Comma-separated tool allowlist; omit to allow every tool"),
 	enabled: z.boolean().default(true).describe("Enable the connection immediately"),
 	connect: z.boolean().default(false).describe("Probe and connect immediately after creating"),
@@ -121,7 +126,9 @@ const createInputSchema = z.object({
 export const connectionsCreate: ElnoraCommand<z.infer<typeof createInputSchema>> = {
 	name: "connections.create",
 	group: "connections",
-	description: "Create a user-scoped MCP or REST API connection, optionally probing it immediately",
+	description:
+		"Create a user-scoped MCP server connection, optionally probing it immediately. To use a key saved in Elnora, create the connection first, then run `connections update <id> --secret-id <id>` with no other option.",
+	stdinField: "headersJson",
 	inputSchema: createInputSchema,
 	outputSchema: z.any(),
 	annotations: { mcpScopes: ["connections:write"] },
@@ -149,20 +156,25 @@ export const connectionsCreate: ElnoraCommand<z.infer<typeof createInputSchema>>
 const updateInputSchema = z.object({
 	connectionId: z.string().min(1).describe("Connection ID"),
 	name: z.string().min(1).max(64).optional().describe("New display name"),
-	url: z.string().url().max(2048).optional().describe("New MCP server or API base URL"),
-	transport: z.enum(["http", "streamable_http", "sse"]).optional().describe("New connection transport"),
-	headersJson: z.string().optional().describe("Replacement JSON object of static headers"),
+	transport: transportSchema.optional().describe("New connection transport"),
+	headersJson: z.string().optional().describe(`Replacement JSON object of static headers. ${HEADERS_HISTORY_NOTE}`),
 	allowedTools: z
 		.string()
 		.optional()
 		.describe("Replacement comma-separated tool allowlist; pass an empty value to clear"),
-	secretId: z.string().max(64).optional().describe("Saved secret ID to use, or an empty value to stop using one"),
+	secretId: z
+		.string()
+		.max(64)
+		.optional()
+		.describe("Saved secret ID to use, or an empty value to stop using one. Pass it with no other option."),
 });
 
 export const connectionsUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 	name: "connections.update",
 	group: "connections",
-	description: "Update a user-scoped connection's endpoint, headers, tool allowlist, or saved key reference",
+	description:
+		"Update a user-scoped connection's name, transport, headers, tool allowlist, or saved key reference. The address cannot change: create a new connection for a new address.",
+	stdinField: "headersJson",
 	inputSchema: updateInputSchema,
 	outputSchema: z.any(),
 	annotations: { mcpScopes: ["connections:write"] },
@@ -170,7 +182,6 @@ export const connectionsUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>>
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = {};
 		if (input.name !== undefined) body.name = input.name;
-		if (input.url !== undefined) body.url = input.url;
 		if (input.transport !== undefined) body.transport = input.transport;
 		if (input.headersJson !== undefined) body.headers = parseHeadersJson(input.headersJson);
 		const allowedTools = parseAllowedTools(input.allowedTools);
@@ -220,7 +231,7 @@ function connectionAction(
 
 const setEnabledInputSchema = z.object({
 	connectionId: z.string().min(1).describe("Connection ID"),
-	enabled: z.boolean().describe("Enable the connection (pass --enabled for true, omit for false)"),
+	enabled: z.boolean().describe("Enable the connection. Pass --enabled or --no-enabled."),
 });
 
 export const connectionsSetEnabled: ElnoraCommand<z.infer<typeof setEnabledInputSchema>> = {

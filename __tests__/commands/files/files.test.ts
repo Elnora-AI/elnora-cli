@@ -1,4 +1,8 @@
-import { describe, expect, test, vi } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { buildProgram, zodToCommanderOptions } from "../../../src/adapters/cli.js";
 import { filesArchive } from "../../../src/commands/files/archive.js";
 import { filesCommit } from "../../../src/commands/files/commit.js";
 import { filesConfirmUpload } from "../../../src/commands/files/confirm-upload.js";
@@ -11,7 +15,13 @@ import { filesGet } from "../../../src/commands/files/get.js";
 import { registerFileCommands } from "../../../src/commands/files/index.js";
 import { filesList } from "../../../src/commands/files/list.js";
 import { filesMove } from "../../../src/commands/files/move.js";
-import { filesRun } from "../../../src/commands/files/parity.js";
+import {
+	filesCopy,
+	filesEdit,
+	filesOfficeText,
+	filesRun,
+	filesUploadContent,
+} from "../../../src/commands/files/parity.js";
 import { filesPromote } from "../../../src/commands/files/promote.js";
 import { filesRestore } from "../../../src/commands/files/restore.js";
 import { filesSearchContent } from "../../../src/commands/files/search-content.js";
@@ -25,18 +35,23 @@ import { filesVersionContent } from "../../../src/commands/files/version-content
 import { filesVersions } from "../../../src/commands/files/versions.js";
 import { filesWorkingCopy } from "../../../src/commands/files/working-copy.js";
 import type { CommandContext } from "../../../src/core/command.js";
+import { CommandRegistry } from "../../../src/core/registry.js";
 import { ValidationError } from "../../../src/lib/errors.js";
+import { captureOutput, fakePlatform } from "../fake-platform.js";
 
 const FILE_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const PROJECT_ID = "d5c4b3a2-f6e5-4b7a-9d8c-1f0e2a3b4c5d";
 const VERSION_ID = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
 const FOLDER_ID = "c3d4e5f6-a7b8-4c9d-8e0f-2a3b4c5d6e7f";
 const ACE_ID = "e5f6a7b8-c9d0-4e1f-9a2b-3c4d5e6f7a8b";
+/** What the platform answers instead of the content: a signed link to the storage host. */
+const LINK = "https://bucket.s3.amazonaws.com/stored-file?X-Amz-Credential=made-up&X-Amz-Signature=0123abcd";
 
 function mockContext(overrides?: {
 	getResult?: unknown;
 	getHeaders?: Headers;
 	getBytesResult?: { bytes: Buffer; contentType: string; contentDisposition: string | null };
+	linkedBytes?: Buffer;
 	postResult?: unknown;
 	patchResult?: unknown;
 	putResult?: unknown;
@@ -55,6 +70,11 @@ function mockContext(overrides?: {
 					contentDisposition: 'attachment; filename="test.txt"',
 				},
 			),
+			getPresignedBytes: vi.fn().mockResolvedValue({
+				bytes: overrides?.linkedBytes ?? Buffer.from("linked content"),
+				contentType: "application/octet-stream",
+				contentDisposition: "attachment",
+			}),
 			post: vi.fn().mockResolvedValue(overrides?.postResult ?? {}),
 			patch: vi.fn().mockResolvedValue(overrides?.patchResult ?? {}),
 			put: vi.fn().mockResolvedValue(overrides?.putResult ?? {}),
@@ -62,7 +82,7 @@ function mockContext(overrides?: {
 		} as unknown as CommandContext["client"],
 		profileName: "default",
 		mode: "cli",
-		output: { format: "json", compact: false },
+		output: { format: "json", compact: false, explicit: true },
 	};
 }
 
@@ -132,13 +152,57 @@ describe("files.content", () => {
 		expect(filesContent.group).toBe("files");
 	});
 
-	test("calls GET /files/{id}/content", async () => {
-		const ctx = mockContext({ getResult: "file content here" });
+	test("calls GET /files/{id}/content and follows the link", async () => {
+		const ctx = mockContext({
+			getResult: { downloadUrl: LINK, versionId: VERSION_ID },
+			linkedBytes: Buffer.from("file content here"),
+		});
 		const result = await filesContent.execute({ fileId: FILE_ID }, ctx);
 		expect(ctx.client.get).toHaveBeenCalledWith("file_content", {
 			pathParams: { id: FILE_ID },
 		});
-		expect(result).toBe("file content here");
+		expect(ctx.client.getPresignedBytes).toHaveBeenCalledWith(LINK, { maxBytes: undefined });
+		expect(result).toMatchObject({
+			fileId: FILE_ID,
+			versionId: VERSION_ID,
+			encoding: "utf8",
+			content: "file content here",
+		});
+	});
+
+	test("uses an answer that is the content itself", async () => {
+		const ctx = mockContext({ getResult: "file content here" });
+		expect(await filesContent.execute({ fileId: FILE_ID }, ctx)).toMatchObject({ content: "file content here" });
+		expect(ctx.client.getPresignedBytes).not.toHaveBeenCalled();
+	});
+
+	test("in the MCP server it returns the content and writes nothing to stdout", async () => {
+		const ctx = mockContext({ getResult: { downloadUrl: LINK, versionId: VERSION_ID } });
+		const output = captureOutput();
+		try {
+			const mcp: CommandContext = { ...ctx, mode: "mcp", output: { format: "json", compact: true } };
+			expect(await filesContent.execute({ fileId: FILE_ID }, mcp)).toMatchObject({ content: "linked content" });
+		} finally {
+			output.restore();
+		}
+		expect(output.text.out).toBe("");
+	});
+
+	test("over the MCP cap it returns sizes and a hint", async () => {
+		const ctx = mockContext({ getResult: { downloadUrl: LINK, versionId: VERSION_ID } });
+		vi.mocked(ctx.client.getPresignedBytes).mockResolvedValue({
+			bytes: Buffer.alloc(0),
+			contentType: "text/plain",
+			contentDisposition: null,
+			headers: new Headers(),
+			exceededLimit: true,
+			sizeBytes: 5_000_000,
+		});
+		const result = await filesContent.execute({ fileId: FILE_ID }, { ...ctx, mode: "mcp" });
+		expect(ctx.client.getPresignedBytes).toHaveBeenCalledWith(LINK, { maxBytes: 2 * 1024 * 1024 });
+		expect(result).toMatchObject({ truncated: true, sizeBytes: 5_000_000 });
+		expect(result).not.toHaveProperty("content");
+		expect(JSON.stringify(result)).not.toContain("amazonaws.com");
 	});
 
 	test("formatOutput returns raw string", () => {
@@ -305,6 +369,163 @@ describe("files.download", () => {
 });
 
 // ---------------------------------------------------------------------------
+// File bytes on the command line
+// ---------------------------------------------------------------------------
+
+describe("file bytes on the command line", () => {
+	const exitCodeBefore = process.exitCode;
+	const allBytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+
+	beforeEach(() => {
+		process.exitCode = undefined;
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		process.exitCode = exitCodeBefore;
+	});
+
+	/** Run `elnora <args>`. `bytes` is stdout exactly as a pipe or a redirected file gets it. */
+	async function run(args: string[], options: { terminal?: boolean } = {}) {
+		const registry = new CommandRegistry();
+		for (const command of registerFileCommands()) registry.register(command);
+		const output = captureOutput(options.terminal);
+		try {
+			await buildProgram(registry).parseAsync(["node", "elnora", ...args]);
+			const { calls } = vi.mocked(process.stdout.write).mock;
+			const bytes = Buffer.concat(calls.map(([chunk]) => Buffer.from(chunk as Uint8Array)));
+			return { bytes, err: output.text.err, exitCode: process.exitCode };
+		} finally {
+			output.restore();
+		}
+	}
+
+	const serveDownload = (bytes: Buffer, name: string, type: string) =>
+		fakePlatform({
+			[`GET /files/${FILE_ID}/download`]: new Response(new Uint8Array(bytes), {
+				headers: { "content-type": type, "content-disposition": `attachment; filename="${name}"` },
+			}),
+		});
+
+	test("a piped download writes the exact bytes", async () => {
+		serveDownload(allBytes, "raw.bin", "application/octet-stream");
+		const { bytes, exitCode } = await run(["files", "download", FILE_ID]);
+		expect(bytes.equals(allBytes)).toBe(true);
+		expect(exitCode).toBeUndefined();
+	});
+
+	test("a piped text download gets no extra newline", async () => {
+		serveDownload(Buffer.from("# Protocol"), "protocol.md", "text/markdown");
+		expect((await run(["files", "download", FILE_ID])).bytes.toString()).toBe("# Protocol");
+	});
+
+	test.each("--json --compact --output=json --encoding=utf8".split(" "))(
+		"a piped download with %s keeps the JSON wrapper",
+		async (flag) => {
+			serveDownload(Buffer.from("# Protocol"), "protocol.md", "text/markdown");
+			const { bytes } = await run(["files", "download", FILE_ID, flag]);
+			expect(JSON.parse(bytes.toString())).toMatchObject({
+				fileId: FILE_ID,
+				fileName: "protocol.md",
+				encoding: "utf8",
+				content: "# Protocol",
+			});
+		},
+	);
+
+	test("a binary file is not printed on a terminal", async () => {
+		serveDownload(allBytes, "raw.bin", "application/octet-stream");
+		const { bytes, err, exitCode } = await run(["files", "download", FILE_ID], { terminal: true });
+		expect(bytes.byteLength).toBe(0);
+		expect(err).toContain("--output-file");
+		expect(exitCode).toBe(2);
+	});
+
+	test("a text file is printed on a terminal without escape codes", async () => {
+		serveDownload(Buffer.from("a\tb\n\x1b[31mred\x07\n"), "notes.txt", "text/plain");
+		const { bytes } = await run(["files", "download", FILE_ID], { terminal: true });
+		expect(bytes.toString()).toBe("a\tb\n[31mred\n");
+	});
+
+	test("--output-file saves the exact bytes and prints where", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "elnora-files-"));
+		try {
+			const path = join(dir, "out.bin");
+			serveDownload(allBytes, "raw.bin", "application/octet-stream");
+			const { bytes } = await run(["files", "download", FILE_ID, "--output-file", path]);
+			expect(readFileSync(path).equals(allBytes)).toBe(true);
+			expect(JSON.parse(bytes.toString())).toMatchObject({ savedTo: path, sizeBytes: 256 });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("text that is not UTF-8 stays exact in the JSON wrapper", async () => {
+		const latin1 = Buffer.from([0x63, 0x61, 0x66, 0xe9]);
+		serveDownload(latin1, "names.csv", "text/csv");
+		const { bytes } = await run(["files", "download", FILE_ID, "--json"]);
+		expect(JSON.parse(bytes.toString())).toMatchObject({ encoding: "base64", content: latin1.toString("base64") });
+	});
+
+	describe.each([
+		["content", [FILE_ID], `GET /files/${FILE_ID}/content`, { versionId: VERSION_ID }],
+		["version-content", [FILE_ID, VERSION_ID], `GET /files/${FILE_ID}/versions/${VERSION_ID}/content`, {}],
+	])("files %s", (command, ids, route, answer) => {
+		const args = ["files", command, ...ids];
+		/** The storage host names neither the file nor a useful type for most text formats. */
+		const serveLink = (response: Response) =>
+			fakePlatform({ [route]: { downloadUrl: LINK, ...answer }, "GET /stored-file": response });
+
+		test(`files ${command} prints the file, not the link`, async () => {
+			serveLink(new Response(new Uint8Array(allBytes), { headers: { "content-type": "application/octet-stream" } }));
+			const { bytes, exitCode } = await run(args);
+			expect(bytes.equals(allBytes)).toBe(true);
+			expect(exitCode).toBeUndefined();
+		});
+
+		const markdown = () =>
+			new Response("# Protocol\n", {
+				headers: { "content-type": "application/octet-stream", "content-disposition": "attachment" },
+			});
+
+		test("text without a name or a text type is printed on a terminal", async () => {
+			serveLink(markdown());
+			expect((await run(args, { terminal: true })).bytes.toString()).toBe("# Protocol\n");
+		});
+
+		test("--json wraps the text and has no link", async () => {
+			serveLink(markdown());
+			const json = (await run([...args, "--json"])).bytes.toString();
+			expect(JSON.parse(json)).toMatchObject({ versionId: VERSION_ID, encoding: "utf8", content: "# Protocol\n" });
+			expect(json).not.toContain("amazonaws.com");
+		});
+
+		test("--output-file saves the file", async () => {
+			const dir = mkdtempSync(join(tmpdir(), "elnora-files-"));
+			try {
+				const path = join(dir, "out.bin");
+				serveLink(new Response(new Uint8Array(allBytes)));
+				await run([...args, "--output-file", path]);
+				expect(readFileSync(path).equals(allBytes)).toBe(true);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+
+		test("an error while fetching does not show the link", async () => {
+			serveLink(new Response(`<Error>Request has expired: ${LINK}</Error>`, { status: 403 }));
+			const { bytes, err, exitCode } = await run(args);
+			expect(bytes.byteLength).toBe(0);
+			expect(err).toContain("HTTP 403");
+			expect(err).not.toMatch(/X-Amz|made-up|0123abcd/);
+			expect(exitCode).toBe(1);
+		});
+	});
+});
+
+// ---------------------------------------------------------------------------
 // files.update
 // ---------------------------------------------------------------------------
 
@@ -400,12 +621,12 @@ describe("files.versionContent", () => {
 	});
 
 	test("calls GET /files/{id}/versions/{vid}/content", async () => {
-		const ctx = mockContext({ getResult: "version content" });
+		const ctx = mockContext({ getResult: { downloadUrl: LINK }, linkedBytes: Buffer.from("version content") });
 		const result = await filesVersionContent.execute({ fileId: FILE_ID, versionId: VERSION_ID }, ctx);
 		expect(ctx.client.get).toHaveBeenCalledWith("file_version_content", {
 			pathParams: { id: FILE_ID, vid: VERSION_ID },
 		});
-		expect(result).toBe("version content");
+		expect(result).toMatchObject({ fileId: FILE_ID, versionId: VERSION_ID, content: "version content" });
 	});
 });
 
@@ -696,11 +917,89 @@ describe("files.run", () => {
 		["SHELL", "Shell"],
 	])("normalizes language %s -> %s before posting to file_run", async (raw, expected) => {
 		const ctx = mockContext({ postResult: { exitCode: 0 } });
-		await filesRun.execute({ fileId: FILE_ID, task: TASK_ID, language: raw }, ctx);
+		await filesRun.execute({ fileId: FILE_ID, taskId: TASK_ID, language: raw }, ctx);
 		expect(ctx.client.post).toHaveBeenCalledWith(
 			"file_run",
 			{ taskId: TASK_ID, language: expected },
 			{ pathParams: { id: FILE_ID } },
+		);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Field names shared with the hosted MCP server
+// ---------------------------------------------------------------------------
+
+describe("file commands take the same field names as the hosted server", () => {
+	const TASK_ID = "f6a7b8c9-d0e1-4f2a-8b3c-4d5e6f7a8b9c";
+
+	test("files copy takes the destination folder id", async () => {
+		const ctx = mockContext();
+		await filesCopy.execute(filesCopy.inputSchema.parse({ fileId: FILE_ID, destinationFolderId: FOLDER_ID }), ctx);
+		expect(ctx.client.post).toHaveBeenCalledWith(
+			"file_copy",
+			{ destinationFolderId: FOLDER_ID },
+			{ pathParams: { id: FILE_ID } },
+		);
+	});
+
+	test.each([
+		["copy", filesCopy, ["<file-id>", "<destination-folder-id>"]],
+		["edit", filesEdit, ["<file-id>", "<base-version-id>"]],
+		["run", filesRun, ["<file-id>", "<task-id>"]],
+	])("files %s takes its required ids as arguments", (_name, command, expected) => {
+		const args = zodToCommanderOptions(command.inputSchema).filter((option) => option.isArgument);
+		expect(args.map((option) => option.flags)).toEqual(expected);
+	});
+
+	test("files run takes versionId", async () => {
+		const ctx = mockContext();
+		await filesRun.execute(
+			filesRun.inputSchema.parse({ fileId: FILE_ID, taskId: TASK_ID, language: "r", versionId: VERSION_ID }),
+			ctx,
+		);
+		expect(ctx.client.post).toHaveBeenCalledWith(
+			"file_run",
+			{ taskId: TASK_ID, language: "R", versionId: VERSION_ID },
+			{ pathParams: { id: FILE_ID } },
+		);
+	});
+
+	test("files edit takes baseVersionId and sessionId", async () => {
+		const ctx = mockContext();
+		await filesEdit.execute(
+			filesEdit.inputSchema.parse({ fileId: FILE_ID, baseVersionId: VERSION_ID, opsJson: "[]", sessionId: "s1" }),
+			ctx,
+		);
+		expect(ctx.client.post).toHaveBeenCalledWith(
+			"file_edits",
+			{ baseVersionId: VERSION_ID, ops: [], sessionId: "s1" },
+			{ pathParams: { id: FILE_ID } },
+		);
+	});
+
+	test("files office-text takes versionId", async () => {
+		const ctx = mockContext();
+		await filesOfficeText.execute(filesOfficeText.inputSchema.parse({ fileId: FILE_ID, versionId: VERSION_ID }), ctx);
+		expect(ctx.client.get).toHaveBeenCalledWith("file_office_text", {
+			pathParams: { id: FILE_ID },
+			queryParams: { versionId: VERSION_ID },
+		});
+	});
+
+	test("files upload-content takes folderId and taskId", async () => {
+		const ctx = mockContext({
+			postResult: { fileId: FILE_ID, versionId: VERSION_ID, uploadUrl: "https://bucket.s3.amazonaws.com/up" },
+		});
+		Object.assign(ctx.client, { putPresignedBytes: vi.fn() });
+		await filesUploadContent.execute(
+			filesUploadContent.inputSchema.parse({ fileName: "a.txt", content: "a", folderId: FOLDER_ID, taskId: TASK_ID }),
+			ctx,
+		);
+		expect(ctx.client.post).toHaveBeenCalledWith(
+			"folder_upload",
+			{ fileName: "a.txt", contentType: "text/plain", fileSizeBytes: 1, folderId: FOLDER_ID, taskId: TASK_ID },
+			{ pathParams: { id: FOLDER_ID } },
 		);
 	});
 });

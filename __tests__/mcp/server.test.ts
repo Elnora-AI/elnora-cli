@@ -1,7 +1,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
+import { healthCheck } from "../../src/commands/health.js";
 import { buildRegistry } from "../../src/core/build-registry.js";
 import type { ElnoraCommand } from "../../src/core/command.js";
 import { CommandRegistry } from "../../src/core/registry.js";
@@ -43,7 +44,25 @@ function makeContext(overrides?: Partial<McpRequestContext>): () => McpRequestCo
 	});
 }
 
+async function callTool(registry: CommandRegistry, name: string, args: Record<string, unknown>) {
+	const server = createElnoraServer(registry, makeContext(), "stdio");
+	const client = new Client({ name: "test", version: "1.0.0" });
+	const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+	try {
+		await server.connect(serverTransport);
+		await client.connect(clientTransport);
+		return await client.callTool({ name, arguments: args });
+	} finally {
+		await client.close();
+		await server.close();
+	}
+}
+
 describe("createElnoraServer", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
 	test.each([
 		["http", "auth"],
 		["stdio", "auth"],
@@ -128,7 +147,7 @@ describe("createElnoraServer", () => {
 		expect(stopAgentsCmd).toBeDefined();
 		if (stopAgentsCmd) {
 			expect(resolveCommandScopes(stopAgentsCmd, {})).toEqual(["tasks:write", "tasks:read", "messages:read"]);
-			expect(resolveCommandScopes(stopAgentsCmd, { agent: "sub-1" })).toEqual(["tasks:write"]);
+			expect(resolveCommandScopes(stopAgentsCmd, { agentId: "sub-1" })).toEqual(["tasks:write"]);
 		}
 		const deleteAttachmentCmd = buildRegistry()
 			.all()
@@ -146,6 +165,71 @@ describe("createElnoraServer", () => {
 			"orgs.acceptInvite",
 		]) {
 			expect(resolveCommandScopes({ name: removed, group: "orgs" })).toBeNull();
+		}
+	});
+
+	test("attachments and the work record need tasks:read and files:read", () => {
+		const commands = buildRegistry().all();
+		for (const name of ["tasks.attachments", "tasks.workRecord"]) {
+			const command = commands.find((c) => c.name === name);
+			expect(command && resolveCommandScopes(command), name).toEqual(["tasks:read", "files:read"]);
+		}
+	});
+
+	test("a command that returns nothing gives a success answer", async () => {
+		const command: ElnoraCommand = { ...makeTestCommand("test.silent", "test"), execute: async () => undefined };
+		command.annotations = { mcpScopes: [] };
+		const result = await callTool(makeRegistry(command), "elnora_test_silent", {});
+		expect(result.isError).toBeFalsy();
+		expect(result.content).toEqual([{ type: "text", text: '{"success":true}' }]);
+	});
+
+	// Without an id these two act on everything, so a misspelled id must not be dropped.
+	test.each([
+		["cancelJobs", "job_id"],
+		["stopAgents", "agent_id"],
+	])("%s refuses an unknown key and sends nothing", async (action, key) => {
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ agents: [] }));
+		const result = await callTool(buildRegistry(), `elnora_tasks_${action}`, {
+			taskId: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+			[key]: "one-1",
+		});
+		expect(fetchSpy).not.toHaveBeenCalled();
+		expect(result.isError).toBe(true);
+		expect(JSON.stringify(result.content)).toContain(key);
+	});
+
+	test("a listed tool carries the command's name, description, fields and hints", async () => {
+		const nested: ElnoraCommand = {
+			...makeTestCommand("orgs.members.update-role", "orgs"),
+			annotations: { destructiveHint: true, mcpScopes: [] },
+		};
+		const cliOnly: ElnoraCommand = {
+			...makeTestCommand("test.cliOnly", "test"),
+			annotations: { exposeInMcp: false, mcpScopes: [] },
+		};
+		const server = createElnoraServer(makeRegistry(healthCheck, nested, cliOnly), makeContext(), "stdio");
+		const client = new Client({ name: "test", version: "1.0.0" });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		try {
+			await server.connect(serverTransport);
+			await client.connect(clientTransport);
+			const { tools } = await client.listTools();
+			expect(tools).toHaveLength(2);
+			expect(tools[0]).toMatchObject({
+				name: "elnora_health_check",
+				description: "Check Elnora API health status",
+				annotations: { readOnlyHint: true, destructiveHint: false },
+			});
+			expect(tools[1]).toMatchObject({
+				name: "elnora_orgs_members_update-role",
+				description: "Test orgs.members.update-role",
+				inputSchema: { type: "object", properties: { value: { type: "string", description: "A test value" } } },
+				annotations: { readOnlyHint: false, destructiveHint: true },
+			});
+		} finally {
+			await client.close();
+			await server.close();
 		}
 	});
 

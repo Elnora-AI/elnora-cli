@@ -23,7 +23,6 @@ export const ENDPOINTS: Record<string, string> = {
 	tasks: "/tasks",
 	task: "/tasks/{id}",
 	task_messages: "/tasks/{id}/messages",
-	task_queued_message: "/tasks/{id}/queued-messages/{queuedId}",
 	task_unarchive: "/tasks/{id}/unarchive",
 	task_attachments: "/tasks/{id}/attachments",
 	task_attachment: "/tasks/{id}/attachments/{aid}",

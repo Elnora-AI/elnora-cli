@@ -1,4 +1,4 @@
-// AUTO-GENERATED from elnora-platform/packages/formats/catalog.json — DO NOT EDIT BY HAND.
+// Generated from Elnora's format catalog. Do not edit by hand.
 // Formats catalogued: 449 | Compound extensions: 12 | Hazard extensions: 50
 
 export const FORMAT_CATALOG_COUNT = 449;
@@ -1053,7 +1053,7 @@ function normaliseMime(contentType: string | null | undefined): string | null {
 	return mime.length > 0 ? mime : null;
 }
 
-/** Mirror SupportedFileFormats.IsBinaryFile (asserted against packages/formats/binary-vectors.json). */
+/** True when a text body must not be written to this file (checked in `__tests__/lib/formats.test.ts`). */
 export function isBinaryFile(
 	fileName: string | null | undefined,
 	contentType?: string | null,

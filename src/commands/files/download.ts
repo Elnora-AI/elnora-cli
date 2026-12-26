@@ -1,18 +1,16 @@
-import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { isBinaryFilename } from "../../lib/formats.generated.js";
 import type { OutputFormat } from "../../lib/output.js";
+import { deliverFile, inlineLimit, outputFileInput } from "./_raw-output.js";
 
 const inputSchema = z.object({
 	fileId: z.string().uuid().describe("File ID to download"),
-	outputFile: z.string().optional().describe("Local path to save downloaded bytes (binary-safe)"),
+	outputFile: outputFileInput,
 	encoding: z
 		.enum(["auto", "utf8", "base64"])
 		.default("auto")
-		.describe("Stdout encoding when --output-file is omitted"),
+		.describe("Content encoding in the JSON answer; on the command line utf8 and base64 also choose JSON"),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -20,21 +18,18 @@ type Input = z.infer<typeof inputSchema>;
 export const filesDownload: ElnoraCommand<Input> = {
 	name: "files.download",
 	group: "files",
-	description: "Binary-safe download of any file format (save with --output-file or return UTF-8/base64 + SHA-256)",
+	description:
+		"Binary-safe download of any file format (raw bytes on stdout, --output-file to save, --json or MCP for UTF-8/base64 + SHA-256)",
 	inputSchema,
 	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, mcpScopes: ["files:read"] },
 
 	async execute(input, ctx) {
-		const maxInlineMcpBytes = 2 * 1024 * 1024;
-		const { bytes, contentType, contentDisposition, exceededLimit, sizeBytes } = await ctx.client.getBytes(
-			"file_download",
-			{
-				pathParams: { id: input.fileId },
-				maxBytes: ctx.mode === "mcp" ? maxInlineMcpBytes : undefined,
-			},
-		);
-		const match = contentDisposition?.match(/filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i);
+		const file = await ctx.client.getBytes("file_download", {
+			pathParams: { id: input.fileId },
+			maxBytes: inlineLimit(ctx),
+		});
+		const match = file.contentDisposition?.match(/filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i);
 		let fileName: string | undefined;
 		if (match) {
 			const rawName = match[1].replace(/"$/, "");
@@ -45,59 +40,20 @@ export const filesDownload: ElnoraCommand<Input> = {
 			}
 		}
 
-		if (exceededLimit || (ctx.mode === "mcp" && bytes.byteLength > maxInlineMcpBytes)) {
-			return {
-				fileId: input.fileId,
-				fileName,
-				contentType,
-				sizeBytes: sizeBytes ?? bytes.byteLength,
-				truncated: true,
-				hint: "File exceeds 2 MB inline MCP cap; run 'elnora files download <fileId> --output-file <path>' via CLI.",
-			};
-		}
-
-		const sha256 = createHash("sha256").update(bytes).digest("hex");
-
-		if (input.outputFile && ctx.mode === "cli") {
-			writeFileSync(input.outputFile, bytes);
-			return {
-				fileId: input.fileId,
-				fileName,
-				savedTo: input.outputFile,
-				contentType,
-				sizeBytes: bytes.byteLength,
-				sha256,
-			};
-		}
-
-		const looksText =
-			input.encoding === "utf8" ||
-			(input.encoding === "auto" &&
-				!bytes.subarray(0, Math.min(bytes.length, 8192)).includes(0) &&
-				(contentType.startsWith("text/") ||
-					contentType.includes("json") ||
-					contentType.includes("xml") ||
-					contentType.includes("yaml") ||
-					(fileName !== undefined && !isBinaryFilename(fileName))));
-
-		const chosen = looksText ? "utf8" : "base64";
-		return {
-			fileId: input.fileId,
-			fileName,
-			contentType,
-			sizeBytes: bytes.byteLength,
-			sha256,
-			encoding: chosen,
-			content: bytes.toString(chosen),
-		};
+		return deliverFile(
+			ctx,
+			{ fileId: input.fileId },
+			{ ...file, fileName },
+			{
+				outputFile: input.outputFile,
+				encoding: input.encoding,
+				saveCommand: "elnora files download <fileId>",
+			},
+		);
 	},
 
 	formatOutput(output: unknown, format: OutputFormat): string {
-		const rec = output as Record<string, unknown>;
 		if (format === "compact") return JSON.stringify(output);
-		if (rec && !rec.savedTo && rec.encoding === "utf8" && typeof rec.content === "string" && format === "markdown") {
-			return rec.content;
-		}
 		return JSON.stringify(output, null, 2);
 	},
 };

@@ -5,15 +5,7 @@
  */
 
 import { buildProgram } from "./adapters/cli.js";
-import { addCompletionCommand } from "./commands/completion.js";
-import { addConfigCommand } from "./commands/config.js";
-import { addDoctorCommand } from "./commands/doctor.js";
-import { addMcpCommands } from "./commands/mcp/serve.js";
-import { addOpenCommand } from "./commands/open.js";
-import { addRunCommand } from "./commands/run.js";
-import { addSetupCommand } from "./commands/setup.js";
-import { addUpdateCommand } from "./commands/update.js";
-import { addWhoamiCommand } from "./commands/whoami.js";
+import { addStandaloneCommands } from "./commands/standalone.js";
 import { buildRegistry } from "./core/build-registry.js";
 import { maybePrintBanner } from "./lib/banner.js";
 import { formatErrorForHuman, formatErrorPayload, getExitCode } from "./lib/errors.js";
@@ -75,16 +67,7 @@ maybePrintBanner(process.argv);
 
 const program = buildProgram(registry);
 
-// Standalone commands (wired directly to Commander)
-addRunCommand(program);
-addMcpCommands(program, registry);
-addDoctorCommand(program);
-addWhoamiCommand(program);
-addConfigCommand(program);
-addOpenCommand(program);
-addSetupCommand(program);
-addUpdateCommand(program);
-addCompletionCommand(program);
+addStandaloneCommands(program, registry);
 
 // Background update check (non-blocking, 24h cache). Suppressed by --quiet.
 registerUpdateCheck(quiet);

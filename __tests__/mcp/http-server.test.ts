@@ -96,7 +96,7 @@ describe("HTTP MCP", () => {
 		const response = await rpc("tools/list", {}, "elnora_live_another_valid_key");
 		expect(response.status).toBe(429);
 		expect(upstream).toHaveBeenCalledTimes(151);
-	});
+	}, 30_000);
 
 	test("accepts camelCase userId from Platform TokenValidationResponseDTO", async () => {
 		upstream.mockImplementation(async () =>

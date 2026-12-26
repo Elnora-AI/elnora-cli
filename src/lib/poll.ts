@@ -5,48 +5,65 @@
  * instead of returning an incomplete streaming draft or aborting early at 120s.
  */
 
-import { ElnoraError } from "./errors.js";
+import { ElnoraError, NetworkError, RateLimitError, ServerError } from "./errors.js";
+import { awaitsHelpers, messageStatus, outcomeOf } from "./run-outcome.js";
 
-const TERMINAL_MESSAGE_STATUSES = new Set(["completed", "done", "error", "failed", "awaiting_input", "cancelled"]);
+const TERMINAL_MESSAGE_STATUSES = new Set([
+	"completed",
+	"done",
+	"error",
+	"failed",
+	"awaiting_input",
+	"awaiting_approval",
+	"cancelled",
+]);
+
+/** Failed message reads in a row that end the wait. */
+const MAX_READ_FAILURES = 5;
+/**
+ * Idle reads in a row after which no follow-up is expected. The platform starts the turn that uses
+ * the helpers' results some seconds after they end, so one idle read proves nothing.
+ */
+const MAX_IDLE_READS = 8;
 
 export interface PollOptions {
 	timeoutMs?: number;
 	intervalMs?: number;
 	signal?: AbortSignal;
+	/** Return undefined when no finished reply is there after this time. Waiting for helpers is not limited by it. */
+	firstReplyMs?: number;
 }
 
-function getMessageStatus(msg: Record<string, unknown>): string | undefined {
-	const meta = msg.metadata;
-	if (
-		meta &&
-		typeof meta === "object" &&
-		"status" in meta &&
-		typeof (meta as { status?: unknown }).status === "string"
-	) {
-		return (meta as { status: string }).status.toLowerCase();
+/** A plain error is a connection lost while the answer was read: the client wraps only the request itself. */
+function isTransient(err: unknown): err is Error {
+	if (!(err instanceof ElnoraError)) return err instanceof Error;
+	return err instanceof NetworkError || err instanceof ServerError || err instanceof RateLimitError;
+}
+
+interface PollClient {
+	get: <T = unknown>(
+		endpoint: string,
+		opts?: {
+			pathParams?: Record<string, string>;
+			queryParams?: Record<string, string | number | boolean | undefined>;
+		},
+	) => Promise<T>;
+}
+
+/** True only when the platform says that no helper and no turn is active. A refused or failed call proves nothing. */
+async function helpersAreIdle(client: PollClient, taskId: string): Promise<boolean> {
+	try {
+		const jobs = await client.get<{ running?: number; turn_running?: boolean }>("task_jobs", {
+			pathParams: { id: taskId },
+		});
+		return jobs?.running === 0 && jobs.turn_running === false;
+	} catch {
+		return false;
 	}
-	if (typeof meta === "string") {
-		try {
-			const parsed = JSON.parse(meta) as { status?: unknown };
-			if (typeof parsed.status === "string") return parsed.status.toLowerCase();
-		} catch {
-			/* ignore */
-		}
-	}
-	if (typeof msg.status === "string") return msg.status.toLowerCase();
-	return undefined;
 }
 
 export async function pollForResponse(
-	client: {
-		get: <T = unknown>(
-			endpoint: string,
-			opts?: {
-				pathParams?: Record<string, string>;
-				queryParams?: Record<string, string | number | boolean | undefined>;
-			},
-		) => Promise<T>;
-	},
+	client: PollClient,
 	taskId: string,
 	afterSequence = 0,
 	timeoutOrOptions: number | PollOptions = 1_800_000,
@@ -54,7 +71,12 @@ export async function pollForResponse(
 	const opts: PollOptions = typeof timeoutOrOptions === "number" ? { timeoutMs: timeoutOrOptions } : timeoutOrOptions;
 	const timeoutMs = opts.timeoutMs ?? 1_800_000; // 30 minutes default for deep research runs
 	const intervalMs = opts.intervalMs ?? 2_000;
-	const deadline = Date.now() + timeoutMs;
+	const start = Date.now();
+	let deadline = start + Math.min(timeoutMs, opts.firstReplyMs ?? timeoutMs);
+	let hasInterimReply = false;
+	let idleReads = 0;
+	let readFailures = 0;
+	let lastError: Error | undefined;
 
 	while (Date.now() < deadline) {
 		if (opts.signal?.aborted) {
@@ -75,10 +97,18 @@ export async function pollForResponse(
 			/* fall back to message inspection */
 		}
 
-		const messages = await client.get("task_messages", {
-			pathParams: { id: taskId },
-			queryParams: { limit: 20 },
-		});
+		let messages: unknown;
+		try {
+			messages = await client.get("task_messages", {
+				pathParams: { id: taskId },
+				queryParams: { limit: 20 },
+			});
+			readFailures = 0;
+			lastError = undefined;
+		} catch (err) {
+			if (opts.signal?.aborted || !isTransient(err) || ++readFailures >= MAX_READ_FAILURES) throw err;
+			lastError = err;
+		}
 
 		const items = Array.isArray(messages)
 			? messages
@@ -101,7 +131,7 @@ export async function pollForResponse(
 
 			const latest = assistants[0];
 			if (latest) {
-				const status = getMessageStatus(latest);
+				const status = messageStatus(latest);
 				// Terminal when: metadata.status is explicitly terminal, OR task is explicitly not running,
 				// OR no status field exists and content is non-empty (backwards compat with minimal mocks/APIs).
 				const content = typeof latest.content === "string" ? latest.content : "";
@@ -110,7 +140,12 @@ export async function pollForResponse(
 					isRunning === false ||
 					(status === undefined && isRunning === undefined && content.length > 0)
 				) {
-					return latest;
+					if (!awaitsHelpers(outcomeOf(latest, taskId))) return latest;
+
+					hasInterimReply = true;
+					deadline = start + timeoutMs;
+					idleReads = (await helpersAreIdle(client, taskId)) ? idleReads + 1 : 0;
+					if (idleReads >= MAX_IDLE_READS) return latest;
 				}
 			}
 		}
@@ -132,9 +167,14 @@ export async function pollForResponse(
 		});
 	}
 
+	if (opts.firstReplyMs !== undefined && !hasInterimReply) return undefined;
+
 	const secs = Math.round(timeoutMs / 1000);
-	throw new ElnoraError(`Timed out waiting for agent response (${secs}s)`, {
+	const reason = lastError ? `. The last read failed: ${lastError.message}` : "";
+	throw new ElnoraError(`Timed out waiting for agent response (${secs}s)${reason}`, {
 		code: "RESPONSE_TIMEOUT",
-		suggestion: `The agent may still be processing. Check with: elnora tasks messages ${taskId}`,
+		suggestion: hasInterimReply
+			? `Background helpers still work on the task. Read the interim reply with: elnora tasks messages ${taskId}`
+			: `The agent may still be processing. Check with: elnora tasks messages ${taskId}`,
 	});
 }

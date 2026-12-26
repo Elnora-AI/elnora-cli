@@ -195,8 +195,8 @@ describe("buildProgram output formatting", () => {
 		process.exitCode = origExit;
 	});
 
-	async function run(args: string[]) {
-		const program = buildProgram(makeRegistry(demoCmd));
+	async function run(args: string[], cmd = demoCmd) {
+		const program = buildProgram(makeRegistry(cmd));
 		await program.parseAsync(["node", "elnora", ...args]);
 	}
 
@@ -286,6 +286,171 @@ describe("buildProgram output formatting", () => {
 		const parsed = JSON.parse(out);
 		expect(parsed.items[0]).toHaveProperty("id");
 		expect(parsed.items[0]).not.toHaveProperty("name");
+	});
+
+	test("ctx.output.explicit is true only when a format flag was typed", async () => {
+		const seen: unknown[] = [];
+		const cmd: ElnoraCommand = {
+			...demoCmd,
+			async execute(_input, ctx) {
+				seen.push(ctx.output.explicit);
+				return null;
+			},
+		};
+		for (const tty of [false, true]) {
+			setTTY(tty);
+			await run(["demo", "list"], cmd);
+			await run(["demo", "list", "--quiet"], cmd);
+		}
+		expect(seen).toEqual([false, false, false, false]);
+
+		seen.length = 0;
+		for (const flags of [["--json"], ["--md"], ["--output", "table"], ["--compact"], ["--fields", "id"]]) {
+			await run(["demo", "list", ...flags], cmd);
+		}
+		expect(seen).toEqual([true, true, true, true, true]);
+	});
+
+	/** Run a command that returns `result`; returns its stdout and the exit code it left. */
+	async function runReturning(result: unknown) {
+		setTTY(false);
+		process.exitCode = undefined;
+		const cap = spyStreams();
+		await run(["demo", "list"], { ...demoCmd, execute: async () => result });
+		const out = cap.out();
+		cap.restore();
+		return { out, exitCode: process.exitCode };
+	}
+
+	const ok = { item: "a", success: true };
+	const failed = (exitCode?: number) => ({ item: "b", success: false, error: "no", ...(exitCode ? { exitCode } : {}) });
+	const summary = (...results: { success: boolean }[]) => ({
+		action: "demo",
+		total: results.length,
+		failedCount: results.filter((r) => !r.success).length,
+		results,
+	});
+
+	test("a bulk result with one failed item exits 1 and still prints the summary", async () => {
+		const result = summary(ok, failed(3));
+		const { out, exitCode } = await runReturning(result);
+		expect(JSON.parse(out)).toEqual(result);
+		expect(exitCode).toBe(1);
+	});
+
+	test("a bulk result where every item failed with exit code 3 exits 3", async () => {
+		expect((await runReturning(summary(failed(3), failed(3)))).exitCode).toBe(3);
+	});
+
+	test.each([
+		["different exit codes", summary(failed(3), failed(4))],
+		["no exit codes", summary(failed(), failed())],
+	])("a bulk result where every item failed with %s exits 1", async (_name, result) => {
+		expect((await runReturning(result)).exitCode).toBe(1);
+	});
+
+	test("a list of rows follows the same rule", async () => {
+		expect((await runReturning([ok, failed(3)])).exitCode).toBe(1);
+		expect((await runReturning([failed(3), failed(3)])).exitCode).toBe(3);
+	});
+
+	test.each([
+		["a bulk result without failures", summary(ok, ok)],
+		["a list without failures", [ok, ok]],
+		["a list without a success field", [{ id: "1" }, "text", null]],
+		["an empty list", []],
+	])("%s does not change the exit code", async (_name, result) => {
+		expect((await runReturning(result)).exitCode).toBeUndefined();
+	});
+
+	test("an API answer that only has a failedCount field does not change the exit code", async () => {
+		expect((await runReturning({ id: "1", failedCount: 2 })).exitCode).toBeUndefined();
+	});
+});
+
+// ---------------------------------------------------------------------------
+// buildProgram — boolean flags: only what the user typed is sent
+// ---------------------------------------------------------------------------
+
+describe("buildProgram boolean flags", () => {
+	let origOutTTY: boolean | undefined;
+	let origErrTTY: boolean | undefined;
+	let origExit: number | string | undefined;
+
+	beforeEach(() => {
+		origOutTTY = process.stdout.isTTY;
+		origErrTTY = process.stderr.isTTY;
+		origExit = process.exitCode;
+		process.exitCode = undefined;
+		setTTY(false);
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		Object.defineProperty(process.stdout, "isTTY", { value: origOutTTY, configurable: true });
+		Object.defineProperty(process.stderr, "isTTY", { value: origErrTTY, configurable: true });
+		process.exitCode = origExit;
+	});
+
+	/** Run `demo set` with one boolean field; returns the inputs that reached execute, and stderr. */
+	async function runSet(shape: z.ZodRawShape, args: string[]) {
+		const received: unknown[] = [];
+		const cmd: ElnoraCommand = {
+			...demoCmd,
+			name: "demo.set",
+			inputSchema: z.object(shape),
+			async execute(input) {
+				received.push(input);
+				return { ok: true };
+			},
+		};
+		const cap = spyStreams();
+		await buildProgram(makeRegistry(cmd)).parseAsync(["node", "elnora", "demo", "set", ...args]);
+		const err = cap.err();
+		cap.restore();
+		return { received, err };
+	}
+
+	test("an optional boolean that was not typed is left out of the input", async () => {
+		const { received } = await runSet({ shared: z.boolean().optional() }, []);
+		expect(received).toHaveLength(1);
+		expect(received[0]).not.toHaveProperty("shared");
+	});
+
+	test("a required boolean that was not typed stops with exit 2 and does not run", async () => {
+		const { received, err } = await runSet({ enabled: z.boolean() }, []);
+		expect(received).toEqual([]);
+		expect(JSON.parse(err)).toMatchObject({ code: "VALIDATION_ERROR", error: expect.stringContaining("enabled") });
+		expect(process.exitCode).toBe(2);
+	});
+
+	test.each([
+		["optional", z.boolean().optional()],
+		["required", z.boolean()],
+		["default true", z.boolean().default(true)],
+	])("--no-shared sends false and --shared sends true (%s)", async (_kind, shared) => {
+		expect((await runSet({ shared }, ["--no-shared"])).received).toEqual([{ shared: false }]);
+		expect((await runSet({ shared }, ["--shared"])).received).toEqual([{ shared: true }]);
+	});
+
+	test("a camelCase boolean has a --no- form too", async () => {
+		const { received } = await runSet({ ownDrive: z.boolean().optional() }, ["--no-own-drive"]);
+		expect(received).toEqual([{ ownDrive: false }]);
+	});
+
+	test("a boolean with .default(true) stays true when it was not typed", async () => {
+		const { received } = await runSet({ live: z.boolean().default(true) }, []);
+		expect(received).toEqual([{ live: true }]);
+	});
+
+	test("a boolean with .default(false) is unchanged", async () => {
+		const shape = { dryRun: z.boolean().default(false) };
+		expect((await runSet(shape, [])).received).toEqual([{ dryRun: false }]);
+		expect((await runSet(shape, ["--dry-run"])).received).toEqual([{ dryRun: true }]);
+
+		const cmd: ElnoraCommand = { ...demoCmd, inputSchema: z.object(shape) };
+		const sub = buildProgram(makeRegistry(cmd)).commands[0].commands[0];
+		expect(sub.options.map((o) => o.long)).not.toContain("--no-dry-run");
 	});
 });
 
@@ -468,6 +633,18 @@ describe("buildProgram positional --version and global options", () => {
 		expect(exitSpy).toHaveBeenCalledWith(0);
 		expect(cap.out().trim()).toBe(VERSION);
 		cap.restore();
+	});
+
+	test("subcommand --help shows the command's description", async () => {
+		const cap = spyStreams();
+		vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+			throw new Error(`EXIT:${code}`);
+		}) as never);
+		const program = buildProgram(makeRegistry(demoCmd));
+		await expect(program.parseAsync(["node", "elnora", "demo", "list", "--help"])).rejects.toThrow("EXIT:0");
+		const out = cap.out();
+		cap.restore();
+		expect(out).toContain(demoCmd.description);
 	});
 
 	test("subcommand --version reaches handler with parsed number instead of printing CLI version", async () => {

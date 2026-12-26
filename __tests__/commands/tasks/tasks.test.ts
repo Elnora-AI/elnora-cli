@@ -1,6 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
 import { tasksArchive } from "../../../src/commands/tasks/archive.js";
-import { tasksAttachmentContent } from "../../../src/commands/tasks/attachment-content.js";
 import { tasksAttachments } from "../../../src/commands/tasks/attachments.js";
 import { tasksCreate } from "../../../src/commands/tasks/create.js";
 import { tasksGet } from "../../../src/commands/tasks/get.js";
@@ -396,24 +395,18 @@ describe("tasks.attachments", () => {
 	});
 });
 
-describe("tasks.attachmentContent", () => {
-	test("GETs the attachment content with both path params", async () => {
-		const ctx = mockContext({ getResult: { content: "hi" } });
-		await tasksAttachmentContent.execute({ taskId: TASK_ID, attachmentId: FILE_ID_1 }, ctx);
-		expect(ctx.client.get).toHaveBeenCalledWith("task_attachment_content", {
-			pathParams: { id: TASK_ID, aid: FILE_ID_1 },
-		});
-	});
-});
-
 // ---------------------------------------------------------------------------
 // registerTaskCommands
 // ---------------------------------------------------------------------------
 
 describe("registerTaskCommands", () => {
-	test("returns all 23 task commands", () => {
+	test("returns all 22 task commands", () => {
 		const commands = registerTaskCommands();
-		expect(commands).toHaveLength(23);
+		expect(commands).toHaveLength(22);
+	});
+
+	test("there is no withdrawQueued command", () => {
+		expect(registerTaskCommands().map((c) => c.name)).not.toContain("tasks.withdrawQueued");
 	});
 
 	test("all commands belong to tasks group", () => {

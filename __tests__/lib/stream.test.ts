@@ -147,6 +147,23 @@ describe("streamTask", () => {
 		expect(events[0].type).toBe("error");
 	});
 
+	test.each(["ask_user", "approval_required"])("%s ends the stream and carries its question", async (type) => {
+		const fetchMock = mockFetchSSE([
+			sseEvent({ type: "token", content: "", replace: true }),
+			sseEvent({ type, content: "Which cell line?" }),
+		]);
+		globalThis.fetch = fetchMock;
+
+		const events: StreamEvent[] = [];
+		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+			events.push(event);
+		}
+
+		expect(events.at(-1)).toEqual({ type, content: "Which cell line?" });
+		// One token exchange and one stream: no reconnect.
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
 	test("yields error on failed HTTP response", async () => {
 		globalThis.fetch = mockFetchSSE([], 401);
 
@@ -232,6 +249,41 @@ describe("collectStreamResponse", () => {
 
 		const result = await collectStreamResponse("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" });
 		expect(result).toBe("Hello World");
+	});
+
+	test("a replace token discards the earlier draft", async () => {
+		globalThis.fetch = mockFetchSSE([
+			sseEvent({ type: "token", content: "I will search now." }),
+			sseEvent({ type: "token", content: "The answer is ", replace: true }),
+			sseEvent({ type: "token", content: "42." }),
+			sseEvent({ type: "completed" }),
+		]);
+
+		const result = await collectStreamResponse("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" });
+		expect(result).toBe("The answer is 42.");
+	});
+
+	test("completed content wins over the collected tokens", async () => {
+		globalThis.fetch = mockFetchSSE([
+			sseEvent({ type: "token", content: "The answer is 42." }),
+			sseEvent({ type: "completed", content: "The answer is 42.\n\nOne file was not saved." }),
+		]);
+
+		const result = await collectStreamResponse("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" });
+		expect(result).toBe("The answer is 42.\n\nOne file was not saved.");
+	});
+
+	test.each([
+		["a question", { type: "ask_user", content: "Which cell line?" }],
+		["an approval", { type: "approval_required", content: "Approve this?" }],
+		["a large-job plan", { type: "completed", content: "The plan.", big_job_plan: { id: "j1" } }],
+		["a cut-off reply", { type: "completed", content: "Half.", partial: true, stop_reason: "stall" }],
+		["open helpers", { type: "completed", content: "I started 2 helpers.", background_jobs: 2 }],
+	])("leaves %s to the saved reply, which carries the status", async (_name, last) => {
+		globalThis.fetch = mockFetchSSE([sseEvent({ type: "token", content: "Some text." }), sseEvent(last)]);
+
+		const result = await collectStreamResponse("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" });
+		expect(result).toBe("");
 	});
 
 	test("throws on error event", async () => {

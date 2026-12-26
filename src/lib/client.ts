@@ -6,9 +6,14 @@
  * - Redirect blocking (fetch with redirect: 'manual')
  * - Binary-safe downloads (getBytes) & verified presigned uploads (putPresignedBytes)
  * - Retry-After aware exponential backoff on 429 for concurrent benchmark runs
- * - Zero external HTTP dependencies (native fetch)
+ * - Zero external HTTP dependencies (native fetch; node:https for storage uploads)
  */
 
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
+import { text as readText } from "node:stream/consumers";
+import { pipeline } from "node:stream/promises";
 import { BASE_URL, buildUrl, DEFAULT_HEADERS, ENDPOINTS, PRODUCTION_BASE_URL, VERSION } from "./config.js";
 import {
 	AuthError,
@@ -88,6 +93,11 @@ export function validateUploadUrl(url: string): void {
 
 const MIN_REQUEST_INTERVAL_MS = 100;
 const REQUEST_TIMEOUT_MS = 60_000;
+/** Shortest wait for the first answer of a storage host. */
+const STORAGE_TIMEOUT_MS = 120_000;
+/** A file transfer stops only when nothing has moved for this long. */
+const IDLE_TIMEOUT_MS = 120_000;
+const UPLOAD_PIECE_BYTES = 64 * 1024;
 const MAX_RETRIES = 5;
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 const MAX_RETRY_AFTER_MS = 30_000;
@@ -96,6 +106,8 @@ const JITTER_FACTOR = 0.25;
 export interface ClientOptions {
 	baseUrl?: string;
 	timeout?: number;
+	/** Longest silence (ms) in a file upload or download. */
+	idleTimeout?: number;
 }
 
 export interface RequestOptions {
@@ -114,27 +126,76 @@ export interface BinaryResponse {
 	sizeBytes?: number;
 }
 
+/** Codes the platform sends instead of a sentence when another server holds the run. */
+const RUN_CODE_MESSAGES = new Map([
+	["run_elsewhere", "The run cannot be reached at this moment. Try again in a second."],
+	["owner_unavailable", "The run could not be checked at this moment. Try again in a second."],
+	["run_state_unavailable", "The run could not be checked at this moment. Try again in a second."],
+]);
+
+/** The text of an error field, which can be a text, an object with a message, or a list of these. */
+function errorText(field: unknown): string {
+	if (typeof field === "string") return field;
+	if (Array.isArray(field)) return field.map(errorText).filter(Boolean).join(" ");
+	const message = (field as { message?: unknown } | null | undefined)?.message;
+	return typeof message === "string" ? message : "";
+}
+
+/** Aborts a request after `ms`. Unlike AbortSignal.timeout, it can switch to a limit on silence once a body arrives. */
+function startDeadline(ms: number) {
+	const controller = new AbortController();
+	const abortAfter = (limit: number, reason: string) =>
+		setTimeout(() => controller.abort(new DOMException(reason, "TimeoutError")), limit);
+	let timer = abortAfter(ms, `timed out after ${ms}ms`);
+	return {
+		signal: controller.signal,
+		/** Call it again for every chunk. */
+		allowSilence(idleMs: number): void {
+			clearTimeout(timer);
+			timer = abortAfter(idleMs, `no data for ${idleMs}ms`);
+		},
+		clear(): void {
+			clearTimeout(timer);
+		},
+	};
+}
+
+type Deadline = ReturnType<typeof startDeadline>;
+
+/** Names the host and the cause, never the full URL: a storage link is signed. */
+function toNetworkError(err: unknown, url: string): ElnoraError {
+	if (err instanceof ElnoraError) return err;
+	let host: string | undefined;
+	try {
+		host = new URL(url).hostname;
+	} catch {
+		host = undefined;
+	}
+	if (err instanceof DOMException && err.name === "TimeoutError") {
+		return new NetworkError(host, err.message);
+	}
+	const causeCode =
+		err instanceof Error && err.cause && typeof err.cause === "object" && "code" in err.cause
+			? String((err.cause as { code?: unknown }).code)
+			: err instanceof Error
+				? err.message
+				: String(err);
+	return new NetworkError(host, scrub(causeCode));
+}
+
 async function readResponseBytesBounded(
 	response: Response,
-	maxBytes?: number,
+	onProgress: () => void,
+	maxBytes = Number.POSITIVE_INFINITY,
 ): Promise<{ bytes: Buffer; exceededLimit: boolean; sizeBytes: number }> {
-	if (maxBytes === undefined) {
-		const arr = await response.arrayBuffer();
-		const bytes = Buffer.from(arr);
-		return { bytes, exceededLimit: false, sizeBytes: bytes.byteLength };
-	}
+	onProgress();
 	const declaredLen = Number.parseInt(response.headers.get("content-length") ?? "", 10);
 	if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
 		await response.body?.cancel().catch(() => {});
 		return { bytes: Buffer.alloc(0), exceededLimit: true, sizeBytes: declaredLen };
 	}
 	if (!response.body) {
-		const arr = await response.arrayBuffer();
-		const bytes = Buffer.from(arr);
-		if (bytes.byteLength > maxBytes) {
-			return { bytes: Buffer.alloc(0), exceededLimit: true, sizeBytes: bytes.byteLength };
-		}
-		return { bytes, exceededLimit: false, sizeBytes: bytes.byteLength };
+		return { bytes: Buffer.alloc(0), exceededLimit: false, sizeBytes: 0 };
 	}
 	const reader = response.body.getReader();
 	const chunks: Uint8Array[] = [];
@@ -144,6 +205,7 @@ async function readResponseBytesBounded(
 			const { done, value } = await reader.read();
 			if (done) break;
 			if (!value) continue;
+			onProgress();
 			received += value.byteLength;
 			if (received > maxBytes) {
 				await reader.cancel().catch(() => {});
@@ -155,6 +217,13 @@ async function readResponseBytesBounded(
 		reader.releaseLock();
 	}
 	return { bytes: Buffer.concat(chunks, received), exceededLimit: false, sizeBytes: received };
+}
+
+/** Over TLS, one big buffer shows no progress on the socket, so a slow upload would look silent. */
+function* uploadPieces(bytes: Uint8Array): Generator<Uint8Array> {
+	for (let start = 0; start < bytes.byteLength; start += UPLOAD_PIECE_BYTES) {
+		yield bytes.subarray(start, start + UPLOAD_PIECE_BYTES);
+	}
 }
 
 function parseRetryAfterMs(header: string | null, fallbackMs: number): number {
@@ -174,12 +243,14 @@ export class ElnoraApiClient {
 	private readonly apiKey: string;
 	readonly baseUrl: string;
 	private readonly timeout: number;
+	private readonly idleTimeout: number;
 	private lastRequestTime = 0;
 
 	constructor(apiKey: string, options?: ClientOptions) {
 		this.apiKey = apiKey;
 		this.baseUrl = (options?.baseUrl ?? BASE_URL).replace(/\/+$/, "");
 		this.timeout = options?.timeout ?? REQUEST_TIMEOUT_MS;
+		this.idleTimeout = options?.idleTimeout ?? IDLE_TIMEOUT_MS;
 	}
 
 	static fromEnv(profileName?: string, options?: ClientOptions): ElnoraApiClient {
@@ -212,10 +283,11 @@ export class ElnoraApiClient {
 		return url;
 	}
 
-	private async performFetch(
+	private async performFetch<T>(
 		endpoint: string,
-		options?: RequestOptions & { accept?: string },
-	): Promise<{ response: Response; url: string; method: string }> {
+		options: (RequestOptions & { accept?: string }) | undefined,
+		read: (response: Response, deadline: Deadline) => Promise<T>,
+	): Promise<T> {
 		const method = options?.method ?? "GET";
 		const url = this.buildRequestUrl(endpoint, options);
 
@@ -237,13 +309,14 @@ export class ElnoraApiClient {
 		}
 
 		for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+			const deadline = startDeadline(this.timeout);
 			try {
 				const response = await fetch(url, {
 					method,
 					headers,
 					body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
 					redirect: "manual",
-					signal: AbortSignal.timeout(this.timeout),
+					signal: deadline.signal,
 				});
 
 				if (response.status >= 300 && response.status < 400) {
@@ -260,7 +333,7 @@ export class ElnoraApiClient {
 				}
 
 				if (response.ok) {
-					return { response, url, method };
+					return await read(response, deadline);
 				}
 
 				if (response.status === 429 && attempt < MAX_RETRIES) {
@@ -272,23 +345,9 @@ export class ElnoraApiClient {
 
 				await this.throwHttpError(response, method);
 			} catch (err) {
-				if (err instanceof ElnoraError) throw err;
-				let host: string | undefined;
-				try {
-					host = new URL(url).hostname;
-				} catch {
-					host = undefined;
-				}
-				if (err instanceof DOMException && err.name === "TimeoutError") {
-					throw new NetworkError(host, `timed out after ${this.timeout}ms`);
-				}
-				const causeCode =
-					err instanceof Error && err.cause && typeof err.cause === "object" && "code" in err.cause
-						? String((err.cause as { code?: unknown }).code)
-						: err instanceof Error
-							? err.message
-							: String(err);
-				throw new NetworkError(host, scrub(causeCode));
+				throw toNetworkError(err, url);
+			} finally {
+				deadline.clear();
 			}
 		}
 
@@ -305,17 +364,13 @@ export class ElnoraApiClient {
 
 		let errorMessage = bodyText;
 		try {
-			const parsed = JSON.parse(bodyText) as { messages?: string[]; message?: string; error?: string };
-			if (parsed.messages?.length) {
-				errorMessage = parsed.messages.join(" ");
-			} else if (parsed.message) {
-				errorMessage = parsed.message;
-			} else if (parsed.error) {
-				errorMessage = parsed.error;
-			}
+			const parsed = JSON.parse(bodyText) as { messages?: unknown; message?: unknown; error?: unknown };
+			errorMessage = errorText(parsed.messages) || errorText(parsed.message) || errorText(parsed.error) || bodyText;
 		} catch {
 			/* raw text */
 		}
+		const runMessage = RUN_CODE_MESSAGES.get(errorMessage);
+		errorMessage = runMessage ?? errorMessage;
 
 		if (response.status === 401) {
 			const suggestion =
@@ -344,7 +399,7 @@ export class ElnoraApiClient {
 			throw new RateLimitError();
 		}
 		if (response.status >= 500) {
-			throw new ServerError(`Server error (HTTP ${response.status}): ${bodyText.slice(0, 500)}`);
+			throw new ServerError(runMessage ?? `Server error (HTTP ${response.status}): ${bodyText.slice(0, 500)}`);
 		}
 		throw new ElnoraError(`API error (HTTP ${response.status}): ${bodyText.slice(0, 500)}`, {
 			code: `HTTP_${response.status}`,
@@ -352,8 +407,7 @@ export class ElnoraApiClient {
 	}
 
 	async request<T = unknown>(endpoint: string, options?: RequestOptions): Promise<T> {
-		const { response } = await this.performFetch(endpoint, options);
-		const text = await response.text();
+		const text = await this.performFetch(endpoint, options, (response) => response.text());
 		if (!text) return undefined as T;
 		try {
 			return JSON.parse(text) as T;
@@ -369,8 +423,10 @@ export class ElnoraApiClient {
 			pathParams?: Record<string, string>;
 		},
 	): Promise<{ data: T; headers: Headers }> {
-		const { response } = await this.performFetch(endpoint, { method: "GET", ...opts });
-		const text = await response.text();
+		const { text, headers } = await this.performFetch(endpoint, { method: "GET", ...opts }, async (response) => ({
+			text: await response.text(),
+			headers: response.headers,
+		}));
 		let data: T;
 		if (!text) {
 			data = undefined as T;
@@ -381,7 +437,24 @@ export class ElnoraApiClient {
 				data = text as T;
 			}
 		}
-		return { data, headers: response.headers };
+		return { data, headers };
+	}
+
+	/** Reads a file body for as long as bytes keep arriving. */
+	private async readBinary(response: Response, deadline: Deadline, maxBytes?: number): Promise<BinaryResponse> {
+		const { bytes, exceededLimit, sizeBytes } = await readResponseBytesBounded(
+			response,
+			() => deadline.allowSilence(this.idleTimeout),
+			maxBytes,
+		);
+		return {
+			bytes,
+			contentType: response.headers.get("content-type") ?? "application/octet-stream",
+			contentDisposition: response.headers.get("content-disposition"),
+			headers: response.headers,
+			exceededLimit,
+			sizeBytes,
+		};
 	}
 
 	/**
@@ -396,16 +469,9 @@ export class ElnoraApiClient {
 			maxBytes?: number;
 		},
 	): Promise<BinaryResponse> {
-		const { response } = await this.performFetch(endpoint, { method: "GET", accept: "*/*", ...opts });
-		const { bytes, exceededLimit, sizeBytes } = await readResponseBytesBounded(response, opts?.maxBytes);
-		return {
-			bytes,
-			contentType: response.headers.get("content-type") ?? "application/octet-stream",
-			contentDisposition: response.headers.get("content-disposition"),
-			headers: response.headers,
-			exceededLimit,
-			sizeBytes,
-		};
+		return this.performFetch(endpoint, { method: "GET", accept: "*/*", ...opts }, (response, deadline) =>
+			this.readBinary(response, deadline, opts?.maxBytes),
+		);
 	}
 
 	private validatePresignedStorageUrl(storageUrl: string): void {
@@ -428,27 +494,28 @@ export class ElnoraApiClient {
 	/**
 	 * GET raw bytes from a validated presigned storage URL (never attaches X-API-Key).
 	 */
-	async getPresignedBytes(presignedUrl: string): Promise<BinaryResponse> {
+	async getPresignedBytes(presignedUrl: string, opts?: { maxBytes?: number }): Promise<BinaryResponse> {
 		this.validatePresignedStorageUrl(presignedUrl);
-		const storageRes = await fetch(presignedUrl, {
-			method: "GET",
-			headers: { Accept: "*/*" },
-			redirect: "manual",
-			signal: AbortSignal.timeout(Math.max(this.timeout, 120_000)),
-		});
-		if (!storageRes.ok) {
-			const errBody = await storageRes.text().catch(() => "");
-			throw new ElnoraError(`Storage download failed (HTTP ${storageRes.status}): ${scrub(errBody).slice(0, 300)}`, {
-				code: "STORAGE_DOWNLOAD_FAILED",
+		const deadline = startDeadline(Math.max(this.timeout, STORAGE_TIMEOUT_MS));
+		try {
+			const storageRes = await fetch(presignedUrl, {
+				method: "GET",
+				headers: { Accept: "*/*" },
+				redirect: "manual",
+				signal: deadline.signal,
 			});
+			if (!storageRes.ok) {
+				const errBody = await storageRes.text().catch(() => "");
+				throw new ElnoraError(`Storage download failed (HTTP ${storageRes.status}): ${scrub(errBody).slice(0, 300)}`, {
+					code: "STORAGE_DOWNLOAD_FAILED",
+				});
+			}
+			return await this.readBinary(storageRes, deadline, opts?.maxBytes);
+		} catch (err) {
+			throw toNetworkError(err, presignedUrl);
+		} finally {
+			deadline.clear();
 		}
-		const arr = await storageRes.arrayBuffer();
-		return {
-			bytes: Buffer.from(arr),
-			contentType: storageRes.headers.get("content-type") ?? "application/octet-stream",
-			contentDisposition: storageRes.headers.get("content-disposition"),
-			headers: storageRes.headers,
-		};
 	}
 
 	/**
@@ -473,60 +540,38 @@ export class ElnoraApiClient {
 		};
 		delete headers["Content-Type"];
 
-		const response = await fetch(url, {
-			method: "GET",
-			headers,
-			redirect: "manual",
-			signal: AbortSignal.timeout(this.timeout),
-		});
-
-		if (response.status === 302 || response.status === 303 || response.status === 307) {
-			await response.body?.cancel().catch(() => {});
-			const location = response.headers.get("location");
-			if (!location) {
-				throw new ElnoraError("Storage redirect response missing Location header", { code: "UNEXPECTED_REDIRECT" });
-			}
-			const targetUrl = new URL(location, url).toString();
-			this.validatePresignedStorageUrl(targetUrl);
-			const storageRes = await fetch(targetUrl, {
+		const deadline = startDeadline(this.timeout);
+		try {
+			const response = await fetch(url, {
 				method: "GET",
-				headers: { Accept: "*/*" },
+				headers,
 				redirect: "manual",
-				signal: AbortSignal.timeout(Math.max(this.timeout, 120_000)),
+				signal: deadline.signal,
 			});
-			if (!storageRes.ok) {
-				const errBody = await storageRes.text().catch(() => "");
-				throw new ElnoraError(`Storage download failed (HTTP ${storageRes.status}): ${scrub(errBody).slice(0, 300)}`, {
-					code: "STORAGE_DOWNLOAD_FAILED",
-				});
-			}
-			const { bytes, exceededLimit, sizeBytes } = await readResponseBytesBounded(storageRes, opts?.maxBytes);
-			return {
-				bytes,
-				contentType: storageRes.headers.get("content-type") ?? "application/octet-stream",
-				contentDisposition: storageRes.headers.get("content-disposition"),
-				headers: storageRes.headers,
-				exceededLimit,
-				sizeBytes,
-			};
-		}
 
-		if (response.status >= 300 && response.status < 400) {
-			await response.body?.cancel().catch(() => {});
-			throw new ElnoraError("Unexpected redirect status (blocked for security)", { code: "UNEXPECTED_REDIRECT" });
+			if (response.status === 302 || response.status === 303 || response.status === 307) {
+				await response.body?.cancel().catch(() => {});
+				const location = response.headers.get("location");
+				if (!location) {
+					throw new ElnoraError("Storage redirect response missing Location header", { code: "UNEXPECTED_REDIRECT" });
+				}
+				deadline.clear();
+				return await this.getPresignedBytes(new URL(location, url).toString(), { maxBytes: opts?.maxBytes });
+			}
+
+			if (response.status >= 300 && response.status < 400) {
+				await response.body?.cancel().catch(() => {});
+				throw new ElnoraError("Unexpected redirect status (blocked for security)", { code: "UNEXPECTED_REDIRECT" });
+			}
+			if (!response.ok) {
+				await this.throwHttpError(response, "GET");
+			}
+			return await this.readBinary(response, deadline, opts?.maxBytes);
+		} catch (err) {
+			throw toNetworkError(err, url);
+		} finally {
+			deadline.clear();
 		}
-		if (!response.ok) {
-			await this.throwHttpError(response, "GET");
-		}
-		const { bytes, exceededLimit, sizeBytes } = await readResponseBytesBounded(response, opts?.maxBytes);
-		return {
-			bytes,
-			contentType: response.headers.get("content-type") ?? "application/octet-stream",
-			contentDisposition: response.headers.get("content-disposition"),
-			headers: response.headers,
-			exceededLimit,
-			sizeBytes,
-		};
 	}
 
 	/**
@@ -535,19 +580,37 @@ export class ElnoraApiClient {
 	 */
 	async putPresignedBytes(presignedUrl: string, bytes: Uint8Array | Buffer, contentType: string): Promise<void> {
 		this.validatePresignedStorageUrl(presignedUrl);
-		const response = await fetch(presignedUrl, {
+		const url = new URL(presignedUrl);
+		const send = url.protocol === "http:" ? httpRequest : httpsRequest;
+		// Not fetch: it gives up when an upload takes longer than its fixed wait for the answer.
+		const req = send(url, {
 			method: "PUT",
-			headers: {
-				"Content-Type": contentType,
-				"Content-Length": String(bytes.byteLength),
-			},
-			body: Buffer.from(bytes),
-			redirect: "manual",
-			signal: AbortSignal.timeout(Math.max(this.timeout, 120_000)),
+			headers: { "Content-Type": contentType, "Content-Length": String(bytes.byteLength) },
+			timeout: this.idleTimeout,
 		});
-		if (!response.ok) {
-			const errBody = await response.text().catch(() => "");
-			throw new ElnoraError(`Storage upload PUT failed (HTTP ${response.status}): ${scrub(errBody).slice(0, 300)}`, {
+		req.on("timeout", () => req.destroy(new Error(`nothing moved for ${this.idleTimeout}ms`)));
+
+		let response: IncomingMessage;
+		try {
+			response = await new Promise((resolve, reject) => {
+				req.on("response", resolve);
+				// pipeline is done when the body has gone out. Only the request reports a host that then never answers.
+				req.on("error", reject);
+				pipeline(Readable.from(uploadPieces(bytes)), req).catch(reject);
+			});
+		} catch (err) {
+			const { code, message } = err as NodeJS.ErrnoException;
+			throw new NetworkError(
+				url.hostname,
+				`${scrub(code ?? message)}. The upload link may have expired. Run the command again.`,
+			);
+		}
+
+		const answer = await readText(response).catch(() => "");
+		const status = response.statusCode ?? 0;
+		if (status < 200 || status >= 300) {
+			req.destroy();
+			throw new ElnoraError(`Storage upload PUT failed (HTTP ${status}): ${scrub(answer).slice(0, 300)}`, {
 				code: "UPLOAD_PUT_FAILED",
 			});
 		}

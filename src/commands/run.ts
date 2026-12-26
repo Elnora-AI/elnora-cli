@@ -99,7 +99,7 @@ export interface CollectWorkdirOptions {
 export interface DownloadOutputsOptions {
 	/** The task had runs before this one, so a listed file may have been deleted on purpose. */
 	continuesTask?: boolean;
-	/** The agent's saved replies of this run. Their sources name the files that it made. */
+	/** The agent's saved replies of this run, newest first. Their sources name the files that it made. */
 	replies?: Record<string, unknown>[];
 	/** The list that gets each saved file, so that the trace of an interrupted run has it. */
 	downloaded?: DownloadedArtifact[];
@@ -629,18 +629,21 @@ export async function downloadTaskOutputs(
 		? [...taskDetail.fileReferences]
 		: [];
 	// A file that the agent saved to the workspace is not in the task's own file list, only in its replies' sources.
+	const sources = (opts?.replies ?? []).flatMap(
+		(reply) => (metadataOf(reply).sources ?? []) as Record<string, unknown>[],
+	);
+	// A later reply that only read the file does not mark it.
+	const createdIds = new Set(sources.filter((source) => source?.created === true).map(({ fileId }) => String(fileId)));
 	const checkedIds = new Set(seenIds);
-	for (const { sources } of (opts?.replies ?? []).map(metadataOf)) {
-		for (const source of (Array.isArray(sources) ? sources : []) as Record<string, unknown>[]) {
-			const fid = String(source?.fileId ?? "");
-			if (!fid || checkedIds.has(fid)) continue;
-			checkedIds.add(fid);
-			await attempt(fid, source.title, async () => {
-				if (source.created === true || (await isWrittenByTask(client, fid, taskId))) {
-					fileRefs.push({ fileId: fid, fileName: source.title });
-				}
-			});
-		}
+	for (const source of sources) {
+		const fid = String(source?.fileId ?? "");
+		if (!fid || checkedIds.has(fid)) continue;
+		checkedIds.add(fid);
+		await attempt(fid, source.title, async () => {
+			if (createdIds.has(fid) || (await isWrittenByTask(client, fid, taskId))) {
+				fileRefs.push({ fileId: fid, fileName: source.title });
+			}
+		});
 	}
 	for (const ref of fileRefs) {
 		const refType = String(ref.referenceType ?? "").toLowerCase();
@@ -1117,7 +1120,8 @@ export function addRunCommand(program: Command): void {
 						uploaded,
 						{
 							continuesTask: Boolean(opts.task),
-							replies: [...repliesAfter(messages, afterSeq).reverse(), finalMessage],
+							// Newest first: when two files have the same name, the last one that was saved keeps it.
+							replies: [finalMessage, ...repliesAfter(messages, afterSeq)],
 							downloaded,
 						},
 					).catch((err) => ({

@@ -170,6 +170,9 @@ const SCRUB_BASIC_AUTH_RE = /\bBasic\s+([A-Za-z0-9+/=]{8,})(?![A-Za-z0-9+/=])/gi
 const SCRUB_JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 const SCRUB_KNOWN_SECRET_RE =
 	/(?<![A-Za-z0-9_-])(?:elnora_(?:live|test|dev|pair|rt)_[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|x(?:app|ox[bpears])-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![A-Za-z0-9_-])/g;
+/** Keys made of a fixed prefix and hex digits or a uuid. Without this list they look like `batch-<uuid>`, an id. */
+const SCRUB_HEX_KEY_RE =
+	/(?<![A-Za-z0-9_-])(?:(?:e2b|sbp|sntry[a-z]|do[opr]_v1|pul|rubygems|shippo_(?:live|test)|sgp(?:_(?:[0-9a-f]{16}|local))?)[_-][0-9a-f]{40,64}|lsv2_[a-z]{2}_[0-9a-f]{32}_[0-9a-f]{10}|PMAK-[0-9a-f]{24}-[0-9a-f]{34}|(?:pat-(?:na|eu|ap)\d|HRKU)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![A-Za-z0-9_-])/gi;
 const SCRUB_AWS_SECRET_RE = /(?<![A-Za-z0-9/+._-])[A-Za-z0-9/+]{39}[A-Za-z0-9/+=](?![A-Za-z0-9/+=_-]|\.[A-Za-z0-9])/g;
 // Also after a slash or a dot, where webhook links carry their key.
 const SCRUB_HIGH_ENTROPY_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{40,}(?![\w/\\-]|\.[A-Za-z0-9])/g;
@@ -673,7 +676,7 @@ function scrubKnownSecretsOnly(text: string, options?: ScrubOptions): string {
 	if (result.includes("eyJ")) {
 		result = result.replace(SCRUB_JWT_RE, "[REDACTED]");
 	}
-	result = result.replace(SCRUB_KNOWN_SECRET_RE, "[REDACTED]");
+	result = result.replace(SCRUB_KNOWN_SECRET_RE, "[REDACTED]").replace(SCRUB_HEX_KEY_RE, "[REDACTED]");
 	if (options?.redactEmails && result.includes("@")) {
 		result = result.replace(SCRUB_EMAIL_RE, "[REDACTED]");
 	}

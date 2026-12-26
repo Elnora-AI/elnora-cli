@@ -677,6 +677,30 @@ describe("elnora run", () => {
 			expect(exitCode).toBe(0);
 		});
 
+		test("a file that was saved again under the same name keeps the name, and the older one gets a number", async () => {
+			const reply = (sequence: number, sources: object[], more = {}) =>
+				saved("Done.", { status: "completed", sources, ...more }, sequence).items[0];
+			const draft = { title: "results.csv", fileId: "f1", created: true };
+			const plate = { title: "plate.csv", fileId: "f3" };
+			const interim = reply(2, [draft, { ...plate, created: true }], { background_jobs: 1 });
+			// The last reply only read plate.csv, so it does not mark it as created.
+			const last = reply(3, [plate, { title: "results.csv", fileId: "f2", created: true }]);
+			fakePlatform({
+				...base,
+				[MESSAGES]: inOrder({ items: [interim] }, { items: [last, interim] }),
+				[TASK]: { fileReferences: [] },
+				"GET /files/f1/download": () => new Response("draft"),
+				"GET /files/f2/download": () => new Response("final"),
+				"GET /files/f3": { headVersion: { sourceTaskId: null } },
+				"GET /files/f3/download": () => new Response("a,b"),
+			});
+			const { exitCode } = await run(["--json", "--download-outputs", outDir]);
+			expect(readdirSync(outDir).sort()).toEqual(["plate.csv", "results-2.csv", "results.csv"]);
+			expect(readFileSync(join(outDir, "results.csv"), "utf8")).toBe("final");
+			expect(readFileSync(join(outDir, "results-2.csv"), "utf8")).toBe("draft");
+			expect(exitCode).toBe(0);
+		});
+
 		test.each([
 			["file list", { [TASK]: status(500) }],
 			["attachment list", { [TASK]: { fileReferences: [] }, [ATTACHMENTS]: status(500) }],

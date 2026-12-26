@@ -459,6 +459,28 @@ describe("Credential scrubbing", () => {
 		}
 	});
 
+	test("hides a key that is a prefix and hex digits or a uuid, in an error and in an answer", () => {
+		const hex = (length: number) => "3f9a1c7e5b2d8064".repeat(4).slice(0, length);
+		const uuid = [hex(8), hex(4), hex(4), hex(4), hex(12)].join("-");
+		for (const key of [
+			["e2b", hex(40)].join("_"),
+			["lsv2_pt", hex(32), hex(10)].join("_"),
+			["dop_v1", hex(64)].join("_"),
+			["sbp", hex(40)].join("_"),
+			["sntryu", hex(64)].join("_"),
+			["pul", hex(40)].join("-"),
+			["rubygems", hex(48)].join("_"),
+			["shippo_live", hex(40)].join("_"),
+			["sgp", hex(16), hex(40)].join("_"),
+			["PMAK", hex(24), hex(34)].join("-"),
+			["pat-na1", uuid].join("-"),
+			["HRKU", uuid].join("-"),
+		]) {
+			expect(scrub(`invalid API key ${key}.`), key).toBe("invalid API key [REDACTED].");
+			expect(scrub(`found ${key} here`, { isContent: true }), key).toBe("found [REDACTED] here");
+		}
+	});
+
 	test("hides credentials in headers, signed links, cut keys and bare values", () => {
 		const awsSecret = [["wJalr", "XUtnFEMI"].join(""), "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
 		const cases: [string, string][] = [

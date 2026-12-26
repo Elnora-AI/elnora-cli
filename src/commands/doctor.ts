@@ -318,11 +318,12 @@ async function checkMcpReachable(): Promise<CheckResult> {
 	try {
 		const res = await fetch(MCP_URL, {
 			method: "HEAD",
+			redirect: "manual",
 			signal: AbortSignal.timeout(5000),
 		});
 		const ms = Date.now() - start;
-		// 401 is expected (not authenticated) — means server is up. Any 2xx-4xx is "server up".
-		if (res.status < 500) {
+		// 401 is expected (not authenticated) — means server is up. A redirect leads to another page, such as a login.
+		if (res.status < 500 && !(res.status >= 300 && res.status < 400)) {
 			return { status: "pass", msg: `Server reachable       ${mcpHost} (${res.status}, ${ms}ms)` };
 		}
 		return { status: "fail", msg: `Server unreachable     ${mcpHost} (HTTP ${res.status})` };

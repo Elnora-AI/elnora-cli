@@ -373,14 +373,14 @@ describe("elnora doctor", () => {
 		capture.restore();
 	});
 
-	test("fails MCP check on 500", async () => {
-		installFetchMock({ "mcp.elnora.ai": { status: 503 } });
+	test.each([302, 503])("fails MCP check on %i", async (status) => {
+		installFetchMock({ "mcp.elnora.ai": { status } });
 		const capture = captureStderr();
 		const program = new Command();
 		addDoctorCommand(program);
 		await program.parseAsync(["node", "elnora", "doctor"]);
 		const output = capture.getOutput();
-		expect(output).toMatch(/✗[^\n]*Server unreachable.*503/);
+		expect(output).toMatch(new RegExp(`✗[^\\n]*Server unreachable.*${status}`));
 		capture.restore();
 	});
 

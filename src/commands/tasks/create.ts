@@ -1,14 +1,14 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { ElnoraError, sanitizeErrorMessage } from "../../lib/errors.js";
 import type { OutputFormat } from "../../lib/output.js";
-import { pollForResponse, timeoutError } from "../../lib/poll.js";
+import { pollForResponse } from "../../lib/poll.js";
 import { resolveApiKey } from "../../lib/profiles.js";
 import { outcomeOf, reportOutcome } from "../../lib/run-outcome.js";
-import { collectStreamResponse, resolveStreamAiServerUrl } from "../../lib/stream.js";
+import { resolveStreamAiServerUrl } from "../../lib/stream.js";
 import { streamReply } from "../../lib/stream-reply.js";
 import { parseFileRefs } from "../_shared/lists.js";
 import { rethrowSendError } from "../_shared/lost-send.js";
+import { waitForMcpReply } from "../_shared/mcp-reply.js";
 
 const inputSchema = z.object({
 	title: z.string().max(100).optional().describe("Task title"),
@@ -66,27 +66,8 @@ export const tasksCreate: ElnoraCommand<Input> = {
 			return result;
 		}
 
-		const deadline = Date.now() + timeoutMs;
 		if (ctx.mode === "mcp") {
-			if (input.stream && ctx.mcpApiKey) {
-				try {
-					const content = await collectStreamResponse(taskId, ctx.mcpApiKey, {
-						timeoutMs,
-						apiBaseUrl: ctx.client.baseUrl,
-						signal: ctx.signal,
-					});
-					if (content.trim().length > 0) {
-						return { ...result, response: content };
-					}
-				} catch (err) {
-					if (ctx.signal?.aborted) throw err;
-					if (err instanceof ElnoraError && err.code === "RESPONSE_TIMEOUT") throw timeoutError(taskId, timeoutMs);
-					process.stderr.write(`Stream failed (${sanitizeErrorMessage(err)}), polling fallback.\n`);
-				}
-			}
-			const remainingMs = deadline - Date.now();
-			if (remainingMs <= 0) throw timeoutError(taskId, timeoutMs);
-			return pollForResponse(ctx.client, taskId, sequence, { timeoutMs: remainingMs, signal: ctx.signal });
+			return waitForMcpReply(ctx, { taskId, sequence, timeoutMs, stream: input.stream, sent: result });
 		}
 
 		if (input.stream) {

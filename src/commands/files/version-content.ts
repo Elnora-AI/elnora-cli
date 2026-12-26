@@ -15,7 +15,12 @@ export const filesVersionContent: ElnoraCommand<Input> = {
 	description: "Get the raw content of a specific file version",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/{id}/versions/{vid}/content" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("file_version_content", {

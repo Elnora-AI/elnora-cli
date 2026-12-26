@@ -14,7 +14,12 @@ export const healthCheck: ElnoraCommand<z.infer<typeof healthInput>, z.infer<typ
 	description: "Check Elnora API health status",
 	inputSchema: healthInput,
 	outputSchema: healthOutput,
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: [],
+		apiRoute: { method: "GET", path: "/health" },
+	},
 
 	async execute(_input, _ctx) {
 		// Health endpoint lives at /health, outside the /api/v1 prefix.

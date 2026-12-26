@@ -12,7 +12,12 @@ export const keysGetPolicy: ElnoraCommand<Input> = {
 	description: "Get the API key creation policy",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["api-keys:read"],
+		apiRoute: { method: "GET", path: "/api-keys/policy" },
+	},
 
 	async execute(_input, ctx) {
 		return ctx.client.get("api_key_policy");

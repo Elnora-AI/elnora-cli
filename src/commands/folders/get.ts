@@ -14,7 +14,12 @@ export const foldersGet: ElnoraCommand<Input> = {
 	description: "Get a Knowledge Base folder's details and breadcrumb path",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/folders/{id}" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("folder", {

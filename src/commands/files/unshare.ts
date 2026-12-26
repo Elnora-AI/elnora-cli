@@ -15,7 +15,12 @@ export const filesUnshare: ElnoraCommand<Input> = {
 	description: "Revoke a file share by its ACE id",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true, idempotentHint: true },
+	annotations: {
+		destructiveHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "DELETE", path: "/files/{id}/share/{aceId}" },
+	},
 
 	async execute(input, ctx) {
 		await ctx.client.del("file_share_ace", {

@@ -20,7 +20,13 @@ export const tasksList: ElnoraCommand<Input> = {
 	description: "List tasks in your active organization, optionally filtered by lifecycle status or task IDs",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: ["tasks:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:read"],
+		apiRoute: { method: "GET", path: "/tasks" },
+		sensitiveParams: ["ids"],
+	},
 
 	async execute(input, ctx) {
 		const queryParams: Record<string, string | number | undefined> = {

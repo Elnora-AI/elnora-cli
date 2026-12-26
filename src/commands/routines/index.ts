@@ -21,7 +21,17 @@ export const routinesList: ElnoraCommand<z.infer<typeof listInputSchema>> = {
 	description: "List your routines in the active organization",
 	inputSchema: listInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["routines:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["routines:read"],
+		mcpGroup: {
+			tool: "elnora_routines",
+			action: "list",
+			description:
+				"Manage scheduled and command routines. Actions: list, get, versions, orgList (routines:read); create, update, delete, runNow, orgSetEnabled, takeOver (routines:write).",
+		},
+		apiRoute: { method: "GET", path: "/routines" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("routines", { queryParams: { page: input.page, pageSize: input.pageSize } });
@@ -42,7 +52,12 @@ export const routinesGet: ElnoraCommand<RoutineIdInput> = {
 	description: "Get one routine, including its schedule and latest run state",
 	inputSchema: routineIdInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["routines:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["routines:read"],
+		mcpGroup: { tool: "elnora_routines", action: "get" },
+		apiRoute: { method: "GET", path: "/routines/{id}" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("routine", { pathParams: { id: input.routineId } });
@@ -68,7 +83,12 @@ export const routinesCreate: ElnoraCommand<z.infer<typeof createInputSchema>> = 
 	stdinField: "instructions",
 	inputSchema: createInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["routines:write"] },
+	annotations: {
+		mcpScopes: ["routines:write"],
+		mcpGroup: { tool: "elnora_routines", action: "create" },
+		apiRoute: { method: "POST", path: "/routines" },
+		sensitiveParams: ["instructions", "commandHint"],
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.post("routines", {
@@ -103,7 +123,12 @@ export const routinesUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = 
 	stdinField: "instructions",
 	inputSchema: updateInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["routines:write"] },
+	annotations: {
+		mcpScopes: ["routines:write"],
+		mcpGroup: { tool: "elnora_routines", action: "update" },
+		apiRoute: { method: "PATCH", path: "/routines/{id}" },
+		sensitiveParams: ["instructions", "commandHint"],
+	},
 
 	async execute(input, ctx) {
 		const { routineId, ...fields } = input;
@@ -122,7 +147,12 @@ export const routinesDelete: ElnoraCommand<RoutineIdInput> = {
 	description: "Delete a routine while keeping its past runs",
 	inputSchema: routineIdInputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true, mcpScopes: ["routines:write"] },
+	annotations: {
+		destructiveHint: true,
+		mcpScopes: ["routines:write"],
+		mcpGroup: { tool: "elnora_routines", action: "delete" },
+		apiRoute: { method: "DELETE", path: "/routines/{id}" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.del("routine", { pathParams: { id: input.routineId } });
@@ -137,7 +167,11 @@ export const routinesRunNow: ElnoraCommand<RoutineIdInput> = {
 	description: "Start a routine run immediately",
 	inputSchema: routineIdInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["routines:write"] },
+	annotations: {
+		mcpScopes: ["routines:write"],
+		mcpGroup: { tool: "elnora_routines", action: "runNow" },
+		apiRoute: { method: "POST", path: "/routines/{id}/run-now" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.post("routine_run_now", undefined, { pathParams: { id: input.routineId } });
@@ -157,7 +191,12 @@ export const routinesVersions: ElnoraCommand<z.infer<typeof versionsInputSchema>
 	description: "Read a routine version and its checks",
 	inputSchema: versionsInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["routines:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["routines:read"],
+		mcpGroup: { tool: "elnora_routines", action: "versions" },
+		apiRoute: { method: "GET", path: "/routines/{id}/versions" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("routine_versions", {
@@ -177,7 +216,12 @@ export const routinesOrgList: ElnoraCommand<z.infer<typeof orgListInputSchema>> 
 	description: "List every routine in the active organization (Owner or Admin only)",
 	inputSchema: orgListInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["routines:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["routines:read"],
+		mcpGroup: { tool: "elnora_routines", action: "orgList" },
+		apiRoute: { method: "GET", path: "/routines/organization" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("routines_org", { queryParams: { page: input.page, pageSize: input.pageSize } });
@@ -196,7 +240,11 @@ export const routinesOrgSetEnabled: ElnoraCommand<z.infer<typeof orgSetEnabledIn
 	description: "Enable or disable every routine in the active organization (Owner or Admin only)",
 	inputSchema: orgSetEnabledInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["routines:write"] },
+	annotations: {
+		mcpScopes: ["routines:write"],
+		mcpGroup: { tool: "elnora_routines", action: "orgSetEnabled" },
+		apiRoute: { method: "PUT", path: "/routines/organization" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.put("routines_org", { enabled: input.enabled });
@@ -211,7 +259,11 @@ export const routinesTakeOver: ElnoraCommand<RoutineIdInput> = {
 	description: "Take over a routine whose owner left the organization (Owner or Admin only)",
 	inputSchema: routineIdInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["routines:write"] },
+	annotations: {
+		mcpScopes: ["routines:write"],
+		mcpGroup: { tool: "elnora_routines", action: "takeOver" },
+		apiRoute: { method: "POST", path: "/routines/{id}/take-over" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.post("routine_take_over", undefined, { pathParams: { id: input.routineId } });

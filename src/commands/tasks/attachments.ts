@@ -14,7 +14,12 @@ export const tasksAttachments: ElnoraCommand<Input> = {
 	description: "List the files attached to a task",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:read", "files:read"],
+		apiRoute: { method: "GET", path: "/tasks/{id}/attachments" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("task_attachments", { pathParams: { id: input.taskId } });

@@ -16,6 +16,11 @@ export const libraryRenameFolder: ElnoraCommand<Input> = {
 	description: "Rename a folder in the organization library",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "PUT", path: "/organizations/{orgId}/library/folders/{id}" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.put(

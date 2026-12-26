@@ -14,7 +14,12 @@ export const accountGet: ElnoraCommand<Input> = {
 	description: "Get account details for a user",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["account:read"],
+		apiRoute: { method: "GET", path: "/account/user/{id}" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("account_user", {

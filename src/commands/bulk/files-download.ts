@@ -64,7 +64,13 @@ export const bulkFilesDownload: ElnoraCommand<Input> = {
 	description: "Download many files with bounded concurrency, collision-safe local filenames, and SHA-256 verification",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:read"] },
+	annotations: {
+		usesLocalFilesystem: true,
+		hostedMcpExcluded: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/{id}/download" },
+		sensitiveParams: ["fileIds"],
+	},
 
 	async execute(input, ctx) {
 		const fileIds = parseCsvIds(input.fileIds, "file-ids");

@@ -14,6 +14,7 @@ export const reviewApprove: ElnoraCommand<Input> = {
 	description: "Approve a Knowledge Base review item, applying its proposed change",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: { mcpScopes: ["files:write"], apiRoute: { method: "POST", path: "/kb-review-items/{id}/approve" } },
 
 	async execute(input, ctx) {
 		return ctx.client.post("kb_review_approve", {}, { pathParams: { id: input.itemId } });

@@ -15,7 +15,12 @@ export const tasksAttachmentContent: ElnoraCommand<Input> = {
 	description: "Get the content of a task attachment",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:read", "files:read"],
+		apiRoute: { method: "GET", path: "/tasks/{id}/attachments/{aid}/content" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("task_attachment_content", {

@@ -68,8 +68,25 @@ async function fetchCsv(
 	};
 }
 
-const usageRead = { readOnlyHint: true, mcpScopes: ["usage:read"] };
-const usageWrite = { mcpScopes: ["usage:write"] };
+const usageRead = (action: string, path: string, extra?: Partial<NonNullable<ElnoraCommand["annotations"]>>) => ({
+	readOnlyHint: true,
+	mcpScopes: ["usage:read"] as const,
+	mcpGroup: { tool: "elnora_credits_usage", action },
+	apiRoute: { method: "GET" as const, path },
+	...extra,
+});
+const usageWrite = (
+	action: string,
+	method: "POST" | "PUT" | "DELETE",
+	path: string,
+	extra?: Partial<NonNullable<ElnoraCommand["annotations"]>>,
+) => ({
+	mcpScopes: ["usage:write"] as const,
+	mcpGroup: { tool: "elnora_credits_usage", action },
+	apiRoute: { method, path },
+	...extra,
+});
+const USAGE_CSV_MAX_CHARS = 8 * 1024 * 1024;
 
 const windowShape = {
 	from: z.string().optional().describe("UTC window start (inclusive, ISO date or date-time)"),
@@ -118,7 +135,7 @@ export const usageSummary: ElnoraCommand<z.infer<typeof summaryInputSchema>> = {
 	description: "Summarize organization credit usage by group and time bucket",
 	inputSchema: summaryInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("summary", "/usage/summary"),
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_summary", {
@@ -141,7 +158,7 @@ export const usageEvents: ElnoraCommand<z.infer<typeof eventsInputSchema>> = {
 	description: "List raw organization usage events, newest first",
 	inputSchema: eventsInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("events", "/usage/events"),
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_events", {
@@ -163,7 +180,7 @@ export const usageEventsCsv: ElnoraCommand<z.infer<typeof eventsCsvInputSchema>>
 	description: "Export raw organization usage events as CSV",
 	inputSchema: eventsCsvInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("eventsCsv", "/usage/events.csv", { maxOutputChars: USAGE_CSV_MAX_CHARS }),
 
 	async execute(input, ctx) {
 		return fetchCsv(ctx, "usage_events_csv", { from: input.from, to: input.to }, input.outputFile);
@@ -180,7 +197,7 @@ export const usageQuery: ElnoraCommand<z.infer<typeof queryInputSchema>> = {
 	description: "Query grouped organization usage totals, series, and breakdowns",
 	inputSchema: queryInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("query", "/usage/query"),
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_query", { queryParams: usageFilterParams(input) });
@@ -200,7 +217,7 @@ export const usageQueryCsv: ElnoraCommand<z.infer<typeof queryCsvInputSchema>> =
 	description: "Export the grouped organization usage breakdown as CSV",
 	inputSchema: queryCsvInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("queryCsv", "/usage/query.csv", { maxOutputChars: USAGE_CSV_MAX_CHARS }),
 
 	async execute(input, ctx) {
 		return fetchCsv(ctx, "usage_query_csv", usageFilterParams(input), input.outputFile);
@@ -221,7 +238,7 @@ export const usageActivity: ElnoraCommand<z.infer<typeof activityInputSchema>> =
 	description: "List filtered organization usage activity rows, newest first",
 	inputSchema: activityInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("activity", "/usage/activity"),
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_activity", {
@@ -243,7 +260,7 @@ export const usageActivityCsv: ElnoraCommand<z.infer<typeof activityCsvInputSche
 	description: "Export filtered organization usage activity rows as CSV",
 	inputSchema: activityCsvInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("activityCsv", "/usage/activity.csv", { maxOutputChars: USAGE_CSV_MAX_CHARS }),
 
 	async execute(input, ctx) {
 		return fetchCsv(ctx, "usage_activity_csv", usageFilterParams(input), input.outputFile);
@@ -264,7 +281,7 @@ export const usageActivityRow: ElnoraCommand<RowInput> = {
 	description: "Read one organization usage activity row in detail",
 	inputSchema: rowInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("activityRow", "/usage/activity/{id}"),
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_activity_row", { pathParams: { id: input.rowId } });
@@ -279,7 +296,7 @@ export const usageMeQuery: ElnoraCommand<z.infer<typeof queryInputSchema>> = {
 	description: "Query grouped usage totals and breakdowns for the current caller",
 	inputSchema: queryInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("myQuery", "/usage/me/query"),
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_me_query", { queryParams: usageFilterParams(input) });
@@ -294,7 +311,7 @@ export const usageMeQueryCsv: ElnoraCommand<z.infer<typeof queryCsvInputSchema>>
 	description: "Export the current caller's grouped usage breakdown as CSV",
 	inputSchema: queryCsvInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("myQueryCsv", "/usage/me/query.csv", { maxOutputChars: USAGE_CSV_MAX_CHARS }),
 
 	async execute(input, ctx) {
 		return fetchCsv(ctx, "usage_me_query_csv", usageFilterParams(input), input.outputFile);
@@ -309,7 +326,7 @@ export const usageMeActivity: ElnoraCommand<z.infer<typeof activityInputSchema>>
 	description: "List filtered usage activity rows for the current caller, newest first",
 	inputSchema: activityInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("myActivity", "/usage/me/activity"),
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_me_activity", {
@@ -326,7 +343,7 @@ export const usageMeActivityCsv: ElnoraCommand<z.infer<typeof activityCsvInputSc
 	description: "Export the current caller's filtered usage activity rows as CSV",
 	inputSchema: activityCsvInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("myActivityCsv", "/usage/me/activity.csv", { maxOutputChars: USAGE_CSV_MAX_CHARS }),
 
 	async execute(input, ctx) {
 		return fetchCsv(ctx, "usage_me_activity_csv", usageFilterParams(input), input.outputFile);
@@ -341,7 +358,7 @@ export const usageMeActivityRow: ElnoraCommand<RowInput> = {
 	description: "Read one usage activity row belonging to the current caller",
 	inputSchema: rowInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("myActivityRow", "/usage/me/activity/{id}"),
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_me_activity_row", { pathParams: { id: input.rowId } });
@@ -358,7 +375,7 @@ export const usageMoney: ElnoraCommand<z.infer<typeof emptyInputSchema>> = {
 	description: "Read the organization credit money story: loaded, used, left, expired, and pace",
 	inputSchema: emptyInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("money", "/usage/money"),
 
 	async execute(_input, ctx) {
 		return ctx.client.get("usage_money");
@@ -373,7 +390,7 @@ export const usageViews: ElnoraCommand<z.infer<typeof emptyInputSchema>> = {
 	description: "List personal and shared saved usage views",
 	inputSchema: emptyInputSchema,
 	outputSchema: z.any(),
-	annotations: usageRead,
+	annotations: usageRead("views", "/usage/views"),
 
 	async execute(_input, ctx) {
 		return ctx.client.get("usage_views");
@@ -395,7 +412,7 @@ export const usageCreateView: ElnoraCommand<z.infer<typeof createViewInputSchema
 	description: "Save a usage view, personally or shared with the organization",
 	inputSchema: createViewInputSchema,
 	outputSchema: z.any(),
-	annotations: usageWrite,
+	annotations: usageWrite("createView", "POST", "/usage/views", { sensitiveParams: ["queryJson"] }),
 
 	async execute(input, ctx) {
 		return ctx.client.post("usage_views", {
@@ -423,7 +440,7 @@ export const usageUpdateView: ElnoraCommand<z.infer<typeof updateViewInputSchema
 	description: "Update a saved usage view's name, query, sharing, or position",
 	inputSchema: updateViewInputSchema,
 	outputSchema: z.any(),
-	annotations: usageWrite,
+	annotations: usageWrite("updateView", "PUT", "/usage/views/{id}", { sensitiveParams: ["queryJson"] }),
 
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = {};
@@ -450,7 +467,7 @@ export const usageDeleteView: ElnoraCommand<z.infer<typeof deleteViewInputSchema
 	description: "Delete a saved usage view",
 	inputSchema: deleteViewInputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true, mcpScopes: ["usage:write"] },
+	annotations: usageWrite("deleteView", "DELETE", "/usage/views/{id}", { destructiveHint: true }),
 
 	async execute(input, ctx) {
 		return ctx.client.del("usage_view", { pathParams: { id: input.viewId } });

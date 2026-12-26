@@ -17,6 +17,7 @@ export const filesCreate: ElnoraCommand<Input> = {
 	description: "Create a new file",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: { mcpScopes: ["files:write"], apiRoute: { method: "POST", path: "/files" } },
 
 	async execute(input, ctx) {
 		return ctx.client.post("files", {

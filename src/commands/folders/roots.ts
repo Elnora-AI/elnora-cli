@@ -12,7 +12,12 @@ export const foldersRoots: ElnoraCommand<Input> = {
 	description: "List the top-level Knowledge Base folders you can access",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/folders/roots" },
+	},
 
 	async execute(_input, ctx) {
 		return ctx.client.get("folder_roots");

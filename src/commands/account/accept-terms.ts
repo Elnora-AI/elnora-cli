@@ -14,6 +14,7 @@ export const accountAcceptTerms: ElnoraCommand<Input> = {
 	description: "Accept a user agreement / terms of service",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: { mcpScopes: ["account:write"], apiRoute: { method: "POST", path: "/userAgreement/userAgreement" } },
 
 	async execute(input, ctx) {
 		return ctx.client.post("user_agreement", {

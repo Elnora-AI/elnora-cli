@@ -15,6 +15,7 @@ export const filesFork: ElnoraCommand<Input> = {
 	description: "Fork a file to another project",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: { mcpScopes: ["files:write"], apiRoute: { method: "POST", path: "/files/{id}/fork" } },
 
 	async execute(input, ctx) {
 		return ctx.client.post(

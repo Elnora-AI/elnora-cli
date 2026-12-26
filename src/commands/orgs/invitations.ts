@@ -14,7 +14,12 @@ export const orgsInvitations: ElnoraCommand<Input> = {
 	description: "List pending invitations for an organization",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["orgs:read"],
+		apiRoute: { method: "GET", path: "/organizations/{orgId}/invitations" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("org_invitations", {

@@ -21,7 +21,7 @@ export const foldersCreate: ElnoraCommand<Input> = {
 	description: "Create a Knowledge Base folder inside a parent folder (--parent-id required for KB folders).",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["files:write"] },
+	annotations: { mcpScopes: ["files:write"], apiRoute: { method: "POST", path: "/folders" } },
 
 	async execute(input, ctx) {
 		if (input.project) {

@@ -14,7 +14,12 @@ export const filesShares: ElnoraCommand<Input> = {
 	description: "List the current shares on a file",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/{id}/shares" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("file_shares", { pathParams: { id: input.fileId } });

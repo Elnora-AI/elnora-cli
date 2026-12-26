@@ -9,6 +9,7 @@ import type { CommandRegistry } from "../core/registry.js";
 import { ElnoraApiClient } from "../lib/client.js";
 import { VERSION } from "../lib/config.js";
 import { formatErrorPayload } from "../lib/errors.js";
+import { normalizeScopes } from "../registry/scopes.js";
 
 export interface McpRequestContext {
 	apiKey?: string;
@@ -19,80 +20,18 @@ export interface McpRequestContext {
 }
 
 /**
- * Canonical fallback scope map for legacy CLI commands that predate
- * `annotations.mcpScopes`. Any non-health command missing from both
- * `annotations.mcpScopes` and this table fails CLOSED.
+ * Resolve required OAuth/API-key scopes directly from `command.annotations.mcpScopes`
+ * plus canonical conditional scope rules. Fails CLOSED (`null`) for any command missing
+ * explicit `annotations.mcpScopes`.
  */
-const LEGACY_COMMAND_SCOPES: Record<string, readonly string[]> = {
-	"tasks.messages": ["messages:read"],
-	"tasks.update": ["tasks:write"],
-	"tasks.archive": ["tasks:write"],
-	"tasks.unarchive": ["tasks:write"],
-	"tasks.attachments": ["tasks:read"],
-	"tasks.attachmentContent": ["tasks:read", "files:read"],
-	"files.get": ["files:read"],
-	"files.content": ["files:read"],
-	"files.create": ["files:write"],
-	"files.update": ["files:write"],
-	"files.archive": ["files:write"],
-	"files.versions": ["files:read"],
-	"files.versionContent": ["files:read"],
-	"files.createVersion": ["files:write"],
-	"files.promote": ["files:write"],
-	"files.fork": ["files:write"],
-	"files.commit": ["files:write"],
-	"files.searchContent": ["files:read"],
-	"files.move": ["files:write"],
-	"files.share": ["files:write"],
-	"files.unshare": ["files:write"],
-	"files.shares": ["files:read"],
-	"files.formats": ["files:read"],
-	"folders.roots": ["files:read"],
-	"folders.children": ["files:read"],
-	"folders.get": ["files:read"],
-	"folders.files": ["files:read"],
-	"folders.rename": ["files:write"],
-	"folders.move": ["files:write"],
-	"folders.delete": ["files:write"],
-	"folders.share": ["files:write"],
-	"folders.unshare": ["files:write"],
-	"folders.shares": ["files:read"],
-	"review.list": ["files:read"],
-	"review.approve": ["files:write"],
-	"review.reject": ["files:write"],
-	"library.files": ["files:read"],
-	"library.folders": ["files:read"],
-	"library.createFolder": ["files:write"],
-	"library.renameFolder": ["files:write"],
-	"library.deleteFolder": ["files:write"],
-	"orgs.list": [],
-	"orgs.get": ["orgs:read"],
-	"orgs.update": ["orgs:write"],
-	"orgs.members": ["orgs:read"],
-	"orgs.billing": ["orgs:read"],
-	"orgs.setDefault": ["orgs:write"],
-	"orgs.invitations": ["orgs:read"],
-	"orgs.invitationInfo": [],
-	"orgs.files": ["files:read"],
-	"orgs.directory": ["orgs:read"],
-	"orgs.setAutotidy": ["orgs:write"],
-	"account.get": ["account:read"],
-	"account.update": ["account:write"],
-	"account.agreements": ["account:read"],
-	"account.acceptTerms": ["account:write"],
-	"api-keys.list": ["api-keys:read"],
-	"api-keys.getPolicy": ["api-keys:read"],
-	"audit.list": ["audit:read"],
-	"feedback.submit": ["feedback:write"],
-};
-
 export function resolveCommandScopes(
 	command: { name: string; group: string; annotations?: { mcpScopes?: readonly string[] } },
 	params?: Record<string, unknown>,
 ): readonly string[] | null {
-	if (command.group === "health") return [];
-	const base = command.annotations?.mcpScopes ?? LEGACY_COMMAND_SCOPES[command.name] ?? null;
+	if (command.group === "health") return command.annotations?.mcpScopes ?? [];
+	const base = command.annotations?.mcpScopes ?? null;
 	if (!base) return null; // fail closed
+
 	// tasks.create with an initial message requires messages:write in addition to tasks:write,
 	// plus stream/wait read scopes when awaiting the response.
 	if (command.name === "tasks.create" && typeof params?.message === "string" && params.message.trim().length > 0) {
@@ -108,7 +47,7 @@ export function resolveCommandScopes(
 		if (params?.stream === true) return [...base, "tasks:read", "messages:read", "tasks:write"];
 		if (params?.wait === true) return [...base, "messages:read"];
 	}
-	if (command.name === "tasks.stopAgents" && params !== undefined && !params.agent) {
+	if (command.name === "tasks.stopAgents" && params !== undefined && !params.agent && !params.agentId) {
 		return [...base, "tasks:read", "messages:read"];
 	}
 	return base;
@@ -118,8 +57,8 @@ function hasRequiredScopes(required: readonly string[] | null, granted: readonly
 	if (required === null) return false; // fail closed for unmapped commands
 	if (required.length === 0) return true;
 	if (granted.includes("*")) return true;
-	const set = new Set(granted.map((s) => s.toLowerCase()));
-	return required.every((r) => set.has(r.toLowerCase()));
+	const normalized = new Set<string>(normalizeScopes(granted));
+	return required.every((r) => normalized.has(r.toLowerCase()));
 }
 
 export function createElnoraServer(
@@ -169,7 +108,8 @@ export function createElnoraServer(
 					const ctx = getContext();
 					const requiredScopes = resolveCommandScopes(command, params as Record<string, unknown>);
 					if (!hasRequiredScopes(requiredScopes, ctx.scopes)) {
-						const missing = (requiredScopes ?? ["<unmapped>"]).filter((s) => !ctx.scopes.includes(s));
+						const normalized = new Set<string>(normalizeScopes(ctx.scopes));
+						const missing = (requiredScopes ?? ["<unmapped>"]).filter((s) => !normalized.has(s.toLowerCase()));
 						return {
 							content: [
 								{

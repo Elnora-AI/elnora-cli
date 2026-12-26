@@ -15,7 +15,11 @@ export const orgsSetAutotidy: ElnoraCommand<Input> = {
 	description: "Enable or disable Knowledge Base auto-tidy for an organization",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["orgs:write"],
+		apiRoute: { method: "PATCH", path: "/organizations/{orgId}/kb-autotidy" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.patch("org_kb_autotidy", { enabled: input.enabled }, { pathParams: { orgId: input.orgId } });

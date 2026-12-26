@@ -52,7 +52,13 @@ export const bulkTasksArchive = taskBulkCommand(
 		await ctx.client.del("task", { pathParams: { id: taskId } });
 		return { taskId, archived: true };
 	},
-	{ destructiveHint: true, mcpScopes: ["tasks:write"] },
+	{
+		destructiveHint: true,
+		mcpScopes: ["tasks:write"],
+		mcpGroup: { tool: "elnora_bulk", action: "tasksArchive" },
+		apiRoute: { method: "DELETE", path: "/tasks/{id}" },
+		sensitiveParams: ["ids"],
+	},
 );
 
 export const bulkTasksUnarchive = taskBulkCommand(
@@ -62,5 +68,10 @@ export const bulkTasksUnarchive = taskBulkCommand(
 		await ctx.client.post("task_unarchive", {}, { pathParams: { id: taskId } });
 		return { taskId, unarchived: true };
 	},
-	{ mcpScopes: ["tasks:write"] },
+	{
+		mcpScopes: ["tasks:write"],
+		mcpGroup: { tool: "elnora_bulk", action: "tasksUnarchive" },
+		apiRoute: { method: "POST", path: "/tasks/{id}/unarchive" },
+		sensitiveParams: ["ids"],
+	},
 );

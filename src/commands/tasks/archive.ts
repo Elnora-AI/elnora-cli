@@ -15,7 +15,12 @@ export const tasksArchive: ElnoraCommand<Input, Output> = {
 	description: "Archive (delete) a task",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true },
+	annotations: {
+		destructiveHint: true,
+		idempotentHint: true,
+		mcpScopes: ["tasks:write"],
+		apiRoute: { method: "DELETE", path: "/tasks/{id}" },
+	},
 
 	async execute(input, ctx) {
 		await ctx.client.del("task", {

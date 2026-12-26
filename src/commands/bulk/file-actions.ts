@@ -34,7 +34,12 @@ export const bulkFilesMove: ElnoraCommand<MoveInput> = {
 	description: "Move many files to one Knowledge Base folder with bounded concurrency and partial-failure reporting",
 	inputSchema: moveInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["files:write"] },
+	annotations: {
+		mcpScopes: ["files:write"],
+		mcpGroup: { tool: "elnora_bulk", action: "filesMove" },
+		apiRoute: { method: "PATCH", path: "/files/{id}/move" },
+		sensitiveParams: ["ids"],
+	},
 
 	async execute(input, ctx) {
 		return runBulk({
@@ -94,7 +99,13 @@ export const bulkFilesArchive = simpleFileBulkCommand(
 		await ctx.client.del("file", { pathParams: { id: fileId } });
 		return { fileId, archived: true };
 	},
-	{ destructiveHint: true, mcpScopes: ["files:write"] },
+	{
+		destructiveHint: true,
+		mcpScopes: ["files:write"],
+		mcpGroup: { tool: "elnora_bulk", action: "filesArchive" },
+		apiRoute: { method: "DELETE", path: "/files/{id}" },
+		sensitiveParams: ["ids"],
+	},
 );
 
 export const bulkFilesRestore = simpleFileBulkCommand(
@@ -104,7 +115,12 @@ export const bulkFilesRestore = simpleFileBulkCommand(
 		await ctx.client.post("file_restore", undefined, { pathParams: { id: fileId } });
 		return { fileId, restored: true };
 	},
-	{ mcpScopes: ["files:write"] },
+	{
+		mcpScopes: ["files:write"],
+		mcpGroup: { tool: "elnora_bulk", action: "filesRestore" },
+		apiRoute: { method: "POST", path: "/files/{id}/restore" },
+		sensitiveParams: ["ids"],
+	},
 );
 
 const copyInputSchema = z.object({
@@ -120,7 +136,12 @@ export const bulkFilesCopy: ElnoraCommand<z.infer<typeof copyInputSchema>> = {
 	description: "Copy many files into one Knowledge Base folder with bounded concurrency and partial-failure reporting",
 	inputSchema: copyInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["files:write"] },
+	annotations: {
+		mcpScopes: ["files:write"],
+		mcpGroup: { tool: "elnora_bulk", action: "filesCopy" },
+		apiRoute: { method: "POST", path: "/files/{id}/copy" },
+		sensitiveParams: ["ids"],
+	},
 
 	async execute(input, ctx) {
 		return runBulk({
@@ -157,7 +178,12 @@ export const bulkFilesShare: ElnoraCommand<z.infer<typeof shareInputSchema>> = {
 	description: "Share many files with one user or the whole organization with bounded concurrency",
 	inputSchema: shareInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["files:write"] },
+	annotations: {
+		mcpScopes: ["files:write"],
+		mcpGroup: { tool: "elnora_bulk", action: "filesShare" },
+		apiRoute: { method: "POST", path: "/files/{id}/share" },
+		sensitiveParams: ["ids"],
+	},
 
 	async execute(input, ctx) {
 		if (input.orgWide === (input.userId !== undefined)) {
@@ -255,7 +281,14 @@ export const bulkFilesUnshare: ElnoraCommand<z.infer<typeof unshareInputSchema>>
 	stdinField: "pairs",
 	inputSchema: unshareInputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true, idempotentHint: true, mcpScopes: ["files:write"] },
+	annotations: {
+		destructiveHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		mcpGroup: { tool: "elnora_bulk", action: "filesUnshare" },
+		apiRoute: { method: "DELETE", path: "/files/{id}/share/{aceId}" },
+		sensitiveParams: ["pairs"],
+	},
 
 	async execute(input, ctx) {
 		return runBulk({

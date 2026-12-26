@@ -14,7 +14,12 @@ export const filesContent: ElnoraCommand<Input> = {
 	description: "Get the raw content of a file",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/{id}/content" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("file_content", {

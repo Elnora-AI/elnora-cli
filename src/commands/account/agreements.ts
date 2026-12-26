@@ -12,7 +12,12 @@ export const accountAgreements: ElnoraCommand<Input> = {
 	description: "List user agreements",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["account:read"],
+		apiRoute: { method: "GET", path: "/userAgreement/userAgreements" },
+	},
 
 	async execute(_input, ctx) {
 		return ctx.client.get("user_agreements");

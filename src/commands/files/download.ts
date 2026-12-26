@@ -23,7 +23,13 @@ export const filesDownload: ElnoraCommand<Input> = {
 	description: "Binary-safe download of any file format (save with --output-file or return UTF-8/base64 + SHA-256)",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["files:read"] },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/files/{id}/download" },
+		maxOutputChars: 8 * 1024 * 1024,
+	},
 
 	async execute(input, ctx) {
 		const maxInlineMcpBytes = 2 * 1024 * 1024;

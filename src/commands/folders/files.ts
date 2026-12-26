@@ -16,7 +16,12 @@ export const foldersFiles: ElnoraCommand<Input> = {
 	description: "List files placed directly in a Knowledge Base folder",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/folders/{id}/files" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("folder_files", {

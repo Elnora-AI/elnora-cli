@@ -17,7 +17,13 @@ export const filesSearchContent: ElnoraCommand<Input> = {
 	description: "Search file content across projects",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/search/file-content" },
+		sensitiveParams: ["query"],
+	},
 
 	async execute(input, ctx) {
 		const queryParams: Record<string, string | number> = {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
+import { ENDPOINTS } from "../../lib/config.js";
 import { ValidationError } from "../../lib/errors.js";
 import type { OutputFormat } from "../../lib/output.js";
 
@@ -18,7 +19,17 @@ export const sourcesList: ElnoraCommand<z.infer<typeof listInputSchema>> = {
 	description: "List knowledge sources, provider connections, and sync status",
 	inputSchema: listInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["sources:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["sources:read"],
+		mcpGroup: {
+			tool: "elnora_sources",
+			action: "list",
+			description:
+				"Manage external Knowledge Sources (SharePoint, OneDrive, Google Drive sync). Actions: list, items (sources:read); create, update, sync, stop, recover, delete (sources:write).",
+		},
+		apiRoute: { method: "GET", path: "/knowledge-sources" },
+	},
 
 	async execute(_input, ctx) {
 		return ctx.client.get("sources");
@@ -40,7 +51,12 @@ export const sourcesItems: ElnoraCommand<z.infer<typeof itemsInputSchema>> = {
 	description: "List imported items for a knowledge source with pagination and optional status filtering",
 	inputSchema: itemsInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["sources:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["sources:read"],
+		mcpGroup: { tool: "elnora_sources", action: "items" },
+		apiRoute: { method: "GET", path: "/knowledge-sources/{id}/items" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("source_items", {
@@ -65,7 +81,12 @@ export const sourcesCreate: ElnoraCommand<z.infer<typeof createInputSchema>> = {
 	description: "Connect a provider folder or drive as a knowledge source and start its first sync",
 	inputSchema: createInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["sources:write"] },
+	annotations: {
+		mcpScopes: ["sources:write"],
+		mcpGroup: { tool: "elnora_sources", action: "create" },
+		apiRoute: { method: "POST", path: "/knowledge-sources" },
+		sensitiveParams: ["link"],
+	},
 
 	async execute(input, ctx) {
 		if (input.ownDrive === true && input.link) {
@@ -95,7 +116,11 @@ export const sourcesUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>> = {
 	description: "Enable or disable scheduled synchronization for a knowledge source",
 	inputSchema: updateInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["sources:write"] },
+	annotations: {
+		mcpScopes: ["sources:write"],
+		mcpGroup: { tool: "elnora_sources", action: "update" },
+		apiRoute: { method: "PATCH", path: "/knowledge-sources/{id}" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.patch("source", { enabled: input.enabled }, { pathParams: { id: input.sourceId } });
@@ -112,6 +137,7 @@ type SourceOnlyInput = z.infer<typeof sourceOnlyInputSchema>;
 
 function sourceAction(
 	name: string,
+	action: string,
 	description: string,
 	endpoint: string,
 	method: "post" | "delete",
@@ -123,7 +149,11 @@ function sourceAction(
 		description,
 		inputSchema: sourceOnlyInputSchema,
 		outputSchema: z.any(),
-		annotations,
+		annotations: {
+			...annotations,
+			mcpGroup: { tool: "elnora_sources", action },
+			apiRoute: { method: method === "post" ? "POST" : "DELETE", path: ENDPOINTS[endpoint] },
+		},
 
 		async execute(input, ctx) {
 			const opts = { pathParams: { id: input.sourceId } };
@@ -136,6 +166,7 @@ function sourceAction(
 
 export const sourcesSync = sourceAction(
 	"sources.sync",
+	"sync",
 	"Start a manual synchronization run for a knowledge source",
 	"source_sync",
 	"post",
@@ -144,6 +175,7 @@ export const sourcesSync = sourceAction(
 
 export const sourcesStop = sourceAction(
 	"sources.stop",
+	"stop",
 	"Stop a running or queued knowledge-source synchronization",
 	"source_stop",
 	"post",
@@ -152,6 +184,7 @@ export const sourcesStop = sourceAction(
 
 export const sourcesRecover = sourceAction(
 	"sources.recover",
+	"recover",
 	"Recover files archived by removing a knowledge source (Owner or Admin only)",
 	"source_recover",
 	"post",
@@ -160,6 +193,7 @@ export const sourcesRecover = sourceAction(
 
 export const sourcesDelete = sourceAction(
 	"sources.delete",
+	"delete",
 	"Remove a knowledge source and archive its synced copies",
 	"source",
 	"delete",

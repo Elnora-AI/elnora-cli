@@ -15,7 +15,12 @@ export const filesArchive: ElnoraCommand<Input, Output> = {
 	description: "Archive (delete) a file",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { destructiveHint: true },
+	annotations: {
+		destructiveHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "DELETE", path: "/files/{id}" },
+	},
 
 	async execute(input, ctx) {
 		await ctx.client.del("file", {

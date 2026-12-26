@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
+import { ENDPOINTS } from "../../lib/config.js";
 import { ValidationError } from "../../lib/errors.js";
 import type { OutputFormat } from "../../lib/output.js";
 
@@ -41,6 +42,7 @@ const emptyInputSchema = z.object({});
 
 function readCommand(
 	name: string,
+	action: string,
 	description: string,
 	endpoint: string,
 ): ElnoraCommand<z.infer<typeof emptyInputSchema>> {
@@ -50,7 +52,12 @@ function readCommand(
 		description,
 		inputSchema: emptyInputSchema,
 		outputSchema: z.any(),
-		annotations: { readOnlyHint: true, mcpScopes: ["connections:read"] },
+		annotations: {
+			readOnlyHint: true,
+			mcpScopes: ["connections:read"],
+			mcpGroup: { tool: "elnora_connections", action },
+			apiRoute: { method: "GET", path: ENDPOINTS[endpoint] },
+		},
 
 		async execute(_input, ctx) {
 			return ctx.client.get(endpoint);
@@ -62,24 +69,28 @@ function readCommand(
 
 export const connectionsProviders = readCommand(
 	"connections.providers",
+	"providers",
 	"List integration providers and vendor metadata",
 	"providers",
 );
 
 export const connectionsRegistry = readCommand(
 	"connections.registry",
+	"registry",
 	"Read the provider-neutral integration catalog and organization policy state",
 	"connections_registry",
 );
 
 export const connectionsInventory = readCommand(
 	"connections.inventory",
+	"inventory",
 	"Read the organization-wide metadata inventory of MCP connections (Owner or Admin only)",
 	"connections_inventory",
 );
 
 export const connectionsSlack = readCommand(
 	"connections.slack",
+	"slack",
 	"Read the Slack integration status for the active organization",
 	"slack_integration",
 );
@@ -95,7 +106,12 @@ export const connectionsList: ElnoraCommand<z.infer<typeof listInputSchema>> = {
 	description: "List MCP connections, optionally including organization-owned or archived connections",
 	inputSchema: listInputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true, mcpScopes: ["connections:read"] },
+	annotations: {
+		readOnlyHint: true,
+		mcpScopes: ["connections:read"],
+		mcpGroup: { tool: "elnora_connections", action: "list" },
+		apiRoute: { method: "GET", path: "/mcp/connections" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("connections", {
@@ -124,7 +140,12 @@ export const connectionsCreate: ElnoraCommand<z.infer<typeof createInputSchema>>
 	description: "Create a user-scoped MCP or REST API connection, optionally probing it immediately",
 	inputSchema: createInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["connections:write"] },
+	annotations: {
+		mcpScopes: ["connections:write"],
+		mcpGroup: { tool: "elnora_connections", action: "create" },
+		apiRoute: { method: "POST", path: "/mcp/connections" },
+		sensitiveParams: ["url", "headersJson", "allowedTools"],
+	},
 
 	async execute(input, ctx) {
 		const allowedTools = parseAllowedTools(input.allowedTools);
@@ -165,7 +186,12 @@ export const connectionsUpdate: ElnoraCommand<z.infer<typeof updateInputSchema>>
 	description: "Update a user-scoped connection's endpoint, headers, tool allowlist, or saved key reference",
 	inputSchema: updateInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["connections:write"] },
+	annotations: {
+		mcpScopes: ["connections:write"],
+		mcpGroup: { tool: "elnora_connections", action: "update" },
+		apiRoute: { method: "PATCH", path: "/mcp/connections/{id}" },
+		sensitiveParams: ["url", "headersJson", "allowedTools", "secretId"],
+	},
 
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = {};
@@ -196,6 +222,7 @@ type ConnectionIdInput = z.infer<typeof connectionIdInputSchema>;
 
 function connectionAction(
 	name: string,
+	action: string,
 	description: string,
 	endpoint: string,
 	method: "post" | "delete",
@@ -207,7 +234,11 @@ function connectionAction(
 		description,
 		inputSchema: connectionIdInputSchema,
 		outputSchema: z.any(),
-		annotations,
+		annotations: {
+			...annotations,
+			mcpGroup: { tool: "elnora_connections", action },
+			apiRoute: { method: method === "post" ? "POST" : "DELETE", path: ENDPOINTS[endpoint] },
+		},
 
 		async execute(input, ctx) {
 			const opts = { pathParams: { id: input.connectionId }, queryParams: { scope: "user" } };
@@ -229,7 +260,11 @@ export const connectionsSetEnabled: ElnoraCommand<z.infer<typeof setEnabledInput
 	description: "Enable or pause a user-scoped connection",
 	inputSchema: setEnabledInputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["connections:write"] },
+	annotations: {
+		mcpScopes: ["connections:write"],
+		mcpGroup: { tool: "elnora_connections", action: "setEnabled" },
+		apiRoute: { method: "POST", path: "/mcp/connections/{id}/enabled" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.post(
@@ -244,6 +279,7 @@ export const connectionsSetEnabled: ElnoraCommand<z.infer<typeof setEnabledInput
 
 export const connectionsSetDefault = connectionAction(
 	"connections.setDefault",
+	"setDefault",
 	"Mark a user-scoped connection as the default account for its provider",
 	"connection_default",
 	"post",
@@ -252,6 +288,7 @@ export const connectionsSetDefault = connectionAction(
 
 export const connectionsProbe = connectionAction(
 	"connections.probe",
+	"probe",
 	"Probe a user-scoped connection and list the tools it exposes",
 	"connection_probe",
 	"post",
@@ -260,6 +297,7 @@ export const connectionsProbe = connectionAction(
 
 export const connectionsDelete = connectionAction(
 	"connections.delete",
+	"delete",
 	"Archive a user-scoped connection and revoke its stored credentials",
 	"connection",
 	"delete",

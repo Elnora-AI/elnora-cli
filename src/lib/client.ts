@@ -9,6 +9,7 @@
  * - Zero external HTTP dependencies (native fetch)
  */
 
+import type { BoundedDownloadOptions, BoundedDownloadResult, CapabilityClient } from "../registry/client.js";
 import { BASE_URL, buildUrl, DEFAULT_HEADERS, ENDPOINTS, PRODUCTION_BASE_URL, VERSION } from "./config.js";
 import {
 	AuthError,
@@ -170,7 +171,7 @@ function parseRetryAfterMs(header: string | null, fallbackMs: number): number {
 	return fallbackMs;
 }
 
-export class ElnoraApiClient {
+export class ElnoraApiClient implements CapabilityClient {
 	private readonly apiKey: string;
 	readonly baseUrl: string;
 	private readonly timeout: number;
@@ -595,6 +596,32 @@ export class ElnoraApiClient {
 		},
 	): Promise<T> {
 		return this.request<T>(endpoint, { method: "PATCH", body, ...opts });
+	}
+
+	async downloadBounded(endpoint: string, opts?: BoundedDownloadOptions): Promise<BoundedDownloadResult> {
+		const res = opts?.followTrustedStorageRedirect
+			? await this.getBytesFollowingStorageRedirect(endpoint, {
+					queryParams: opts.queryParams,
+					pathParams: opts.pathParams,
+					maxBytes: opts.maxBytes,
+				})
+			: await this.getBytes(endpoint, {
+					queryParams: opts?.queryParams,
+					pathParams: opts?.pathParams,
+					maxBytes: opts?.maxBytes,
+				});
+		const headers: Record<string, string> = {};
+		res.headers.forEach((value, key) => {
+			headers[key.toLowerCase()] = value;
+		});
+		return {
+			bytes: res.bytes,
+			contentType: res.contentType,
+			contentDisposition: res.contentDisposition,
+			headers,
+			exceededLimit: res.exceededLimit ?? false,
+			sizeBytes: res.sizeBytes ?? res.bytes.byteLength,
+		};
 	}
 
 	async del<T = unknown>(

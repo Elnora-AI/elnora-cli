@@ -17,7 +17,12 @@ export const tasksUpdate: ElnoraCommand<Input> = {
 	description: "Update an existing task",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["tasks:write"],
+		apiRoute: { method: "PUT", path: "/tasks/{id}" },
+		sensitiveParams: ["title"],
+	},
 
 	async execute(input, ctx) {
 		const { taskId, ...fields } = input;

@@ -16,7 +16,12 @@ export const tasksMessages: ElnoraCommand<Input> = {
 	description: "List messages for a task",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["messages:read"],
+		apiRoute: { method: "GET", path: "/tasks/{id}/messages" },
+	},
 
 	async execute(input, ctx) {
 		const queryParams: Record<string, string | number> = { limit: input.limit };

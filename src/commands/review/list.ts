@@ -17,7 +17,12 @@ export const reviewList: ElnoraCommand<Input> = {
 	description: "List the Knowledge Base review queue (auto-tidy proposals awaiting approval)",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["files:read"],
+		apiRoute: { method: "GET", path: "/kb-review-items" },
+	},
 
 	async execute(input, ctx) {
 		// The backend lists every state when status is empty; "all" maps to that.

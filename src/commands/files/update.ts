@@ -17,7 +17,11 @@ export const filesUpdate: ElnoraCommand<Input> = {
 	description: "Update a file's metadata",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "PUT", path: "/files/{id}" },
+	},
 
 	async execute(input, ctx) {
 		const { fileId, ...fields } = input;

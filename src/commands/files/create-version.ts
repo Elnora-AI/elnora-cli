@@ -16,6 +16,11 @@ export const filesCreateVersion: ElnoraCommand<Input> = {
 	stdinField: "content",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: {
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "POST", path: "/files/{id}/versions" },
+		sensitiveParams: ["content"],
+	},
 
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = {};

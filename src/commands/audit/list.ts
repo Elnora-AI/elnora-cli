@@ -18,7 +18,12 @@ export const auditList: ElnoraCommand<Input> = {
 	description: "List audit log entries for an organization",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["audit:read"],
+		apiRoute: { method: "GET", path: "/organizations/{orgId}/audit-log" },
+	},
 
 	async execute(input, ctx) {
 		const queryParams: Record<string, string | number> = {

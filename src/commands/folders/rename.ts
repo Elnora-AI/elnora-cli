@@ -16,7 +16,12 @@ export const foldersRename: ElnoraCommand<Input> = {
 	description: "Rename a folder",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { idempotentHint: true },
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["files:write"],
+		apiRoute: { method: "PATCH", path: "/folders/{id}" },
+		additionalApiRoutes: [{ method: "PUT", path: "/folders/{id}" }],
+	},
 
 	async execute(input, ctx) {
 		const body = { name: input.name };

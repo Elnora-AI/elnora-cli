@@ -23,7 +23,12 @@ export const protocolsGenerate: ElnoraCommand<Input> = {
 	stdinField: "description",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { mcpScopes: ["tasks:write", "messages:write"] },
+	annotations: {
+		mcpScopes: ["tasks:write", "messages:write"],
+		apiRoute: { method: "POST", path: "/tasks" },
+		additionalApiRoutes: [{ method: "POST", path: "/tasks/{id}/messages" }],
+		sensitiveParams: ["description", "title"],
+	},
 
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = { title: input.title || input.description.slice(0, 100) };

@@ -17,6 +17,12 @@ export const accountUpdate: ElnoraCommand<Input> = {
 	description: "Update account details for a user",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: {
+		idempotentHint: true,
+		mcpScopes: ["account:write"],
+		apiRoute: { method: "PUT", path: "/account/user/{id}" },
+		sensitiveParams: ["firstName", "lastName"],
+	},
 
 	async execute(input, ctx) {
 		const body: Record<string, string> = {};

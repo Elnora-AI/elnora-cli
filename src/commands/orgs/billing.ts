@@ -14,7 +14,12 @@ export const orgsBilling: ElnoraCommand<Input> = {
 	description: "Get billing status for an organization",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: {
+		readOnlyHint: true,
+		idempotentHint: true,
+		mcpScopes: ["orgs:read"],
+		apiRoute: { method: "GET", path: "/organizations/{id}/billing-status" },
+	},
 
 	async execute(input, ctx) {
 		return ctx.client.get("organization_billing", {

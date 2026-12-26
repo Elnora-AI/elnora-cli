@@ -10,8 +10,24 @@
 import type { ZodType } from "zod";
 import type { ElnoraApiClient } from "../lib/client.js";
 import type { OutputFormat } from "../lib/output.js";
+import type { HttpMethod } from "../registry/client.js";
 
 export type CommandMode = "cli" | "mcp";
+
+export interface McpGroupAnnotation {
+	/** Consolidated MCP tool name (e.g. "elnora_routines", "elnora_credits_usage"). */
+	tool: string;
+	/** Action enum value within the consolidated MCP tool (e.g. "list", "myQuery"). */
+	action: string;
+	/** Optional description for the consolidated MCP tool. */
+	description?: string;
+}
+
+export interface ApiRouteAnnotation {
+	method: HttpMethod;
+	/** Canonical `/api/v1`-relative Platform API route template (or `/health`). */
+	path: string;
+}
 
 export interface CommandContext {
 	/** Authenticated API client */
@@ -67,7 +83,7 @@ export interface ElnoraCommand<I = unknown, O = unknown> {
 	/** Format output for display (CLI renders this; MCP returns raw JSON) */
 	formatOutput(output: O, format: OutputFormat): string;
 
-	/** MCP tool annotations (optional) */
+	/** MCP tool annotations and capability registry metadata */
 	annotations?: {
 		readOnlyHint?: boolean;
 		destructiveHint?: boolean;
@@ -76,8 +92,20 @@ export interface ElnoraCommand<I = unknown, O = unknown> {
 		exposeInMcp?: boolean;
 		/** Command accesses the local filesystem, so it cannot run over HTTP MCP. */
 		usesLocalFilesystem?: boolean;
-		/** Required OAuth scopes when this command is invoked via MCP. Empty array = public. */
-		mcpScopes?: string[];
+		/** True for CLI-local commands intentionally excluded from hosted MCP (e.g. bulk local-fs sync). */
+		hostedMcpExcluded?: boolean;
+		/** Required OAuth/API-key scopes when this command is invoked via MCP. Empty array = public/any credential. */
+		mcpScopes?: readonly string[];
+		/** Consolidated domain MCP tool + action mapping (single source of truth for action-grouped tools). */
+		mcpGroup?: McpGroupAnnotation;
+		/** Primary Platform API route backed by this command (used for manifest sync verification). */
+		apiRoute?: ApiRouteAnnotation;
+		/** Additional Platform API routes exercised by multi-step/aggregate commands. */
+		additionalApiRoutes?: readonly ApiRouteAnnotation[];
+		/** Input field names carrying free-text, PII, or secret-adjacent payloads for audit-log redaction. */
+		sensitiveParams?: readonly string[];
+		/** Output character ceiling hint for bounded binary/archive/CSV payload commands (e.g. 8 MB). */
+		maxOutputChars?: number;
 		/**
 		 * Staff / SystemAdmin-only command. Excluded from the public developer
 		 * portal (docs.elnora.ai) by the docs generator. Default: false.

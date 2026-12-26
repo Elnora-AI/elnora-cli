@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { collectStreamResponse, type StreamEvent, streamTask } from "../../src/lib/stream.js";
+import { collectStreamResponse, resolveStreamAiServerUrl, type StreamEvent, streamTask } from "../../src/lib/stream.js";
+
+const LOCAL_OPTS = { apiBaseUrl: "http://localhost:8000/api/v1", aiServerBaseUrl: "http://localhost:8000" };
 
 /**
  * Create a mock fetch that returns an SSE-formatted ReadableStream for
@@ -47,13 +49,16 @@ describe("streamTask", () => {
 
 	afterEach(() => {
 		globalThis.fetch = originalFetch;
+		delete process.env.ELNORA_API_URL;
+		delete process.env.ELNORA_AI_SERVER_URL;
+		delete process.env.ELNORA_ALLOW_CROSS_ORIGIN_STREAM;
 	});
 
 	test("parses simple SSE event", async () => {
 		globalThis.fetch = mockFetchSSE([sseEvent({ type: "token", content: "Hello" }), sseEvent({ type: "completed" })]);
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -62,12 +67,64 @@ describe("streamTask", () => {
 		expect(events[1]).toEqual({ type: "completed" });
 	});
 
+	test("derives AI-server URL from overridden ELNORA_API_URL origin when ELNORA_AI_SERVER_URL is unset", async () => {
+		process.env.ELNORA_API_URL = "http://127.0.0.1:5345/api/v1";
+		delete process.env.ELNORA_AI_SERVER_URL;
+		const fetchMock = mockFetchSSE([sseEvent({ type: "token", content: "Local" }), sseEvent({ type: "completed" })]);
+		globalThis.fetch = fetchMock;
+
+		const events: StreamEvent[] = [];
+		for await (const event of streamTask("task-local", "key")) {
+			events.push(event);
+		}
+
+		expect(events).toHaveLength(2);
+		const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+		expect(urls[0]).toBe("http://127.0.0.1:5345/api/v1/auth/stream-token");
+		expect(urls[1]).toBe("http://127.0.0.1:5345/ai-server/api/v1/tasks/task-local/stream");
+		expect(urls.some((u) => u.includes("platform.elnora.ai"))).toBe(false);
+	});
+
+	test("resolveStreamAiServerUrl enforces HTTPS/no-userinfo and blocks unintended cross-origin AI-server mismatches", () => {
+		expect(resolveStreamAiServerUrl("http://127.0.0.1:5345/api/v1")).toBe("http://127.0.0.1:5345/ai-server");
+		expect(resolveStreamAiServerUrl("https://staging.elnora.ai/api/v1")).toBe("https://staging.elnora.ai/ai-server");
+		// Loopback multi-port dev is permitted
+		expect(resolveStreamAiServerUrl("http://127.0.0.1:5345/api/v1", { aiServerBaseUrl: "http://127.0.0.1:8000" })).toBe(
+			"http://127.0.0.1:8000",
+		);
+
+		// Insecure remote HTTP or userinfo must fail
+		expect(() =>
+			resolveStreamAiServerUrl("https://platform.elnora.ai/api/v1", { aiServerBaseUrl: "http://attacker.invalid" }),
+		).toThrow(/SSRF blocked/);
+		expect(() =>
+			resolveStreamAiServerUrl("https://platform.elnora.ai/api/v1", {
+				aiServerBaseUrl: "https://user:pw@platform.elnora.ai/ai-server",
+			}),
+		).toThrow(/SSRF blocked/);
+
+		// Cross-origin remote host mismatch must fail unless explicitly allowed
+		expect(() =>
+			resolveStreamAiServerUrl("https://platform.elnora.ai/api/v1", {
+				aiServerBaseUrl: "https://evil.example/ai-server",
+			}),
+		).toThrow(/does not match API origin/);
+
+		// Explicit opt-in succeeds for HTTPS endpoints
+		expect(
+			resolveStreamAiServerUrl("https://platform.elnora.ai/api/v1", {
+				aiServerBaseUrl: "https://ai.staging.elnora.ai",
+				allowCrossOrigin: true,
+			}),
+		).toBe("https://ai.staging.elnora.ai");
+	});
+
 	test("blocks redirects during API-key stream token exchange", async () => {
 		const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 302 });
 		globalThis.fetch = fetchMock;
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -88,7 +145,7 @@ describe("streamTask", () => {
 		globalThis.fetch = mockFetchSSE([combined]);
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -106,7 +163,7 @@ describe("streamTask", () => {
 		globalThis.fetch = mockFetchSSE([chunk1, chunk2, sseEvent({ type: "completed" })]);
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -124,7 +181,7 @@ describe("streamTask", () => {
 		]);
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -139,7 +196,7 @@ describe("streamTask", () => {
 		]);
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -155,7 +212,7 @@ describe("streamTask", () => {
 		globalThis.fetch = fetchMock;
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -168,7 +225,7 @@ describe("streamTask", () => {
 		globalThis.fetch = mockFetchSSE([], 401);
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -181,7 +238,7 @@ describe("streamTask", () => {
 		globalThis.fetch = mockFetchSSE([`event: token\ndata: {"content":"typed"}\n\n`, sseEvent({ type: "completed" })]);
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -197,7 +254,7 @@ describe("streamTask", () => {
 		]);
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -209,7 +266,7 @@ describe("streamTask", () => {
 		globalThis.fetch = vi.fn().mockRejectedValue(new DOMException("timed out", "TimeoutError"));
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -221,7 +278,7 @@ describe("streamTask", () => {
 		globalThis.fetch = mockFn;
 
 		const events: StreamEvent[] = [];
-		for await (const event of streamTask("task-1", "my-api-key", { aiServerBaseUrl: "http://localhost:8000" })) {
+		for await (const event of streamTask("task-1", "my-api-key", LOCAL_OPTS)) {
 			events.push(event);
 		}
 
@@ -258,7 +315,7 @@ describe("collectStreamResponse", () => {
 			sseEvent({ type: "completed" }),
 		]);
 
-		const result = await collectStreamResponse("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" });
+		const result = await collectStreamResponse("task-1", "key", LOCAL_OPTS);
 		expect(result).toBe("Hello World");
 	});
 
@@ -270,7 +327,7 @@ describe("collectStreamResponse", () => {
 			sseEvent({ type: "completed" }),
 		]);
 
-		const result = await collectStreamResponse("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" });
+		const result = await collectStreamResponse("task-1", "key", LOCAL_OPTS);
 		expect(result).toBe("The answer is 42.");
 	});
 
@@ -280,7 +337,7 @@ describe("collectStreamResponse", () => {
 			sseEvent({ type: "completed", content: "The answer is 42.\n\nOne file was not saved." }),
 		]);
 
-		const result = await collectStreamResponse("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" });
+		const result = await collectStreamResponse("task-1", "key", LOCAL_OPTS);
 		expect(result).toBe("The answer is 42.\n\nOne file was not saved.");
 	});
 
@@ -293,40 +350,40 @@ describe("collectStreamResponse", () => {
 	])("leaves %s to the saved reply, which carries the status", async (_name, last) => {
 		globalThis.fetch = mockFetchSSE([sseEvent({ type: "token", content: "Some text." }), sseEvent(last)]);
 
-		const result = await collectStreamResponse("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" });
+		const result = await collectStreamResponse("task-1", "key", LOCAL_OPTS);
 		expect(result).toBe("");
 	});
 
 	test("throws on error event", async () => {
 		globalThis.fetch = mockFetchSSE([sseEvent({ type: "error", content: "Pipeline failed" })]);
 
-		await expect(collectStreamResponse("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" })).rejects.toThrow(
-			"Pipeline failed",
-		);
+		await expect(collectStreamResponse("task-1", "key", LOCAL_OPTS)).rejects.toThrow("Pipeline failed");
 	});
 
-	test("scrubs sensitive tokens, presigned query strings, and stack traces in SSE error events", async () => {
+	test("scrubs sensitive tokens, SQLAlchemy URLs, presigned query strings, and stack traces in SSE error events", async () => {
 		globalThis.fetch = mockFetchSSE([
 			sseEvent({
 				type: "error",
 				content:
-					"Upstream failed with Bearer secret_jwt_token_12345 key=elnora_live_orgA_abcdefgh12345678 url=https://bucket.s3.amazonaws.com/a.pdf?X-Amz-Signature=deadbeef&X-Amz-Security-Token=tok789\n    at Worker.run (/app/worker.ts:42:9)",
+					"Upstream failed with Bearer secret_jwt_token_12345 db=postgresql+asyncpg://svc:PgAsyncSecret99@db.internal:5432/prod key=elnora_live_orgA_abcdefgh12345678 url=https://bucket.s3.amazonaws.com/a.pdf?X-Amz-Signature=deadbeef&X-Amz-Security-Token=tok789\n    at Worker.run (/app/worker.ts:42:9)",
 			}),
 		]);
 
 		let caught: Error | undefined;
 		try {
-			await collectStreamResponse("task-1", "key", { aiServerBaseUrl: "http://localhost:8000" });
+			await collectStreamResponse("task-1", "key", LOCAL_OPTS);
 		} catch (err) {
 			caught = err as Error;
 		}
 		expect(caught).toBeDefined();
 		expect(caught?.message).not.toContain("secret_jwt_token_12345");
+		expect(caught?.message).not.toContain("PgAsyncSecret99");
 		expect(caught?.message).not.toContain("elnora_live_orgA_abcdefgh12345678");
 		expect(caught?.message).not.toContain("deadbeef");
 		expect(caught?.message).not.toContain("tok789");
 		expect(caught?.message).not.toContain("at Worker.run");
 		expect(caught?.message).toContain("Bearer [REDACTED]");
+		expect(caught?.message).toContain("postgresql+asyncpg://svc:[REDACTED]@db.internal:5432/prod");
 		expect(caught?.message).toContain("https://bucket.s3.amazonaws.com/a.pdf?[REDACTED]");
 	});
 
@@ -353,7 +410,7 @@ describe("collectStreamResponse", () => {
 
 		await expect(
 			collectStreamResponse("task-1", "key", {
-				aiServerBaseUrl: "http://localhost:8000",
+				...LOCAL_OPTS,
 				timeoutMs: 500,
 			}),
 		).rejects.toMatchObject({ code: "RESPONSE_TIMEOUT" });

@@ -80,11 +80,57 @@ describe("maps each saved status to an outcome and exit code", () => {
 
 	test("a task that is marked as failed is not a finished answer", () => {
 		const ended = (task: Record<string, unknown> | null, metadata = {}) =>
-			withTaskStatus(outcomeOf({ content: "Done", metadata }, TASK_ID), task).status;
+			withTaskStatus(outcomeOf({ content: "Done", metadata }, TASK_ID), task, TASK_ID).status;
 		expect(ended({ status: "failed" })).toBe("failed");
 		expect(ended({ status: "active" })).toBe("completed");
 		expect(ended(null)).toBe("completed");
 		expect(ended({ status: "failed" }, { status: "awaiting_input" })).toBe("needs_input");
+	});
+
+	test("a task whose own status is not finished has no finished answer", () => {
+		const withTask = (task: Record<string, unknown>, metadata = {}) =>
+			withTaskStatus(outcomeOf({ content: "Done", metadata }, TASK_ID), task, TASK_ID);
+		expect(withTask({ status: "running", isRunning: true })).toMatchObject({
+			status: "failed",
+			code: "TASK_INCOMPLETE",
+			reason: "the status is still 'running'",
+		});
+		expect(withTask({ status: "awaiting_input" })).toMatchObject({
+			status: "needs_input",
+			code: "TASK_AWAITING_INPUT",
+		});
+		expect(withTask({ status: "awaiting_approval" })).toMatchObject({
+			status: "needs_input",
+			code: "TASK_AWAITING_APPROVAL",
+		});
+		expect(withTask({ status: "active", isRunning: false }).status).toBe("completed");
+		expect(withTask({ isRunning: true }, { status: "awaiting_input" }).status).toBe("needs_input");
+	});
+
+	test("a finished reply stays finished when a new message already runs in the task", () => {
+		const finished = outcomeOf({ content: "Done", metadata: { status: "completed" } }, TASK_ID);
+		expect(withTaskStatus(finished, { status: "active", isRunning: true }, TASK_ID).status).toBe("completed");
+	});
+
+	test("gives the reason that the platform names for a failure", () => {
+		const reasonOf = (message: Record<string, unknown>) => outcomeOf(message, TASK_ID).reason;
+		expect(reasonOf({ metadata: { status: "error", error: "Out of memory" }, error: "other" })).toBe("Out of memory");
+		expect(reasonOf({ status: "failed", error: "Quota exceeded" })).toBe("Quota exceeded");
+		expect(reasonOf({ metadata: { status: "error" } })).toBeUndefined();
+	});
+
+	test.each([
+		[{ status: "awaiting_input" }, "TASK_AWAITING_INPUT"],
+		[{ status: "awaiting_approval" }, "TASK_AWAITING_APPROVAL"],
+		[{ status: "completed", big_job_plan: { id: "j1" } }, "TASK_AWAITING_APPROVAL"],
+		...["streaming", "running", "pending", "in_progress", "draft", "queued"].map((status) => [
+			{ status },
+			"TASK_INCOMPLETE",
+		]),
+		[{ status: "error" }, undefined],
+		[{ status: "completed" }, undefined],
+	])("names the reason of a run that waits or did not finish (%o)", (metadata, code) => {
+		expect(outcomeOf({ content: "text", metadata }, TASK_ID).code).toBe(code);
 	});
 
 	test("keeps the stop reason, the partial flag and the number of helpers", () => {

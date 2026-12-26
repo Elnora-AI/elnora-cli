@@ -61,6 +61,11 @@ describe("tasks attachment-content", () => {
 		expect(out).not.toContain("amazonaws.com");
 	});
 
+	test("--compact does not change the text of the file", async () => {
+		serve(new Response("password: example-1"));
+		expect(JSON.parse((await run("--compact")).out).content).toBe("password: example-1");
+	});
+
 	test("--output-file saves the file", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "elnora-attachment-"));
 		try {

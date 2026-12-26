@@ -34,6 +34,21 @@ export function saved(content: string, metadata: Record<string, unknown> = { sta
 	return { items: [{ role: "assistant", sequence, content, metadata }] };
 }
 
+/** Waits of up to 15 seconds take no time, but the clock moves on as if they did. */
+export function skipWaits() {
+	const realSetTimeout = globalThis.setTimeout;
+	const realNow = Date.now;
+	let skipped = 0;
+	vi.spyOn(Date, "now").mockImplementation(() => realNow() + skipped);
+	vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms = 0) => {
+		if (ms > 15_000) return realSetTimeout(fn, ms);
+		return realSetTimeout(() => {
+			skipped += ms;
+			fn();
+		}, 0);
+	}) as typeof setTimeout);
+}
+
 /**
  * Replace the network with the given routes ("GET /tasks/x/messages"); anything else answers 404.
  * Waits between requests and retries take no time. Returns the requests that were made.
@@ -43,6 +58,7 @@ export function fakePlatform(routes: Record<string, Answer>) {
 		"POST /auth/stream-token": { token: "stream-token" },
 		"POST /tasks": { id: TASK_ID },
 		[`POST /tasks/${TASK_ID}/messages`]: { id: "m1", sequence: 1 },
+		[`GET /tasks/${TASK_ID}/model-calls`]: { items: [], hasMore: false },
 		...routes,
 	};
 	const requests: { route: string; body: Record<string, unknown> }[] = [];
@@ -61,10 +77,7 @@ export function fakePlatform(routes: Record<string, Answer>) {
 		}),
 	);
 
-	const realSetTimeout = globalThis.setTimeout;
-	vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms = 0, ...args: []) =>
-		realSetTimeout(fn, ms <= 15_000 ? 0 : ms, ...args)) as typeof setTimeout);
-
+	skipWaits();
 	return { requests, routes: () => requests.map((r) => r.route) };
 }
 

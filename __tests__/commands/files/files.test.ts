@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -443,6 +444,30 @@ describe("file bytes on the command line", () => {
 			});
 		},
 	);
+
+	test.each(["--compact", "--fields=content,sha256", "--json"])(
+		"a file that holds a password comes out as it is, so that it matches its sha256 (%s)",
+		async (flag) => {
+			const text = "password: example-1\n";
+			serveDownload(Buffer.from(text), "notes.txt", "text/plain");
+			const { bytes } = await run(["files", "download", FILE_ID, flag]);
+			expect(JSON.parse(bytes.toString())).toMatchObject({
+				content: text,
+				sha256: createHash("sha256").update(text).digest("hex"),
+			});
+		},
+	);
+
+	test.each(["content", "version-content"])("files %s --compact does not change the text either", async (command) => {
+		const args = command === "content" ? [FILE_ID] : [FILE_ID, VERSION_ID];
+		const route = command === "content" ? "content" : `versions/${VERSION_ID}/content`;
+		fakePlatform({
+			[`GET /files/${FILE_ID}/${route}`]: { downloadUrl: "https://bucket.s3.amazonaws.com/stored-file" },
+			"GET /stored-file": new Response("password: example-1\n"),
+		});
+		const { bytes } = await run(["files", command, ...args, "--compact"]);
+		expect(JSON.parse(bytes.toString()).content).toBe("password: example-1\n");
+	});
 
 	test("a binary file is not printed on a terminal", async () => {
 		serveDownload(allBytes, "raw.bin", "application/octet-stream");

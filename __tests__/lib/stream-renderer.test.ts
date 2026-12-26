@@ -141,18 +141,25 @@ describe("StreamRenderer", () => {
 		expect(output).toContain("Pipeline failed");
 	});
 
-	test("scrubs tokens, presigned query strings, and stack traces on error events", () => {
+	test("scrubs tokens, presigned query strings, SQLAlchemy DB URLs, and stack traces on error and status events", () => {
 		const renderer = new StreamRenderer();
+		renderer.renderEvent({
+			type: "progress",
+			content: "Connecting to postgresql+asyncpg://svc:StatusDbPass99@db.internal:5432/app",
+		});
 		renderer.renderEvent({
 			type: "error",
 			content:
-				"Failed with Bearer secret_tok_abc123 and https://bucket.s3.amazonaws.com/out.pdf?X-Amz-Signature=sig999\n    at run (/app/stream.ts:1:1)",
+				"Failed with Bearer secret_tok_abc123 and postgresql+asyncpg://svc:ErrDbPass99@db.internal:5432/app and https://bucket.s3.amazonaws.com/out.pdf?X-Amz-Signature=sig999\n    at run (/app/stream.ts:1:1)",
 		});
 		const output = stderrWrite.mock.calls.map((c) => String(c[0])).join("");
 		expect(output).not.toContain("secret_tok_abc123");
+		expect(output).not.toContain("StatusDbPass99");
+		expect(output).not.toContain("ErrDbPass99");
 		expect(output).not.toContain("sig999");
 		expect(output).not.toContain("at run");
 		expect(output).toContain("Bearer [REDACTED]");
+		expect(output).toContain("postgresql+asyncpg://svc:[REDACTED]@db.internal:5432/app");
 		expect(output).toContain("https://bucket.s3.amazonaws.com/out.pdf?[REDACTED]");
 	});
 
@@ -161,5 +168,62 @@ describe("StreamRenderer", () => {
 		renderer.renderEvent({ type: "timeout" });
 		const output = stderrWrite.mock.calls.map((c) => String(c[0])).join("");
 		expect(output).toContain("timed out");
+	});
+
+	test("scrubs credentials in streamed token output (both immediate and line-buffered across chunks)", () => {
+		process.stdout.isTTY = true;
+		const fakeKey = ["elnora", "live", "streamTokenLeak12345"].join("_");
+		const immediate = new StreamRenderer();
+		immediate.renderEvent({ type: "token", content: `Key: ${fakeKey} and postgres://u:p@ss@db.internal/app` });
+		immediate.stopSpinner();
+		const immOut = stdoutWrite.mock.calls.map((c) => String(c[0])).join("");
+		expect(immOut).not.toContain(fakeKey);
+		expect(immOut).not.toContain("p@ss");
+		expect(immOut).toContain("Key: [REDACTED]");
+		expect(immOut).toContain("postgres://u:[REDACTED]@db.internal/app");
+
+		stdoutWrite.mockClear();
+		const buffered = new StreamRenderer({ scrubLineBuffered: true });
+		buffered.renderEvent({ type: "token", content: "Key: elnora_" });
+		buffered.renderEvent({ type: "token", content: "live_streamTokenLeak12345\nDB: postgres://u:p@" });
+		buffered.renderEvent({ type: "token", content: "ss@db.internal/app" });
+		buffered.renderEvent({ type: "completed" });
+		const bufOut = stdoutWrite.mock.calls.map((c) => String(c[0])).join("");
+		expect(bufOut).not.toContain(fakeKey);
+		expect(bufOut).not.toContain("p@ss");
+		expect(bufOut).toContain("Key: [REDACTED]\n");
+		expect(bufOut).toContain("DB: postgres://u:[REDACTED]@db.internal/app\n");
+	});
+
+	test("a pipe gets no credentials either", () => {
+		const fakeKey = ["elnora", "live", "pipeLeak12345"].join("_");
+		const renderer = new StreamRenderer();
+		renderer.renderEvent({ type: "token", content: "Key: elnora_" });
+		renderer.renderEvent({ type: "completed" });
+		renderer.finish(`Key: ${fakeKey}`);
+		expect(written(stdoutWrite)).toBe("Key: [REDACTED]\n");
+	});
+
+	test("an open line waits for its end, and a stream error does not print half of a credential", () => {
+		process.stdout.isTTY = true;
+		const fakeKey = ["elnora", "live", "splitLeak12345"].join("_");
+		const renderer = new StreamRenderer({ scrubLineBuffered: true });
+		renderer.renderEvent({ type: "token", content: "First line\nKey: elnora_li" });
+		expect(written(stdoutWrite)).toBe("First line\n");
+		renderer.renderEvent({ type: "error", content: "lost" });
+		renderer.finish(`First line\nKey: ${fakeKey}`);
+		expect(written(stdoutWrite)).toBe("First line\nKey: [REDACTED]\n");
+	});
+
+	test("a terminal gets the open line when no saved reply comes, a pipe gets nothing", () => {
+		for (const terminal of [true, false]) {
+			stdoutWrite.mockClear();
+			process.stdout.isTTY = terminal;
+			const renderer = new StreamRenderer({ scrubLineBuffered: true });
+			renderer.renderEvent({ type: "token", content: "Half a line" });
+			renderer.renderEvent({ type: "timeout" });
+			renderer.close();
+			expect(written(stdoutWrite)).toBe(terminal ? "Half a line" : "");
+		}
 	});
 });

@@ -229,6 +229,7 @@ export const tasksRenderedUpload: ElnoraCommand<z.infer<typeof renderedUploadInp
 	description: "Initiate upload of a rendered deliverable file linked to a task",
 	inputSchema: renderedUploadInput,
 	outputSchema: z.any(),
+	rawFields: ["uploadUrl"],
 	annotations: { mcpScopes: ["tasks:write", "files:write"] },
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = { fileName: input.fileName };

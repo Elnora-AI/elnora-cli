@@ -128,6 +128,15 @@ describe("tasks create and tasks send wait for the reply", () => {
 			expect(exitCode).toBe(code);
 		});
 
+		test("--stream refuses a stream address on another host before it sends the message", async () => {
+			const platform = fakePlatform({ [MESSAGES]: saved("The answer.") });
+			vi.stubEnv("ELNORA_AI_SERVER_URL", "https://other.example/ai-server");
+			const { err, exitCode } = await run([...args, "--stream"]);
+			expect(err).toContain("SSRF_BLOCKED");
+			expect(platform.requests).toEqual([]);
+			expect(exitCode).toBe(1);
+		});
+
 		test("--stream reports a run that never started as a timeout", async () => {
 			fakePlatform({ [STREAM]: sse({ type: "timeout" }) });
 			const { out, err, exitCode } = await run([...args, "--stream"]);

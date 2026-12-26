@@ -76,8 +76,15 @@ const windowShape = {
 	to: z.string().optional().describe("UTC window end (exclusive, ISO date or date-time)"),
 };
 
+const tz = z
+	.string()
+	.max(64)
+	.optional()
+	.describe("IANA time zone name for days and presets, e.g. Europe/Tallinn (default: UTC)");
+
 const usageFiltersShape = {
 	...windowShape,
+	tz,
 	range: z.string().optional().describe("Preset window (e.g. today, last_7_days, last_30_days, this_month)"),
 	granularity: z.string().optional().describe("Time bucket granularity (auto, hour, day, week, month, none)"),
 	by: z
@@ -101,6 +108,7 @@ function usageFilterParams(input: UsageFiltersInput): Record<string, string | nu
 		range: input.range,
 		from: input.from,
 		to: input.to,
+		tz: input.tz,
 		granularity: input.granularity,
 		by: input.by ?? input.groupBy,
 		metric: input.metric,
@@ -113,6 +121,7 @@ function usageFilterParams(input: UsageFiltersInput): Record<string, string | nu
 
 const summaryInputSchema = z.object({
 	...windowShape,
+	tz,
 	granularity: z.string().optional().describe("Time bucket granularity"),
 	groupBy: z.string().optional().describe("Dimension to group usage by"),
 });
@@ -127,7 +136,13 @@ export const usageSummary: ElnoraCommand<z.infer<typeof summaryInputSchema>> = {
 
 	async execute(input, ctx) {
 		return ctx.client.get("usage_summary", {
-			queryParams: { from: input.from, to: input.to, granularity: input.granularity, groupBy: input.groupBy },
+			queryParams: {
+				from: input.from,
+				to: input.to,
+				tz: input.tz,
+				granularity: input.granularity,
+				groupBy: input.groupBy,
+			},
 		});
 	},
 

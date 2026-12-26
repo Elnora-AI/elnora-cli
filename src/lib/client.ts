@@ -37,7 +37,7 @@ const ALLOWED_UPLOAD_EXACT_HOSTS = new Set(["storage.googleapis.com"]);
 const ALLOWED_UPLOAD_SUFFIXES = [".amazonaws.com", ".storage.googleapis.com", ".blob.core.windows.net"];
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
-function isLoopbackHost(hostname: string): boolean {
+export function isLoopbackHost(hostname: string): boolean {
 	return LOOPBACK_HOSTS.has(hostname.toLowerCase());
 }
 

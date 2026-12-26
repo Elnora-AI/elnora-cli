@@ -1,5 +1,0 @@
-CLI commands (MCP-eligible): 215
-MCP tools registered:        130
-Missing in MCP:              0
-Extra in MCP (not in CLI):   0
-Parameter mismatches:        0

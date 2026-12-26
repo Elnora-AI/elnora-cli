@@ -256,6 +256,7 @@ export const foldersUpload: ElnoraCommand<z.infer<typeof folderUploadInitInput>>
 	description: "Initiate a presigned upload directly into a Knowledge Base folder",
 	inputSchema: folderUploadInitInput,
 	outputSchema: z.any(),
+	rawFields: ["uploadUrl"],
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		if (isHazardFilename(input.fileName)) {
@@ -298,6 +299,7 @@ export const foldersUploadBatch: ElnoraCommand<z.infer<typeof folderUploadBatchI
 	stdinField: "items",
 	inputSchema: folderUploadBatchInitInput,
 	outputSchema: z.any(),
+	rawFields: ["uploadUrl"],
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		let raw: unknown = input.items;

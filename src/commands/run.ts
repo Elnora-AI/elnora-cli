@@ -7,8 +7,8 @@
  */
 
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { basename, extname, join, parse, relative, resolve, sep } from "node:path";
+import { accessSync, constants as fsConstants, lstatSync, readdirSync, realpathSync } from "node:fs";
+import { basename, dirname, extname, join, parse, relative, resolve, sep } from "node:path";
 import type { Command } from "commander";
 import { attachGlobalOptions, resolveGlobalOptions } from "../adapters/cli.js";
 import { type BinaryResponse, ElnoraApiClient } from "../lib/client.js";
@@ -20,6 +20,7 @@ import {
 	getExitCode,
 	NotFoundError,
 	sanitizeErrorMessage,
+	scrub,
 	scrubData,
 	ValidationError,
 } from "../lib/errors.js";
@@ -35,8 +36,9 @@ import {
 } from "../lib/fs-safe.js";
 import { pollForResponse } from "../lib/poll.js";
 import { resolveApiKey } from "../lib/profiles.js";
-import { exitCodeOf, outcomeOf, type RunOutcome, reportOutcome, withTaskStatus } from "../lib/run-outcome.js";
+import { exitCodeOf, outcomeOf, type RunOutcome, withTaskStatus } from "../lib/run-outcome.js";
 import { readStdin } from "../lib/stdin.js";
+import { resolveStreamAiServerUrl } from "../lib/stream.js";
 import { streamReply } from "../lib/stream-reply.js";
 import { stripControlChars } from "../lib/tty.js";
 
@@ -83,8 +85,8 @@ export interface CollectedModelCalls {
 }
 
 export interface CollectWorkdirOptions {
-	/** Called with the path of every file that looks like a secret and stays out. */
-	onSensitiveFile?: (path: string) => void;
+	/** Called for every file that stays out because it looks like a secret or has hard links. */
+	onSkip?: (path: string, reason: "secret" | "hardlink") => void;
 	maxFiles?: number;
 	maxFileBytes?: number;
 	maxTotalBytes?: number;
@@ -97,10 +99,75 @@ export interface DownloadOutputsOptions {
 	maxTotalBytes?: number;
 }
 
-const IGNORED_WORKDIR_DIRS = new Set([".git", ".ssh", ".aws", ".gnupg", "node_modules", "__pycache__"]);
+const IGNORED_WORKDIR_DIRS = new Set([".git", ".ssh", ".aws", ".gnupg", ".kube", "node_modules", "__pycache__"]);
 
-const SENSITIVE_FILE_EXTENSIONS = new Set([".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ovpn"]);
-const SENSITIVE_EXACT_NAMES = new Set(["kubeconfig", "netrc", "_netrc", "htpasswd", "shadow", "master.key"]);
+const SENSITIVE_FILE_EXTENSIONS = new Set([
+	".env",
+	".pem",
+	".key",
+	".p12",
+	".pfx",
+	".jks",
+	".keystore",
+	".kdbx",
+	".ovpn",
+	".tfvars",
+]);
+const SENSITIVE_EXACT_NAMES = new Set([
+	".env",
+	"profiles.toml",
+	"kubeconfig",
+	"netrc",
+	"_netrc",
+	"htpasswd",
+	"shadow",
+	"master.key",
+	"sa-key.json",
+	"sa_key.json",
+	"application_default_credentials.json",
+	"terraform.tfstate",
+	"tokens.json",
+	"auth.json",
+	"private_key",
+	"private-key",
+	"credentials",
+	"apikey",
+	"api_key",
+	"api-key",
+	"password",
+	"passwords",
+	"passwd",
+	"secret",
+	"secrets",
+	"token",
+]);
+const SENSITIVE_PREFIXES = [
+	".env.",
+	".credentials",
+	".secrets",
+	"id_rsa",
+	"id_ed25519",
+	"id_ecdsa",
+	"id_dsa",
+	"private_key.",
+	"private-key.",
+	"privatekey",
+	"terraform.tfstate.",
+	"passwd",
+	"apikey.",
+	"api_key.",
+	"api-key.",
+	"password.",
+	"passwords.",
+	"credentials.",
+	"secret.",
+	"secrets.",
+	"token.",
+];
+/** A word of the name that ends like this names a secret: `secret`, `clientsecret`, `authtoken`. */
+const SENSITIVE_WORD_RE = /(?:secrets?|token|credentials?|apikey|passwords?|passwd|passphrase|kubeconfig)$/;
+/** `tokens` alone can be data (`tokens.csv`), but not after one of these words. */
+const TOKEN_KINDS = new Set(["access", "api", "auth", "id", "oauth", "refresh"]);
 
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const DANGEROUS_OUTPUT_NAMES = new Set(["desktop.ini", "autorun.inf"]);
@@ -113,30 +180,40 @@ function sha256(bytes: Buffer): string {
 /**
  * Explicit denylist for sensitive credential, key, and configuration files when
  * scanning a local directory via `--workdir`.
+ *
+ * Uses exact filenames, extensions, prefixes, and camelCase/separator-bounded
+ * word tokens so `clientSecret.json`, `serviceAccountKey.json`, `profiles.toml`,
+ * `apiKey.txt`, and `dbPassword.yaml` are blocked while legitimate life-sciences
+ * files (`secretion_assay.csv`, `secretory_pathway.md`, `tokenizer_config.json`)
+ * are never dropped.
  */
 export function isSensitiveWorkdirFile(fileName: string): boolean {
 	const lower = fileName.toLowerCase();
-	if (lower === ".env" || lower.startsWith(".env.")) return true;
 	if (SENSITIVE_EXACT_NAMES.has(lower)) return true;
 	for (const ext of SENSITIVE_FILE_EXTENSIONS) {
 		if (lower.endsWith(ext)) return true;
 	}
-	if (
-		lower.startsWith("id_rsa") ||
-		lower.startsWith("id_ed25519") ||
-		lower.startsWith("id_ecdsa") ||
-		lower.startsWith("id_dsa")
-	) {
-		return true;
-	}
-	if (lower.includes("credential") || lower.includes("secret") || lower.includes("token")) {
-		return true;
+	for (const prefix of SENSITIVE_PREFIXES) {
+		if (lower.startsWith(prefix)) return true;
 	}
 	if (lower.startsWith("gcloud") && lower.endsWith(".json")) {
 		return true;
 	}
 	if ((lower.startsWith("service-account") || lower.startsWith("service_account")) && lower.endsWith(".json")) {
 		return true;
+	}
+	const camelSplit = fileName
+		.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+		.toLowerCase();
+	const segments = camelSplit.split(/[^a-z0-9]+/).filter(Boolean);
+	for (let i = 0; i < segments.length; i++) {
+		if (SENSITIVE_WORD_RE.test(segments[i])) return true;
+		if (TOKEN_KINDS.has(segments[i]) && segments[i + 1] === "tokens") return true;
+		if (segments[i] === "api" && segments[i + 1] === "key") return true;
+		if (segments[i] === "private" && segments[i + 1] === "key") return true;
+		if (segments[i] === "sa" && segments[i + 1] === "key") return true;
+		if (segments[i] === "service" && segments[i + 1] === "account") return true;
 	}
 	return false;
 }
@@ -178,10 +255,13 @@ export function collectFilesFromDir(dir: string, opts?: CollectWorkdirOptions): 
 			if (st.isSymbolicLink()) continue;
 
 			if (st.isDirectory()) {
+				const relDir = full.slice(realRootPrefix.length).replace(/\\/g, "/").toLowerCase();
+				if (relDir === ".config/gcloud" || relDir === "config/gcloud") continue;
 				walk(full);
 			} else if (st.isFile()) {
-				if (isSensitiveWorkdirFile(entry.name)) {
-					opts?.onSensitiveFile?.(relative(realRoot, full));
+				const isSecret = isSensitiveWorkdirFile(entry.name);
+				if (isSecret || st.nlink > 1) {
+					opts?.onSkip?.(relative(realRoot, full), isSecret ? "secret" : "hardlink");
 					continue;
 				}
 				const realFile = realpathSync(full);
@@ -329,6 +409,12 @@ export function validateTraceOutPathUpfront(tracePath: string): string {
 	} catch (err) {
 		if (!isErrnoCode(err, "ENOENT")) throw err;
 	}
+	const parentDir = dirname(safePath);
+	try {
+		accessSync(parentDir, fsConstants.W_OK);
+	} catch {
+		throw new ValidationError(`--trace-out directory is not writable: '${parentDir}'.`);
+	}
 	return safePath;
 }
 
@@ -348,7 +434,7 @@ export async function collectTaskModelCalls(
 	client: Pick<ElnoraApiClient, "get">,
 	taskId: string,
 	maxPages = MAX_MODEL_CALL_PAGES,
-): Promise<CollectedModelCalls | null> {
+): Promise<CollectedModelCalls> {
 	const allItems: Record<string, unknown>[] = [];
 	const servedSet = new Set<string>();
 	const seenCursors = new Set<string>();
@@ -358,21 +444,14 @@ export async function collectTaskModelCalls(
 	let hasMore = false;
 
 	for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
-		let page: Record<string, unknown> | unknown[] | null;
-		try {
-			page = await client.get<Record<string, unknown>>("task_model_calls", {
-				pathParams: { id: taskId },
-				queryParams: {
-					used: pageIndex === 0 ? true : undefined,
-					limit: 100,
-					...(cursor ? { cursor } : {}),
-				},
-			});
-		} catch {
-			if (pageIndex === 0) return null;
-			hasMore = true;
-			break;
-		}
+		const page = await client.get<Record<string, unknown>>("task_model_calls", {
+			pathParams: { id: taskId },
+			queryParams: {
+				used: pageIndex === 0 ? true : undefined,
+				limit: 100,
+				...(cursor ? { cursor } : {}),
+			},
+		});
 
 		if (!page || typeof page !== "object") break;
 		pagesFetched++;
@@ -552,23 +631,28 @@ export async function downloadTaskOutputs(
 	return { downloaded, errors, outputsMissing };
 }
 
-async function uploadLocalFile(
-	client: ElnoraApiClient,
+export async function uploadLocalFile(
+	client: Pick<ElnoraApiClient, "post" | "putPresignedBytes">,
 	localPath: string,
-	folderId: string | undefined,
+	opts: { folderId?: string; enforceSecretDenylist?: boolean },
 ): Promise<UploadedArtifact> {
 	const safePath = assertNoSymlinkSegments(localPath, { allowMissingLeaf: false, label: "--attach" });
 	const fileName = basename(safePath);
+	if (opts.enforceSecretDenylist !== false && isSensitiveWorkdirFile(fileName)) {
+		throw new ValidationError(`Refusing to upload sensitive credential/config file '${fileName}'.`);
+	}
 	if (isHazardFilename(fileName)) {
 		throw new ValidationError(`File '${fileName}' has blocked hazard extension '${extractExtension(fileName)}'.`);
 	}
 	const bytes = readBoundedFileSync(safePath, MAX_UPLOAD_BYTES, {
 		rejectSymlinks: true,
+		rejectHardlinks: true,
 		label: "--attach",
 		emptyMessage: `Cannot attach empty 0-byte file '${fileName}'.`,
 		tooLargeMessage: (size) => `File '${fileName}' exceeds the 100 MB upload limit (${size} bytes).`,
 	});
 	const mime = guessMimeType(fileName);
+	const { folderId } = opts;
 	const endpoint = folderId ? "folder_upload" : "file_upload";
 	const body: Record<string, unknown> = {
 		fileName,
@@ -644,14 +728,18 @@ export function addRunCommand(program: Command): void {
 				failedDownloads: [] as FailedDownload[],
 			};
 
-			const flushTrace = () => {
-				if (!validatedTraceOutPath) return;
+			/** Returns the error when the file cannot be written. */
+			const flushTrace = (): ElnoraError | undefined => {
+				if (!validatedTraceOutPath) return undefined;
 				trace.endedAt = new Date().toISOString();
 				trace.durationMs = Date.now() - startMs;
 				try {
 					writeTraceFileSafely(validatedTraceOutPath, trace);
+					return undefined;
 				} catch (err) {
-					process.stderr.write(`Warning: failed to write trace file: ${sanitizeErrorMessage(err)}\n`);
+					return new ElnoraError(`Failed to write --trace-out file: ${sanitizeErrorMessage(err)}`, {
+						code: "TRACE_WRITE_FAILED",
+					});
 				}
 			};
 
@@ -661,6 +749,12 @@ export function addRunCommand(program: Command): void {
 						? JSON.stringify(formatErrorPayload(error), null, 2)
 						: formatErrorForHuman(error);
 				process.stderr.write(`${text}\n`);
+			};
+
+			/** Report an error of a run that ended. The first one is the reason in the trace. */
+			const reportError = (error: Error) => {
+				trace.error ??= formatErrorPayload(error);
+				printError(error);
 			};
 
 			try {
@@ -679,18 +773,27 @@ export function addRunCommand(program: Command): void {
 					if (st.isSymbolicLink() || !st.isFile()) {
 						throw new ValidationError(`--attach must be a regular file (symlinks are not allowed): '${rawAttach}'.`);
 					}
+					if (st.nlink > 1) {
+						throw new ValidationError(`Refusing hardlinked --attach file (nlink=${st.nlink} > 1): '${rawAttach}'.`);
+					}
 					explicitAttachPaths.push(safePath);
 				}
-				const heldBack: string[] = [];
+				const skipped = { secret: [] as string[], hardlink: [] as string[] };
 				const workdirPaths = opts.workdir
-					? collectFilesFromDir(opts.workdir as string, { onSensitiveFile: (path) => heldBack.push(path) })
+					? collectFilesFromDir(opts.workdir as string, { onSkip: (path, reason) => skipped[reason].push(path) })
 					: [];
-				if (heldBack.length > 0) {
+				const reportSkipped = (paths: string[], why: string, advice: string) => {
+					if (paths.length === 0) return;
 					process.stderr.write(
-						`Not attached from --workdir, because the name looks like a secret: ${stripControlChars(heldBack.join(", "))}. Use --attach for a file that is safe to send.\n`,
+						`Not attached from --workdir, because ${why}: ${stripControlChars(paths.join(", "))}. ${advice}\n`,
 					);
-				}
-				const attachPaths = [...explicitAttachPaths, ...workdirPaths];
+				};
+				reportSkipped(skipped.secret, "the name looks like a secret", "Use --attach for a file that is safe to send.");
+				reportSkipped(skipped.hardlink, "the file has hard links", "Attach a copy of it instead.");
+				const attachItems = [
+					...explicitAttachPaths.map((path) => ({ path, fromWorkdir: false })),
+					...workdirPaths.map((path) => ({ path, fromWorkdir: true })),
+				];
 
 				// 1. Resolve prompt text
 				let prompt = "";
@@ -699,6 +802,7 @@ export function addRunCommand(program: Command): void {
 					prompt = readBoundedFileSync(pfPath, MAX_PROMPT_CHARS * 4, {
 						allowEmpty: true,
 						rejectSymlinks: true,
+						rejectHardlinks: true,
 						label: "--prompt-file",
 						tooLargeMessage: () => `Prompt file exceeds maximum allowed size (${MAX_PROMPT_CHARS * 4} bytes).`,
 					}).toString("utf-8");
@@ -731,6 +835,9 @@ export function addRunCommand(program: Command): void {
 
 				const apiKey = resolveApiKey(profileName);
 				const client = new ElnoraApiClient(apiKey);
+				if (opts.stream !== false && !jsonMode) {
+					resolveStreamAiServerUrl(client.baseUrl);
+				}
 
 				// Without files:read the platform sends an empty file list, not an error, so check before the paid run.
 				// No scope list (or an empty one) means that the scopes are unknown.
@@ -755,10 +862,15 @@ export function addRunCommand(program: Command): void {
 
 				// 3. Upload validated --attach / --workdir inputs
 				const uploaded: UploadedArtifact[] = [];
-				for (const p of attachPaths) {
+				for (const item of attachItems) {
 					// No task id here: the platform would file the upload as an output of the task. The message below
 					// names the files in referencedFileIds, which links them as inputs.
-					uploaded.push(await uploadLocalFile(client, p, opts.folder as string | undefined));
+					uploaded.push(
+						await uploadLocalFile(client, item.path, {
+							folderId: opts.folder as string | undefined,
+							enforceSecretDenylist: item.fromWorkdir,
+						}),
+					);
 				}
 				trace.uploadedFiles = uploaded;
 
@@ -776,25 +888,25 @@ export function addRunCommand(program: Command): void {
 				// 5. Stream or poll; the saved reply decides the text and the outcome
 				let finalMessage: Record<string, unknown>;
 				let outcome: RunOutcome;
+				let unsaved: ElnoraError | undefined;
 				if (opts.stream !== false && !jsonMode) {
-					({ message: finalMessage, outcome } = await streamReply(client, {
-						taskId,
-						afterSequence: afterSeq,
-						apiKey,
-						timeoutMs,
-						quiet,
-					}));
+					({
+						message: finalMessage,
+						outcome,
+						unsaved,
+					} = await streamReply(client, { taskId, afterSequence: afterSeq, apiKey, timeoutMs, quiet }));
 				} else {
 					finalMessage = (await pollForResponse(client, taskId, afterSeq, { timeoutMs })) as Record<string, unknown>;
 					outcome = outcomeOf(finalMessage, taskId);
 					if (!jsonMode && finalMessage.content) {
-						process.stdout.write(`${stripControlChars(String(finalMessage.content), true)}\n`);
+						process.stdout.write(`${scrub(stripControlChars(String(finalMessage.content), true))}\n`);
 					}
 				}
 				trace.finalMessage = finalMessage;
 
 				// 6. Collect benchmark provenance (best-effort so missing optional endpoints never break run).
-				// Only the two lists that --download-outputs needs must be readable.
+				// The trace needs the model calls, and --download-outputs needs the two lists.
+				let modelCallsError: unknown;
 				const unreadLists: FailedDownload[] = [];
 				const unknownList = (list: string) => (err: unknown) => {
 					unreadLists.push({ fileId: "", fileName: `(${list} of the task)`, error: sanitizeErrorMessage(err) });
@@ -808,7 +920,10 @@ export function addRunCommand(program: Command): void {
 							queryParams: { includeMessages: false },
 						})
 						.catch(unknownList("file list")),
-					collectTaskModelCalls(client, taskId),
+					collectTaskModelCalls(client, taskId).catch((err) => {
+						modelCallsError = err;
+						return null;
+					}),
 					client.get("task_usage", { pathParams: { id: taskId } }).catch(() => null),
 					client.get("task_work_record", { pathParams: { id: taskId } }).catch(() => null),
 					client.get("task_attachments", { pathParams: { id: taskId } }).catch(unknownList("attachment list")),
@@ -828,13 +943,32 @@ export function addRunCommand(program: Command): void {
 				trace.usage = usage;
 				trace.workRecord = workRecord;
 
-				outcome = withTaskStatus(outcome, taskDetail);
-				reportOutcome(outcome);
-				if (outcome.status === "failed" || outcome.status === "cancelled") {
-					const reason = sanitizeErrorMessage(finalMessage.content || "The agent gave no reason.");
-					const error = new ElnoraError(`Task ${taskId} ${outcome.status}: ${reason}`, { code: "TASK_FAILED" });
-					trace.error = formatErrorPayload(error);
-					printError(error);
+				// 6b. Only a finished reply that the platform saved counts as a success.
+				outcome = withTaskStatus(outcome, taskDetail, taskId);
+				if (unsaved && outcome.status === "completed") {
+					outcome = { ...outcome, status: "failed" };
+					reportError(unsaved);
+				} else if (outcome.status === "needs_input") {
+					const { code, notice: suggestion } = outcome;
+					reportError(new ElnoraError(`Task ${taskId} waits for a person.`, { code, suggestion }));
+				} else if (outcome.status === "failed" || outcome.status === "cancelled") {
+					const reason = sanitizeErrorMessage(outcome.reason || finalMessage.content || "The agent gave no reason.");
+					const end = outcome.code ? "did not finish" : outcome.status;
+					const code = outcome.code ?? "TASK_FAILED";
+					const suggestion = outcome.code && `Read the task with: elnora tasks messages ${taskId}`;
+					reportError(new ElnoraError(`Task ${taskId} ${end}: ${reason}`, { code, suggestion }));
+				} else if (outcome.notice) {
+					process.stderr.write(`${outcome.notice}\n`);
+				}
+				// Only the trace shows the models that served the run, so only a run with --trace-out needs them.
+				const modelsMissing = modelCallsError !== undefined && validatedTraceOutPath !== undefined;
+				if (modelsMissing) {
+					const reason = sanitizeErrorMessage(modelCallsError);
+					reportError(
+						new ElnoraError(`Cannot read the models that served task ${taskId}: ${reason}`, {
+							code: "MODEL_CALLS_FAILED",
+						}),
+					);
 				}
 
 				// 7. Download outputs binary-safely if --download-outputs was specified. A missing file never exits 0.
@@ -862,13 +996,16 @@ export function addRunCommand(program: Command): void {
 					}
 				}
 
-				const exitCode = exitCodeOf(outcome) || (outputsMissing ? 1 : 0);
+				const exitCode = exitCodeOf(outcome) || (outputsMissing || modelsMissing ? 1 : 0);
 				const result = { status: outcome.status, partial: outcome.partial, stopReason: outcome.stopReason };
 				trace.downloadedOutputs = downloaded;
 				trace.failedDownloads = failedDownloads;
 				Object.assign(trace, result, { exitCode });
-				flushTrace();
-				if (exitCode !== 0) process.exitCode = exitCode;
+				if (modelsMissing && outcome.status === "completed") trace.status = "failed";
+				// Not thrown: the files are saved and the JSON result below must still come out.
+				const traceError = flushTrace();
+				if (traceError) printError(traceError);
+				if (exitCode !== 0 || traceError) process.exitCode = exitCode || 1;
 
 				if (jsonMode) {
 					const payload = scrubData({
@@ -888,7 +1025,8 @@ export function addRunCommand(program: Command): void {
 				trace.status = code === 124 ? "timeout" : "failed";
 				trace.exitCode = code;
 				trace.error = formatErrorPayload(error);
-				flushTrace();
+				const traceError = flushTrace();
+				if (traceError) process.stderr.write(`Warning: ${traceError.message}\n`);
 
 				printError(error);
 				process.exit(code);

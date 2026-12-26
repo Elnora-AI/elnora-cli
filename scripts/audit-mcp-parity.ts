@@ -63,8 +63,8 @@ const ALLOWED_PARAM_DIFFERENCES: Record<string, { cli?: string[]; mcp?: string[]
 	// Pairs are text on a command line, `dryRun` is a CLI preview, and `uploads` belongs to the
 	// inline `filesUploadContent`, which stands in for the local file commands.
 	elnora_bulk: { cli: ["dryRun", "pairs"], mcp: ["unsharePairs", "uploads"] },
-	// CSV to a local file, JSON text, and one `id` in MCP for both kinds of id. The CLI has no `tz` yet.
-	elnora_credits_usage: { cli: ["outputFile", "queryJson", "rowId", "viewId"], mcp: ["id", "querySpec", "tz"] },
+	// CSV to a local file, JSON text, and one `id` in MCP for both kinds of id.
+	elnora_credits_usage: { cli: ["outputFile", "queryJson", "rowId", "viewId"], mcp: ["id", "querySpec"] },
 };
 
 /**

@@ -148,7 +148,7 @@ excluded (they're members now).
 $CLI --compact orgs invitation-info --token <TOKEN>
 ```
 
-`--token` is a flag (not positional — `token` doesn't end in "Id").
+`--token` is a flag (not positional — `token` doesn't end in "Id"). The token is in the invitation link; `--compact` output of `orgs invitations` hides it like any other credential.
 
 ## Organization Library Commands
 

@@ -115,6 +115,7 @@ export function readBoundedFileSync(
 		emptyMessage?: string;
 		tooLargeMessage?: (size: number) => string;
 		rejectSymlinks?: boolean;
+		rejectHardlinks?: boolean;
 		label?: string;
 	},
 ): Buffer {
@@ -138,6 +139,11 @@ export function readBoundedFileSync(
 		const stat = fstatSync(fd);
 		if (!stat.isFile()) {
 			throw new ValidationError("Path is not a regular file.");
+		}
+		if (opts?.rejectHardlinks && stat.nlink > 1) {
+			throw new ValidationError(
+				`Refusing hardlinked ${opts.label ?? "file"} (nlink=${stat.nlink} > 1): '${filePath}'.`,
+			);
 		}
 		if (!opts?.allowEmpty && stat.size === 0) {
 			throw new ValidationError(opts?.emptyMessage ?? "Cannot read an empty 0-byte file.");

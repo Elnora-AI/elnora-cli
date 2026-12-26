@@ -466,6 +466,7 @@ export function buildProgram(registry: CommandRegistry): Command {
 									format: ctx.output.format,
 									compact: ctx.output.compact,
 									fields: ctx.output.fields,
+									rawFields: cmd.rawFields,
 								});
 							}
 							if (formatted) {

@@ -7,7 +7,7 @@
  */
 
 import { ElnoraError, NetworkError, RateLimitError, ServerError } from "./errors.js";
-import { awaitsHelpers, messageStatus, outcomeOf } from "./run-outcome.js";
+import { awaitsHelpers, isTaskRunning, messageStatus, outcomeOf } from "./run-outcome.js";
 import { sleep } from "./sleep.js";
 
 const TERMINAL_MESSAGE_STATUSES = new Set([
@@ -20,8 +20,6 @@ const TERMINAL_MESSAGE_STATUSES = new Set([
 	"cancelled",
 	"canceled",
 ]);
-
-const NON_TERMINAL_TASK_STATUSES = new Set(["draft", "running", "in_progress", "pending", "queued", "streaming"]);
 
 /** Failed message reads in a row that end the wait. */
 const MAX_READ_FAILURES = 5;
@@ -58,15 +56,14 @@ interface PollClient {
 }
 
 /** Undefined when the task cannot be read (a key without that scope, for example). */
-async function isTaskRunning(client: PollClient, taskId: string, signal: AbortSignal): Promise<boolean | undefined> {
+async function readTaskRunning(client: PollClient, taskId: string, signal: AbortSignal): Promise<boolean | undefined> {
 	try {
 		const task = await client.get<Record<string, unknown>>("task", {
 			pathParams: { id: taskId },
 			queryParams: { includeMessages: false },
 			signal,
 		});
-		if (typeof task?.status === "string" && NON_TERMINAL_TASK_STATUSES.has(task.status.toLowerCase())) return true;
-		return typeof task?.isRunning === "boolean" ? task.isRunning : undefined;
+		return isTaskRunning(task);
 	} catch {
 		return undefined;
 	}
@@ -143,7 +140,7 @@ export async function pollForResponse(
 		if (opts.signal?.aborted) throw new ElnoraError("Polling aborted by caller", { code: "ABORTED" });
 		if (limit.signal.aborted || Date.now() >= limit.deadline) break;
 
-		const taskRunning = await isTaskRunning(client, taskId, limit.signal);
+		const taskRunning = await readTaskRunning(client, taskId, limit.signal);
 		if (limit.signal.aborted) continue;
 		let messages: unknown;
 		try {

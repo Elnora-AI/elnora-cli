@@ -70,6 +70,7 @@ describe("account.update", () => {
 	test("throws ValidationError when no fields provided", async () => {
 		const ctx = mockContext();
 		await expect(accountUpdate.execute({ userId: "123" }, ctx)).rejects.toThrow(ValidationError);
+		await expect(accountUpdate.execute({ userId: "123" }, ctx)).rejects.toThrow("--first-name or --last-name");
 	});
 
 	test("calls PUT account_user with firstName (backend is PUT-only, not PATCH)", async () => {

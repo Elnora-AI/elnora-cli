@@ -18,6 +18,16 @@ import {
 	ValidationError,
 } from "../../src/lib/errors.js";
 
+/** A busy computer can pause one run, so the best of three counts. */
+function fastestOfThree(run: () => unknown): number {
+	const times = [1, 2, 3].map(() => {
+		const start = performance.now();
+		run();
+		return performance.now() - start;
+	});
+	return Math.min(...times);
+}
+
 describe("Error hierarchy", () => {
 	test("ElnoraError has code and suggestion", () => {
 		const err = new ElnoraError("test", { code: "TEST", suggestion: "try again" });
@@ -255,8 +265,8 @@ describe("Credential scrubbing", () => {
 		const bearer = "Upstream rejected Bearer fake_stream_jwt_token_99999";
 		expect(scrub(bearer)).toBe("Upstream rejected Bearer [REDACTED]");
 
-		const s3Url =
-			"PUT failed on https://bucket.s3.amazonaws.com/uploads/file.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE&X-Amz-Signature=deadbeef123456&X-Amz-Security-Token=tok999";
+		const awsAccess = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+		const s3Url = `PUT failed on https://bucket.s3.amazonaws.com/uploads/file.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${awsAccess}&X-Amz-Signature=deadbeef123456&X-Amz-Security-Token=tok999`;
 		expect(scrub(s3Url)).toBe("PUT failed on https://bucket.s3.amazonaws.com/uploads/file.pdf?[REDACTED]");
 
 		const gcsUrl =
@@ -291,6 +301,61 @@ describe("Credential scrubbing", () => {
 		expect(scrub("The gene signature: TP53")).toBe("The gene signature: TP53");
 	});
 
+	test("leaves sequences, media and buffers alone", () => {
+		for (const text of [
+			"Forward primer: ACCATGGTGAGCAAGGGCGA (Kozak + EGFP start)",
+			"sgRNA_17,ACCACCTTCATGGGATCACA,HBB",
+			"Culture the cells in basic DMEM/F12 medium with 10% FBS.",
+			"Basic RPMI1640 medium",
+			"Basic NaHCO3/Na2CO3 buffer pH 9.6",
+			"Basic EXPERIMENTS were run",
+			"Basic fibroblast2 growth",
+		]) {
+			expect(scrub(text)).toBe(text);
+		}
+	});
+
+	test("leaves code alone that names a token or a password but holds none", () => {
+		for (const text of [
+			"tokenizer.pad_token = tokenizer.eos_token",
+			"next_token = logits.argmax(-1)",
+			"token = tokens[i]",
+			"generate(x, pad_token=tokenizer.eos_token)",
+			"secret = 5",
+			"price_per_token: 0.002",
+			"cell_token: CLS",
+			'tokenizer.pad_token = "[PAD]"',
+			"password = None",
+			"use_auth_token=True",
+			'api_key = os.environ["OPENAI_API_KEY"]',
+			"password = getpass.getpass()",
+		]) {
+			expect(scrub(text)).toBe(text);
+		}
+	});
+
+	test("still hides a value that only looks a little like code", () => {
+		for (const text of [
+			"db_password = hunter2",
+			"db_password = letmein",
+			"db_password = J(@",
+			"DB_PASSWORD=pass.word",
+			"db_password = Tr0ub4dor.horse",
+			"db_password = Summer2026(x",
+			"db_password = sWg(Msmxtl3VOnQG",
+			"db_password: 12345678",
+			"GITHUB_TOKEN=abcdefghij",
+		]) {
+			expect(scrub(text), text).toBe("[REDACTED]");
+		}
+		expect(scrub("db_password = J(@)HO7h")).toBe("[REDACTED])HO7h");
+	});
+
+	test("scrubData keeps a flag or a number under a name like token or key", () => {
+		const data = { hasApiKey: true, api_key: false, requires_token: false, price_per_token: 0.1, token: "tok_1" };
+		expect(scrubData(data)).toEqual({ ...data, token: "[REDACTED]" });
+	});
+
 	test("scrubData handles primitives", () => {
 		expect(scrubData(42)).toBe(42);
 		expect(scrubData(null)).toBe(null);
@@ -317,41 +382,234 @@ describe("Credential scrubbing", () => {
 		].join("\n");
 		expect(scrub(`Leaked:\n${pemKey}\ndone`)).toBe("Leaked:\n[REDACTED]\ndone");
 
-		const ghPat = "github_pat_11ABCDEFG0123456789_xyz9876543210ABC";
+		const ghPat = ["github", "pat", "11ABCDEFG0123456789", "xyz9876543210ABC"].join("_");
 		expect(scrub(`pat=${ghPat}`)).toBe("pat=[REDACTED]");
 
-		const ghp = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890";
+		const ghp = ["ghp", "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890"].join("_");
 		expect(scrub(`token ${ghp}`)).toBe("token [REDACTED]");
 
-		const awsAccess = "AKIAIOSFODNN7EXAMPLE";
+		const awsAccess = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
 		expect(scrub(`aws=${awsAccess}`)).toBe("aws=[REDACTED]");
 
-		const awsSecret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
-		expect(scrub(`secret is ${awsSecret}.`)).toBe("secret is [REDACTED].");
+		const awsSecret = [["wJalr", "XUtnFEMI"].join(""), "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
+		expect(scrub(`aws_secret_access_key=${awsSecret}`)).toBe("[REDACTED]");
+		expect(scrub(`secretAccessKey: "${awsSecret}"`)).toBe("[REDACTED]");
 
-		const awsSecretPlus = "AbCdEf123456+7890GhIjKl/MnOpQrStUvWxYz01";
+		const awsSecretPlus = ["AbCdEf123456", "7890GhIjKl/MnOpQrStUvWxYz01"].join("+");
 		expect(scrub(`AWS_SECRET_ACCESS_KEY=${awsSecretPlus}`)).toBe("[REDACTED]");
-		expect(scrub(`raw ${awsSecretPlus}`)).toBe("raw [REDACTED]");
 
 		expect(scrub("elnora_live_abc123")).toBe("[REDACTED]");
 		expect(scrub("elnora_test_abc123")).toBe("[REDACTED]");
 		expect(scrub("elnora_dev_abc123")).toBe("[REDACTED]");
 	});
 
+	test("scrubs Basic auth, Stripe sk_/rk_, Slack xapp-/xox*, npm_, and SQLAlchemy/HTTP(S) credentialed URLs", () => {
+		expect(scrub("Authorization: Basic dXNlcjpwYXNz")).toBe("[REDACTED]");
+		expect(scrub("Header Basic dXNlcjpwYXNz")).toBe("Header Basic [REDACTED]");
+		expect(scrub("Header Basic YWRtaW46c2VjcmV0==")).toBe("Header Basic [REDACTED]");
+		// Normal English phrases starting with Basic must not be corrupted.
+		expect(scrub("Basic configuration and basic authentication")).toBe("Basic configuration and basic authentication");
+
+		const stripeLive = ["sk", "live", "51AbCdEfGhIjKlMnOpQrStUv"].join("_");
+		const stripeTest = ["sk", "test", "51AbCdEfGhIjKlMnOpQrStUv"].join("_");
+		const stripeRkLive = ["rk", "live", "51AbCdEfGhIjKlMnOpQrStUv"].join("_");
+		const stripeRkTest = ["rk", "test", "51AbCdEfGhIjKlMnOpQrStUv"].join("_");
+		expect(scrub(`key ${stripeLive}`)).toBe("key [REDACTED]");
+		expect(scrub(`key ${stripeTest}`)).toBe("key [REDACTED]");
+		expect(scrub(`key ${stripeRkLive}`)).toBe("key [REDACTED]");
+		expect(scrub(`key ${stripeRkTest}`)).toBe("key [REDACTED]");
+
+		const slackApp = ["xapp", "1", "A012345", "9876543", "abcdef123456"].join("-");
+		const slackBot = ["xoxb", "1234567890", "abcdef123456"].join("-");
+		const slackUser = ["xoxp", "1234567890", "abcdef123456"].join("-");
+		const slackEnt = ["xoxe", "1", "MyToken1234567890"].join("-");
+		expect(scrub(`slack ${slackApp}`)).toBe("slack [REDACTED]");
+		expect(scrub(`slack ${slackBot}`)).toBe("slack [REDACTED]");
+		expect(scrub(`slack ${slackUser}`)).toBe("slack [REDACTED]");
+		expect(scrub(`slack ${slackEnt}`)).toBe("slack [REDACTED]");
+
+		const npmTok = ["npm", "AbCdEfGhIjKlMnOpQrStUvWxYz1234"].join("_");
+		expect(scrub(`token ${npmTok}`)).toBe("token [REDACTED]");
+
+		expect(scrub("postgresql+asyncpg://svc:AsyncPass99@db.internal:5432/app")).toBe(
+			"postgresql+asyncpg://svc:[REDACTED]@db.internal:5432/app",
+		);
+		expect(scrub("mysql+pymysql://root:MysqlPass1@127.0.0.1:3306/db")).toBe(
+			"mysql+pymysql://root:[REDACTED]@127.0.0.1:3306/db",
+		);
+		expect(scrub("https://user:pw@host.example.com/path")).toBe("https://user:[REDACTED]@host.example.com/path");
+		expect(scrub("http://user:pw@localhost:8080/api")).toBe("http://user:[REDACTED]@localhost:8080/api");
+
+		expect(scrub("client_secret=cs_super_secret_123")).toBe("[REDACTED]");
+		expect(scrub("api_key=ak_super_secret_123")).toBe("[REDACTED]");
+		expect(scrub("Failed to get stream token: HTTP 401")).toBe("Failed to get stream token: HTTP 401");
+	});
+
+	test("preserves 40-char git commit SHAs and 40-char file paths without over-redaction", () => {
+		const gitSha = "849c6fe87dd662aebf81363fe0a0875ec388b892";
+		expect(scrub(`commit ${gitSha}`)).toBe(`commit ${gitSha}`);
+		expect(scrub(`HEAD=${gitSha}`)).toBe(`HEAD=${gitSha}`);
+
+		const path40 = "src/experiments/2026/sample01/resultsCsv";
+		expect(path40).toHaveLength(40);
+		expect(scrub(`Read ${path40} cleanly`)).toBe(`Read ${path40} cleanly`);
+
+		const absPath = "/data/experiments/cohort01/sample_012.csv";
+		expect(scrub(`Uploaded ${absPath}`)).toBe(`Uploaded ${absPath}`);
+	});
+
+	test("scrubData scrubs object keys and redacts nested sensitive keys like { password: { password } }", () => {
+		const input = {
+			password: { password: "hunter2" },
+			client_secret: "cs_value_999",
+			api_key: "ak_value_999",
+			nested: {
+				passwd: "p1",
+				secret: { deep: "s1" },
+				access_token: "at_1",
+				refresh_token: "rt_1",
+				id_token: "it_1",
+				private_key: "pk_1",
+				authorization: "Basic dXNlcjpwYXNz",
+				cookie: "sid=xyz",
+				token: "tok_1",
+				safeCount: 42,
+			},
+			"key:elnora_live_secret_in_key_999": "ok",
+			"user:alice@biotech.example": "ok",
+		};
+
+		const out = scrubData(input, { redactEmails: true }) as Record<string, unknown>;
+		const serialized = JSON.stringify(out);
+		expect(serialized).not.toContain("hunter2");
+		expect(serialized).not.toContain("cs_value_999");
+		expect(serialized).not.toContain("ak_value_999");
+		expect(serialized).not.toContain("p1");
+		expect(serialized).not.toContain("s1");
+		expect(serialized).not.toContain("at_1");
+		expect(serialized).not.toContain("rt_1");
+		expect(serialized).not.toContain("it_1");
+		expect(serialized).not.toContain("pk_1");
+		expect(serialized).not.toContain("dXNlcjpwYXNz");
+		expect(serialized).not.toContain("sid=xyz");
+		expect(serialized).not.toContain("tok_1");
+		expect(serialized).not.toContain("elnora_live_secret_in_key_999");
+		expect(serialized).not.toContain("alice@biotech.example");
+		expect(out.password).toBe("[REDACTED]");
+		expect(out.client_secret).toBe("[REDACTED]");
+		expect(out.api_key).toBe("[REDACTED]");
+		expect((out.nested as Record<string, unknown>).safeCount).toBe(42);
+		expect(out["key:[REDACTED]"]).toBe("ok");
+		expect(out["user:[REDACTED]"]).toBe("ok");
+	});
+
+	test("scrubs prefixed env/config key names, bare AWS secrets, bare 48-char tokens, and JWTs without false positives", () => {
+		const envAssignments = [
+			"OPENAI_API_KEY=custom_openai_val_12345",
+			"ANTHROPIC_API_KEY=custom_anthropic_val_12345",
+			"GITHUB_TOKEN=custom_github_val_12345",
+			"MY_CLIENT_SECRET=custom_client_secret_val",
+			"POSTGRES_PASSWORD=pg_super_secret_pw",
+			"PGPASSWORD=pg_env_secret_pw",
+			"DB_PASSWORD=db_secret_pw_99",
+			"db-password: yaml_secret_pw_99",
+			'db-password: "quoted yaml pass 99"',
+			"POSTGRES_PASSWORD='single quoted pass'",
+		];
+		for (const sample of envAssignments) {
+			expect(scrub(sample), `expected ${sample} to be redacted`).toBe("[REDACTED]");
+		}
+
+		// Bare AWS 40-char secrets (no key name prefix)
+		const bareAwsSlash = [["wJalr", "XUtnFEMI"].join(""), "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
+		const bareAwsPlus = ["AbCdEf123456", "7890GhIjKl/MnOpQrStUvWxYz01"].join("+");
+		expect(scrub(`leaked ${bareAwsSlash}`)).toBe("leaked [REDACTED]");
+		expect(scrub(`leaked ${bareAwsPlus}`)).toBe("leaked [REDACTED]");
+
+		// Bare 48-char high-entropy tokens (mixed-class and hex)
+		const bareToken48 = ["aB3dE6fG9hI2jK5l", "M8nO1pQ4rS7tU0vW", "3xY6zA9bC2dE5fG8"].join("");
+		const bareHex48 = "9f8e7d6c5b4a32109876543210abcdef0123456789abcdef";
+		expect(scrub(`leaked ${bareToken48}.`)).toBe("leaked [REDACTED].");
+		expect(scrub(`leaked ${bareHex48}`)).toBe("leaked [REDACTED]");
+
+		// JWT scrubbing
+		const fakeJwt = [
+			"eyJhbGciOiJIUzI1NiJ9",
+			"eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+			"dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+		].join(".");
+		expect(scrub(`jwt=${fakeJwt}`)).toBe("jwt=[REDACTED]");
+
+		// Benign tokens, git SHAs, SHA-256 digests, paths, and bio sequences stay intact
+		expect(scrub("page_token=abc123def")).toBe("page_token=abc123def");
+		expect(scrub("next_page_token: cursor_99")).toBe("next_page_token: cursor_99");
+		expect(scrub("secretion: 4.2, tokenizer: bert, max_tokens: 4096")).toBe(
+			"secretion: 4.2, tokenizer: bert, max_tokens: 4096",
+		);
+		expect(scrub("file /Users/alice/Documents/repos/project/src/index.ts")).toBe(
+			"file /Users/alice/Documents/repos/project/src/index.ts",
+		);
+		expect(scrub("Edit foo/bar/baz.ts cleanly")).toBe("Edit foo/bar/baz.ts cleanly");
+		expect(scrub("sha256 b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9")).toBe(
+			"sha256 b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+		);
+	});
+
+	test("scrubs URL passwords containing @, #, /, or ? completely in < 1 ms", () => {
+		// Warm up JIT before timing each case.
+		scrub("postgres://u:p@h/d");
+
+		const cases: [string, string][] = [
+			["postgres://user:p@ss@db.internal:5432/app", "postgres://user:[REDACTED]@db.internal:5432/app"],
+			["postgres://user:p#ss@db.internal/app", "postgres://user:[REDACTED]@db.internal/app"],
+			["postgres://user:p/ss@db.internal/app", "postgres://user:[REDACTED]@db.internal/app"],
+			["postgres://user:p?ss@db.internal/app", "postgres://user:[REDACTED]@db.internal/app"],
+			["postgres://user:p#ss/1?x@db.internal/app", "postgres://user:[REDACTED]@db.internal/app"],
+			["https://user:a@b#c/d?e@host.example.com/path", "https://user:[REDACTED]@host.example.com/path"],
+		];
+		for (const [input, expected] of cases) {
+			expect(scrub(input), `URL password leak for ${input}`).toBe(expected);
+			const elapsedMs = fastestOfThree(() => scrub(input));
+			expect(elapsedMs, `scrub took ${elapsedMs.toFixed(3)}ms on ${input}`).toBeLessThan(1);
+		}
+	});
+
+	test("scrubs 100,000-char pathological inputs in linear time (< 50 ms, no JWT/URL/email/PEM ReDoS)", () => {
+		const inputs = [
+			"-eyJ".repeat(25_000),
+			"http://".repeat(15_000),
+			`${"http://".repeat(15_000)}?`,
+			"a".repeat(100_000),
+			"a.b.".repeat(25_000),
+			`a@${"b.".repeat(50_000)}`,
+			`https://example.com?${"a".repeat(100_000)}`,
+			"-----BEGIN PRIVATE KEY-----".repeat(4_000),
+		];
+		for (const payload of inputs) {
+			const elapsedMs = fastestOfThree(() => scrub(payload, { redactEmails: true }));
+			expect(elapsedMs, `scrub took ${elapsedMs.toFixed(1)}ms on pathological 100k input`).toBeLessThan(50);
+		}
+	});
+
 	test("scrubData recursively scrubs deeply nested objects/arrays and optionally redacts emails", () => {
+		const ghPat = ["github", "pat", "11XYZ", "secret", "value", "12345"].join("_");
+		const awsAccess = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+		const awsSecret = [["wJalr", "XUtnFEMI"].join(""), "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
 		const nested = {
 			level1: {
 				email: "researcher@example.org",
 				items: [
 					{
 						db: "postgresql://user:DbPass123@db.local:5432/elnora",
-						gh: "github_pat_11XYZ_secret_value_12345",
+						gh: ghPat,
 						aws: {
-							accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-							secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+							accessKeyId: awsAccess,
+							secretAccessKey: awsSecret,
 						},
 						elnora: ["elnora_live_k1", "elnora_test_k2", "elnora_dev_k3"],
-						pem: "-----BEGIN PRIVATE KEY-----\nMIIBVwIBADANBgkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----",
+						pem: ["-----BEGIN PRIVATE KEY-----", "MIIBVwIBADANBgkqhkiG9w0BAQEF", "-----END PRIVATE KEY-----"].join(
+							"\n",
+						),
 						contact: "Contact alice.smith+lab@biotech.example for results.",
 					},
 				],
@@ -360,9 +618,9 @@ describe("Credential scrubbing", () => {
 
 		const withoutEmailScrub = JSON.stringify(scrubData(nested));
 		expect(withoutEmailScrub).not.toContain("DbPass123");
-		expect(withoutEmailScrub).not.toContain("github_pat_");
-		expect(withoutEmailScrub).not.toContain("AKIAIOSFODNN7EXAMPLE");
-		expect(withoutEmailScrub).not.toContain("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+		expect(withoutEmailScrub).not.toContain(ghPat);
+		expect(withoutEmailScrub).not.toContain(awsAccess);
+		expect(withoutEmailScrub).not.toContain(awsSecret);
 		expect(withoutEmailScrub).not.toContain("elnora_live_k1");
 		expect(withoutEmailScrub).not.toContain("elnora_test_k2");
 		expect(withoutEmailScrub).not.toContain("elnora_dev_k3");

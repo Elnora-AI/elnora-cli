@@ -63,6 +63,12 @@ export interface ElnoraCommand<I = unknown, O = unknown> {
 	 */
 	stdinField?: string;
 
+	/**
+	 * Optional: output fields that are never scrubbed, because the user asked for exactly this value:
+	 * the content of a file, or the signed address of an upload.
+	 */
+	rawFields?: readonly string[];
+
 	/** Execute the command */
 	execute(input: I, ctx: CommandContext): Promise<O>;
 

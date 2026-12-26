@@ -13,6 +13,8 @@ export interface OutputOptions {
 	format: OutputFormat;
 	compact?: boolean;
 	fields?: string[];
+	/** See `rawFields` of ElnoraCommand. */
+	rawFields?: readonly string[];
 }
 
 export function filterFields(data: unknown, fields: string[]): unknown {
@@ -229,8 +231,8 @@ function toMarkdown(data: unknown): string {
 export function formatOutput(data: unknown, options: OutputOptions): string {
 	// A raw top-level string (e.g. file content) passes through unscrubbed, matching
 	// the bespoke/--json path — never redact a user's own file content.
-	// Objects/arrays are still recursively scrubbed for credentials.
-	let output = typeof data === "string" ? data : scrubData(data);
+	// Objects/arrays are still recursively scrubbed for credentials, except the command's raw fields.
+	let output = typeof data === "string" ? data : scrubData(data, { rawFields: options.rawFields });
 
 	if (options.fields) {
 		output = filterFields(output, options.fields);

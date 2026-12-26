@@ -5,7 +5,7 @@ import type { OutputFormat } from "../../lib/output.js";
 import { pollForResponse, timeoutError } from "../../lib/poll.js";
 import { resolveApiKey } from "../../lib/profiles.js";
 import { outcomeOf, reportOutcome } from "../../lib/run-outcome.js";
-import { collectStreamResponse } from "../../lib/stream.js";
+import { collectStreamResponse, resolveStreamAiServerUrl } from "../../lib/stream.js";
 import { streamReply } from "../../lib/stream-reply.js";
 import { parseFileRefs } from "../_shared/lists.js";
 
@@ -42,6 +42,8 @@ export const tasksCreate: ElnoraCommand<Input> = {
 
 	async execute(input, ctx) {
 		const referencedFileIds = parseFileRefs(input.fileRefs);
+		// A refused stream address must stop the command before the agent starts to work.
+		if (input.message && input.stream && ctx.mode === "cli") resolveStreamAiServerUrl(ctx.client.baseUrl);
 		const result = (await ctx.client.post("tasks", {
 			title: input.title,
 			initialMessage: input.message,

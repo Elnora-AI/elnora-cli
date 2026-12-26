@@ -4,12 +4,13 @@
  * Design: status (thinking, tools) → stderr, content (tokens) → stdout.
  * This makes streaming pipeable: elnora tasks send ... --stream > response.txt
  *
- * The platform can withdraw a draft. A terminal shows tokens as they come and the corrected
- * text on a new line; a pipe or file gets only the final text, from finish().
+ * The platform can withdraw a draft. A terminal shows the reply while it is written, line by line with
+ * `scrubLineBuffered`, and the corrected text on a new line; a pipe or file gets only the final text,
+ * from finish().
  */
 
 import pc from "picocolors";
-import { sanitizeErrorMessage } from "./errors.js";
+import { sanitizeErrorMessage, scrub } from "./errors.js";
 import type { StreamEvent } from "./stream.js";
 import { isColorEnabled, isTTY, stripControlChars } from "./tty.js";
 
@@ -24,16 +25,19 @@ export class StreamRenderer {
 	private quiet: boolean;
 	/** Print tokens as they come (stdout is a terminal). */
 	private live: boolean;
+	/** Print only whole lines while the reply is written: a secret can arrive in several tokens. */
+	private scrubLineBuffered: boolean;
 	/** The reply so far. */
 	private reply = "";
 	/** The part of the reply that is on stdout. */
 	private printed = "";
 	private lineEnded = false;
 
-	constructor(opts?: { quiet?: boolean }) {
+	constructor(opts?: { quiet?: boolean; scrubLineBuffered?: boolean }) {
 		this.useColor = isColorEnabled();
 		this.live = isTTY();
 		this.quiet = opts?.quiet ?? false;
+		this.scrubLineBuffered = opts?.scrubLineBuffered ?? false;
 	}
 
 	/** The reply as the stream told it so far. */
@@ -61,15 +65,17 @@ export class StreamRenderer {
 				this.startSpinner((event as { content: string }).content);
 				break;
 
-			case "token":
+			case "token": {
 				this.stopSpinner();
 				this.reply = event.replace ? event.content : this.reply + event.content;
-				if (this.live) this.printReply();
+				if (this.live) this.printReply(!this.scrubLineBuffered);
 				break;
+			}
 
 			case "completed":
 			case "done":
 			case "awaiting_input":
+			case "awaiting_approval":
 			case "ask_user":
 			case "approval_required":
 				this.stopSpinner();
@@ -102,14 +108,21 @@ export class StreamRenderer {
 		if (this.reply) this.endLine();
 	}
 
-	private printReply(): void {
-		if (this.reply === this.printed) return;
-		const continues = this.reply.startsWith(this.printed);
+	/** Stop without a saved reply. A terminal still gets the line that was open. */
+	close(): void {
+		this.stopSpinner();
+		if (this.live) this.printReply();
+	}
+
+	private printReply(withOpenLine = true): void {
+		const ready = withOpenLine ? this.reply : this.reply.slice(0, this.reply.lastIndexOf("\n") + 1);
+		if (ready === this.printed) return;
+		const continues = ready.startsWith(this.printed);
 		if (!continues) this.endLine();
-		const missing = continues ? this.reply.slice(this.printed.length) : this.reply;
-		this.printed = this.reply;
+		const missing = continues ? ready.slice(this.printed.length) : ready;
+		this.printed = ready;
 		if (!missing) return;
-		process.stdout.write(stripControlChars(missing, true));
+		process.stdout.write(scrub(stripControlChars(missing, true)));
 		this.lineEnded = false;
 	}
 
@@ -123,7 +136,7 @@ export class StreamRenderer {
 		if (this.quiet) return;
 
 		this.stopSpinner();
-		this.currentLabel = stripControlChars(label);
+		this.currentLabel = scrub(stripControlChars(label));
 		this.spinnerFrame = 0;
 
 		// Only animate in TTY

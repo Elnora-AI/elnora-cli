@@ -66,7 +66,7 @@ $CLI --compact search files --query "template" --page 2
 
 ```bash
 $CLI --compact search file-content --query "annealing temperature"
-$CLI --compact search file-content --query "BRCA1" --page-size 50
+$CLI --compact search file-content --query "BRCA1" --page-size 10
 ```
 
 Full-text search inside file contents. Also available as `files search-content`. To find a file by its name only, use `files search --q "..."`.

@@ -17,6 +17,7 @@ export const filesVersionContent: ElnoraCommand<Input> = {
 	description: "Get the raw content of a specific file version",
 	inputSchema,
 	outputSchema: z.any(),
+	rawFields: ["content"],
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

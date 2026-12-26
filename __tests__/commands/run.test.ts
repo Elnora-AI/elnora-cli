@@ -1,5 +1,7 @@
 import {
+	chmodSync,
 	existsSync,
+	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -20,12 +22,13 @@ import {
 	collectTaskModelCalls,
 	downloadTaskOutputs,
 	isSensitiveWorkdirFile,
+	uploadLocalFile,
 	validateOutputFileName,
 	writeTraceFileSafely,
 } from "../../src/commands/run.js";
 import { type BinaryResponse, ElnoraApiClient } from "../../src/lib/client.js";
 import { ElnoraError, ValidationError } from "../../src/lib/errors.js";
-import { captureOutput, fakePlatform, saved, sse, status, TASK_ID } from "./fake-platform.js";
+import { captureOutput, fakePlatform, saved, skipWaits, sse, status, TASK_ID } from "./fake-platform.js";
 
 const STREAM = `GET /tasks/${TASK_ID}/stream`;
 const MESSAGES = `GET /tasks/${TASK_ID}/messages`;
@@ -51,22 +54,23 @@ describe("elnora run", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	async function run(args: string[], options: { terminal?: boolean } = {}) {
+	async function run(args: string[], options: { terminal?: boolean; trace?: boolean } = {}) {
 		const program = new Command();
 		addRunCommand(program);
 		const traceFile = join(dir, "trace.json");
+		const traceArgs = options.trace === false ? [] : ["--trace-out", traceFile];
 		vi.spyOn(process, "exit").mockImplementation(((code: number) => {
 			process.exitCode = code;
 		}) as typeof process.exit);
 		const output = captureOutput(options.terminal);
 		try {
-			await program.parseAsync(["node", "elnora", "run", "Do it", "--trace-out", traceFile, ...args]);
+			await program.parseAsync(["node", "elnora", "run", "Do it", ...traceArgs, ...args]);
 		} finally {
 			output.restore();
 		}
 		return {
 			...output.text,
-			trace: JSON.parse(readFileSync(traceFile, "utf-8")),
+			trace: options.trace === false ? null : JSON.parse(readFileSync(traceFile, "utf-8")),
 			exitCode: process.exitCode ?? 0,
 		};
 	}
@@ -132,6 +136,65 @@ describe("elnora run", () => {
 		});
 	});
 
+	test.each([
+		["a question", { type: "ask_user" }, { status: "completed" }, 7, "TASK_AWAITING_INPUT"],
+		["an approval", { type: "approval_required" }, {}, 7, "TASK_AWAITING_APPROVAL"],
+		["an error", { type: "error", content: "Pipeline crashed" }, {}, 1, "failed: Pipeline crashed"],
+	])(
+		"%s at the end of the stream counts when the saved reply does not name it",
+		async (_name, last, meta, code, text) => {
+			fakePlatform({
+				[STREAM]: sse({ type: "token", content: "Some text." }, last),
+				[MESSAGES]: saved("Some text.", meta),
+			});
+			const { trace, exitCode } = await run([]);
+			expect(exitCode).toBe(code);
+			expect(JSON.stringify(trace.error)).toContain(text);
+		},
+	);
+
+	test.each([
+		["reply", { [MESSAGES]: saved("", { status: "error", error: "Out of memory in step 3" }) }],
+		["task", { [MESSAGES]: saved("Half."), [TASK]: { status: "failed", error: "Out of memory in step 3" } }],
+	])("says why the run failed, as the %s names it", async (_name, routes) => {
+		fakePlatform(routes);
+		const { err, exitCode } = await run(["--no-stream"]);
+		expect(err).toContain("failed: Out of memory in step 3");
+		expect(exitCode).toBe(1);
+	});
+
+	test("says that the task still runs, and how to read it later", async () => {
+		fakePlatform({ [MESSAGES]: saved("Done."), [TASK]: { status: "running" } });
+		const { err, exitCode } = await run(["--no-stream"]);
+		expect(JSON.parse(err)).toEqual({
+			error: `Task ${TASK_ID} did not finish: the status is still 'running'`,
+			code: "TASK_INCOMPLETE",
+			suggestion: `Read the task with: elnora tasks messages ${TASK_ID}`,
+		});
+		expect(exitCode).toBe(1);
+	});
+
+	test("a question whose saved copy cannot be read still exits 7", async () => {
+		fakePlatform({ [STREAM]: sse({ type: "ask_user", content: "Which cell line?" }), [MESSAGES]: status(403) });
+		const { out, err, exitCode } = await run([]);
+		expect(out).toBe("Which cell line?\n");
+		expect(err).toContain("TASK_AWAITING_INPUT");
+		expect(exitCode).toBe(7);
+	});
+
+	test("unknown served models matter only for the trace, and the result still comes out", async () => {
+		const routes = { [MESSAGES]: saved("Done."), [`GET /tasks/${TASK_ID}/model-calls`]: status(404) };
+		fakePlatform(routes);
+		const plain = await run(["--json"], { trace: false });
+		expect(plain.err).toBe("");
+		expect(plain.exitCode).toBe(0);
+
+		const traced = await run(["--json"]);
+		expect(JSON.parse(traced.out)).toMatchObject({ status: "completed", content: "Done." });
+		expect(traced.trace).toMatchObject({ status: "failed", exitCode: 1, error: { code: "MODEL_CALLS_FAILED" } });
+		expect(traced.exitCode).toBe(1);
+	});
+
 	test("a corrected reply is printed whole, not cut at the old length", async () => {
 		fakePlatform({
 			[STREAM]: sse(
@@ -166,13 +229,47 @@ describe("elnora run", () => {
 		expect(out).toBe("one[2J\ntwo\tthree\n");
 	});
 
+	test("a credential that arrives in two tokens does not reach the terminal", async () => {
+		const reply = `Key: ${["elnora", "live", "splitLeak12345"].join("_")}\nDone.`;
+		fakePlatform({
+			[STREAM]: sse(
+				{ type: "token", content: reply.slice(0, 14) },
+				{ type: "token", content: reply.slice(14) },
+				{ type: "completed" },
+			),
+			[MESSAGES]: saved(reply),
+		});
+		const { out } = await run([], { terminal: true });
+		expect(out).toBe("Key: [REDACTED]\nDone.\n");
+	});
+
+	test("a stream address on another host creates no task", async () => {
+		const platform = fakePlatform({ [MESSAGES]: saved("Done.") });
+		vi.stubEnv("ELNORA_AI_SERVER_URL", "https://other.example/ai-server");
+		const { err, exitCode } = await run([]);
+		expect(err).toContain("SSRF_BLOCKED");
+		expect(platform.requests).toEqual([]);
+		expect(exitCode).toBe(1);
+	});
+
+	test("names the --workdir files with hard links that stay out", async () => {
+		const workdir = join(dir, "inputs");
+		mkdirSync(workdir);
+		writeFileSync(join(dir, "plate.csv"), "a,b");
+		linkSync(join(dir, "plate.csv"), join(workdir, "plate.csv"));
+		const platform = fakePlatform({ [MESSAGES]: saved("Done.") });
+		const { err } = await run(["--no-stream", "--workdir", workdir]);
+		expect(err).toContain("because the file has hard links: plate.csv. Attach a copy of it instead.");
+		expect(platform.routes()).not.toContain("POST /files/upload");
+	});
+
 	test("names the --workdir files that look like secrets and stay out", async () => {
 		const workdir = join(dir, "inputs");
 		mkdirSync(join(workdir, "raw"), { recursive: true });
-		writeFileSync(join(workdir, "raw", "secretome.csv"), "a,b");
+		writeFileSync(join(workdir, "raw", "client_secret.csv"), "a,b");
 		const platform = fakePlatform({ [MESSAGES]: saved("Done.") });
 		const { err, exitCode } = await run(["--no-stream", "--workdir", workdir]);
-		expect(err).toContain(join("raw", "secretome.csv"));
+		expect(err).toContain(join("raw", "client_secret.csv"));
 		expect(platform.routes()).not.toContain("POST /files/upload");
 		expect(exitCode).toBe(0);
 	});
@@ -188,9 +285,9 @@ describe("elnora run", () => {
 		const base = { [MESSAGES]: saved("Done."), [WHOAMI]: { scopes: ["*"] }, [ATTACHMENTS]: [] };
 
 		/** Attach one local file with the text "original". */
-		async function runWithAttachment(routes: Record<string, unknown>) {
+		async function runWithAttachment(routes: Record<string, unknown>, fileName = "protocol.md") {
 			vi.spyOn(ElnoraApiClient.prototype, "putPresignedBytes").mockResolvedValue();
-			const file = join(dir, "protocol.md");
+			const file = join(dir, fileName);
 			writeFileSync(file, "original");
 			const platform = fakePlatform({
 				...base,
@@ -283,6 +380,14 @@ describe("elnora run", () => {
 			expect(bodyOf("POST /files/upload")).toMatchObject({ fileName: "protocol.md" });
 			expect(bodyOf("POST /files/upload")).not.toHaveProperty("taskId");
 			expect(bodyOf(SEND)).toMatchObject({ referencedFileIds: ["f1"] });
+		});
+
+		test("--attach sends a file whose name looks like a secret, because the user named it", async () => {
+			const { platform } = await runWithAttachment(
+				{ "GET /files/f1/download": () => new Response("original") },
+				"token_counts.csv",
+			);
+			expect(platform.routes()).toContain("POST /files/upload");
 		});
 
 		test("stops before creating a task when the key cannot read files", async () => {
@@ -402,6 +507,29 @@ describe("collectTaskModelCalls — servedModels extraction & pagination", () =>
 		expect(cycled?.pagesFetched).toBe(2);
 		expect(cycled?.servedModels).toEqual(["model-a"]);
 	});
+
+	test("fails closed (propagates error) when /model-calls returns HTTP 500 on page 0 or a later page", async () => {
+		const page0FailClient = {
+			get: vi.fn().mockRejectedValue(new ElnoraError("HTTP 500", { code: "SERVER_ERROR" })),
+		};
+		await expect(
+			collectTaskModelCalls(page0FailClient as unknown as Pick<ElnoraApiClient, "get">, "task-500-p0"),
+		).rejects.toThrow("HTTP 500");
+
+		let page = 0;
+		const page2FailClient = {
+			get: vi.fn().mockImplementation(async () => {
+				page++;
+				if (page === 1) {
+					return { items: [{ id: "c1", servedModel: "claude-opus-4-6" }], hasMore: true, nextCursor: "cur-2" };
+				}
+				throw new ElnoraError("HTTP 500 page 2", { code: "SERVER_ERROR" });
+			}),
+		};
+		await expect(
+			collectTaskModelCalls(page2FailClient as unknown as Pick<ElnoraApiClient, "get">, "task-500-p2"),
+		).rejects.toThrow("HTTP 500 page 2");
+	});
 });
 
 describe("workdir secret denylist, symlink defenses, and caps", () => {
@@ -415,38 +543,94 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 		rmSync(tmpDir, { recursive: true, force: true });
 	});
 
-	test("isSensitiveWorkdirFile matches required secret and key patterns", () => {
+	test("isSensitiveWorkdirFile matches precise secret/key patterns while preserving life-sciences files", () => {
 		const blocked = [
 			".env",
 			".env.local",
 			".env.production",
+			"prod.env",
+			"profiles.toml",
+			"clientSecret.json",
+			"serviceAccountKey.json",
+			"apiKey.txt",
+			"accessToken.json",
+			"privateKey.txt",
+			"dbPassword.yaml",
 			"tls.pem",
 			"private.key",
 			"cert.p12",
 			"identity.pfx",
+			"trust.jks",
+			"vault.kdbx",
+			"client.ovpn",
 			"id_rsa",
 			"id_rsa.pub",
 			"id_ed25519",
 			"id_ed25519_work",
+			"private_key",
+			"private_key.txt",
+			"privatekey.json",
+			"sa-key.json",
 			"aws-credentials.json",
+			"credentials.json",
+			"application_default_credentials.json",
 			"app_secret.yaml",
+			"secrets.json",
 			"auth_token.txt",
+			"tokens.json",
+			"auth.json",
 			"gcloud.json",
 			"gcloud-prod.json",
 			"service-account.json",
 			"service-account-prod.json",
+			"terraform.tfstate",
+			"terraform.tfstate.backup",
+			"prod.tfvars",
+			"kubeconfig",
+			"apikey.txt",
+			"api_key.txt",
+			"api-key.txt",
+			"password.txt",
+			"passwords.csv",
+			"passwd",
+			"id_rsa_work",
+			"id_rsa-prod",
+			"id_rsa (1)",
+			"id_ed25519-github",
+			"credentials (1).json",
+			"credentials copy.json",
+			"client_secret (1).json",
+			"api_tokens.csv",
+			"access_tokens.json",
+			"oauth-tokens.yaml",
+			"clientsecret.json",
+			"authtoken.txt",
+			"mysecrets.txt",
 		];
 		for (const name of blocked) {
 			expect(isSensitiveWorkdirFile(name), `expected ${name} to be blocked`).toBe(true);
 		}
 
-		const allowed = ["sample.csv", "protocol.md", "results.json", "analysis.py", "figure1.png"];
+		const allowed = [
+			"sample.csv",
+			"protocol.md",
+			"results.json",
+			"analysis.py",
+			"figure1.png",
+			"secretion_assay.csv",
+			"secretory_pathway.md",
+			"tokenizer_config.json",
+			"SecretionAssay.csv",
+			"TokenizerConfig.json",
+			"secretome (1).csv",
+			"tokens.csv",
+		];
 		for (const name of allowed) {
 			expect(isSensitiveWorkdirFile(name), `expected ${name} to be allowed`).toBe(false);
 		}
 	});
 
-	test("collectFilesFromDir excludes gcloud.json, keys/id_rsa, secret dirs, and symlinks while keeping safe files", () => {
+	test("collectFilesFromDir excludes secret files, sensitive dirs, symlinks, and external hardlinks while keeping life-sciences files", () => {
 		const workdir = join(tmpDir, "workspace");
 		mkdirSync(join(workdir, "keys"), { recursive: true });
 		mkdirSync(join(workdir, "data"), { recursive: true });
@@ -454,11 +638,24 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 		mkdirSync(join(workdir, ".ssh"), { recursive: true });
 		mkdirSync(join(workdir, ".aws"), { recursive: true });
 		mkdirSync(join(workdir, ".gnupg"), { recursive: true });
+		mkdirSync(join(workdir, ".kube"), { recursive: true });
+		mkdirSync(join(workdir, ".config", "gcloud"), { recursive: true });
 		mkdirSync(join(workdir, "node_modules", "pkg"), { recursive: true });
 
 		// Secret files that MUST be skipped
+		writeFileSync(join(workdir, "profiles.toml"), '[default]\napi_key = "k"\n');
+		writeFileSync(join(workdir, "clientSecret.json"), '{"client_secret":"s"}');
+		writeFileSync(join(workdir, "serviceAccountKey.json"), '{"private_key":"k"}');
+		writeFileSync(join(workdir, "apiKey.txt"), "k");
+		writeFileSync(join(workdir, "dbPassword.txt"), "pw");
 		writeFileSync(join(workdir, "gcloud.json"), '{"type":"service_account"}');
+		writeFileSync(join(workdir, "sa-key.json"), '{"private_key":"secret"}');
 		writeFileSync(join(workdir, "service-account-prod.json"), '{"private_key":"secret"}');
+		writeFileSync(join(workdir, "prod.env"), "DB_PASS=1");
+		writeFileSync(join(workdir, "terraform.tfstate"), "{}");
+		writeFileSync(join(workdir, "apikey.txt"), "k");
+		writeFileSync(join(workdir, "password.txt"), "pw");
+		writeFileSync(join(workdir, "keys", "private_key"), "KEY");
 		writeFileSync(join(workdir, "keys", "id_rsa"), "PRIVATE KEY");
 		writeFileSync(join(workdir, "keys", "id_ed25519"), "PRIVATE KEY");
 		writeFileSync(join(workdir, "keys", "server.pem"), "PEM");
@@ -473,21 +670,33 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 		writeFileSync(join(workdir, ".ssh", "config"), "Host *");
 		writeFileSync(join(workdir, ".aws", "credentials"), "[default]");
 		writeFileSync(join(workdir, ".gnupg", "secring.gpg"), "gpg");
+		writeFileSync(join(workdir, ".kube", "config"), "kube");
+		writeFileSync(join(workdir, ".config", "gcloud", "credentials.db"), "db");
 		writeFileSync(join(workdir, "node_modules", "pkg", "index.js"), "module.exports = {}");
 
-		// External victim file linked from inside workdir
+		// External victim file symlinked AND hardlinked from inside workdir
 		const outside = join(tmpDir, "outside.txt");
 		writeFileSync(outside, "do not exfiltrate");
 		symlinkSync(outside, join(workdir, "linked-outside.txt"));
+		linkSync(outside, join(workdir, "hardlinked-outside.txt"));
 
-		// Safe data files that MUST be included
+		// Safe life-sciences & data files that MUST be included
 		writeFileSync(join(workdir, "sample.csv"), "a,b\n1,2\n");
+		writeFileSync(join(workdir, "secretion_assay.csv"), "well,conc\nA1,4.2\n");
 		writeFileSync(join(workdir, "data", "protocol.md"), "# Protocol\n");
+		writeFileSync(join(workdir, "data", "secretory_pathway.md"), "# Secretory pathway\n");
+		writeFileSync(join(workdir, "data", "tokenizer_config.json"), '{"model_max_length":512}\n');
 
 		const collected = collectFilesFromDir(workdir);
 		const realWorkdir = realpathSync(workdir);
 		const relNames = collected.map((p) => relative(realWorkdir, p).replace(/\\/g, "/"));
-		expect(relNames).toEqual(["data/protocol.md", "sample.csv"]);
+		expect(relNames).toEqual([
+			"data/protocol.md",
+			"data/secretory_pathway.md",
+			"data/tokenizer_config.json",
+			"sample.csv",
+			"secretion_assay.csv",
+		]);
 	});
 
 	test("collectFilesFromDir rejects symlinked workdir root and enforces file-count and byte caps", () => {
@@ -504,6 +713,33 @@ describe("workdir secret denylist, symlink defenses, and caps", () => {
 		expect(() => collectFilesFromDir(realDir, { maxFiles: 2 })).toThrow(/maximum file limit/i);
 		expect(() => collectFilesFromDir(realDir, { maxFileBytes: 4 })).toThrow(/per-file size limit/i);
 		expect(() => collectFilesFromDir(realDir, { maxTotalBytes: 12 })).toThrow(/total size exceeds/i);
+	});
+
+	test("uploadLocalFile reapplies the secret denylist for profiles.toml, camelCase secrets, and .env while uploading life-sciences files", async () => {
+		const postSpy = vi.fn().mockResolvedValue({
+			fileId: "f-bio-1",
+			versionId: "v-bio-1",
+			uploadUrl: "http://127.0.0.1:5345/upload-slot/1",
+		});
+		const putSpy = vi.fn().mockResolvedValue(undefined);
+		const mockClient = { post: postSpy, putPresignedBytes: putSpy };
+
+		const blockedFiles = ["profiles.toml", "clientSecret.json", "serviceAccountKey.json", "prod.env"];
+		for (const name of blockedFiles) {
+			const filePath = join(tmpDir, name);
+			writeFileSync(filePath, "SENSITIVE=1");
+			await expect(uploadLocalFile(mockClient, filePath, {}), `expected ${name} blocked`).rejects.toThrow(
+				ValidationError,
+			);
+		}
+		expect(postSpy).not.toHaveBeenCalled();
+
+		const bioPath = join(tmpDir, "secretion_assay.csv");
+		writeFileSync(bioPath, "well,conc\nA1,4.2\n");
+		const uploaded = await uploadLocalFile(mockClient, bioPath, {});
+		expect(uploaded.fileName).toBe("secretion_assay.csv");
+		expect(postSpy).toHaveBeenCalledTimes(2);
+		expect(putSpy).toHaveBeenCalledTimes(1);
 	});
 });
 
@@ -537,6 +773,9 @@ describe("trace file symlink protection and permissions", () => {
 
 	test("writes trace atomically with 0600 permissions, recursive secret scrubbing, and email redaction", () => {
 		const tracePath = join(tmpDir, "trace.json");
+		const ghPat = ["github", "pat", "11ABCDEF", "secret", "123456"].join("_");
+		const awsKey = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+		const awsSecret = [["wJalr", "XUtnFEMI"].join(""), "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
 		writeTraceFileSafely(tracePath, {
 			status: "completed",
 			whoami: { email: "scientist@biolab.example", userId: "u-1" },
@@ -544,10 +783,12 @@ describe("trace file symlink protection and permissions", () => {
 				details: [
 					{
 						db: "postgres://svc:TopSecret99@db.local:5432/prod",
-						pem: "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----",
-						gh: "github_pat_11ABCDEF_secret_123456",
-						awsKey: "AKIAIOSFODNN7EXAMPLE",
-						awsSecret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+						pem: ["-----BEGIN PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEF", "-----END PRIVATE KEY-----"].join(
+							"\n",
+						),
+						gh: ghPat,
+						awsKey,
+						awsSecret,
 						elnora: "elnora_dev_local_key_9999",
 					},
 				],
@@ -558,9 +799,9 @@ describe("trace file symlink protection and permissions", () => {
 		expect(raw).not.toContain("scientist@biolab.example");
 		expect(raw).not.toContain("TopSecret99");
 		expect(raw).not.toContain("BEGIN PRIVATE KEY");
-		expect(raw).not.toContain("github_pat_");
-		expect(raw).not.toContain("AKIAIOSFODNN7EXAMPLE");
-		expect(raw).not.toContain("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+		expect(raw).not.toContain(ghPat);
+		expect(raw).not.toContain(awsKey);
+		expect(raw).not.toContain(awsSecret);
 		expect(raw).not.toContain("elnora_dev_local_key_9999");
 
 		if (process.platform !== "win32") {
@@ -765,6 +1006,7 @@ describe("elnora run CLI end-to-end security & exit-code behavior", () => {
 	});
 
 	function interceptExitAndOutput() {
+		process.exitCode = undefined;
 		const stdoutChunks: string[] = [];
 		const stderrChunks: string[] = [];
 		vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
@@ -889,15 +1131,23 @@ describe("elnora run CLI end-to-end security & exit-code behavior", () => {
 		const { stdoutChunks } = interceptExitAndOutput();
 		const tracePath = join(tmpDir, "scrub-trace.json");
 
+		const ghPat = ["github", "pat", "11ABCDEF0123456789", "secretXYZ"].join("_");
+		const ghp = ["ghp", "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890"].join("_");
+		const ghpNested = ["ghp", "NestedTokenValue1234567890"].join("_");
+		const awsKey = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+		const awsSecret = [["wJalr", "XUtnFEMI"].join(""), "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/");
+
 		const leakyContent = [
 			"DB: postgres://admin:PgP4ssword!@db.local:5432/app",
 			"Redis: redis://:RedisP4ssword@cache.local:6379/0",
 			"Mongo: mongodb+srv://u:MongoP4ssword@cluster.example.net/db",
-			"-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn\n-----END RSA PRIVATE KEY-----",
-			"GH1: github_pat_11ABCDEF0123456789_secretXYZ",
-			"GH2: ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890",
-			"AWS1: AKIAIOSFODNN7EXAMPLE",
-			"AWS2: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			["-----BEGIN RSA PRIVATE KEY-----", "MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn", "-----END RSA PRIVATE KEY-----"].join(
+				"\n",
+			),
+			`GH1: ${ghPat}`,
+			`GH2: ${ghp}`,
+			`AWS1: ${awsKey}`,
+			`aws_secret_access_key=${awsSecret}`,
 			"Elnora: elnora_live_secretKey1 elnora_test_secretKey2 elnora_dev_secretKey3",
 			"Contact: owner@biolab.example",
 		].join("\n");
@@ -922,7 +1172,7 @@ describe("elnora run CLI end-to-end security & exit-code behavior", () => {
 				return new Response(
 					JSON.stringify({
 						nested: {
-							notes: ["elnora_test_nested_key_42", "ghp_NestedTokenValue1234567890"],
+							notes: ["elnora_test_nested_key_42", ghpNested],
 						},
 					}),
 					{ status: 200 },
@@ -972,11 +1222,11 @@ describe("elnora run CLI end-to-end security & exit-code behavior", () => {
 			"RedisP4ssword",
 			"MongoP4ssword",
 			"BEGIN RSA PRIVATE KEY",
-			"github_pat_11ABCDEF",
-			"ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890",
-			"ghp_NestedTokenValue1234567890",
-			"AKIAIOSFODNN7EXAMPLE",
-			"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+			ghPat,
+			ghp,
+			ghpNested,
+			awsKey,
+			awsSecret,
 			"elnora_live_secretKey1",
 			"elnora_test_secretKey2",
 			"elnora_dev_secretKey3",
@@ -1091,5 +1341,571 @@ describe("elnora run CLI end-to-end security & exit-code behavior", () => {
 		]);
 		expect(code2).toBe(2);
 		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	test("rejects hardlinked --attach and --prompt-file before any fetch", async () => {
+		interceptExitAndOutput();
+		const fetchSpy = vi.fn();
+		globalThis.fetch = fetchSpy as typeof fetch;
+
+		const outside = join(tmpDir, "outside-host.txt");
+		writeFileSync(outside, "HOST_DATA");
+		const hardAttach = join(tmpDir, "hard-attach.txt");
+		linkSync(outside, hardAttach);
+
+		const program1 = buildRunProgram();
+		const code1 = await exitCodeOf(program1, ["node", "elnora", "run", "Hello", "--no-stream", "--attach", hardAttach]);
+		expect(code1).toBe(2);
+		expect(fetchSpy).not.toHaveBeenCalled();
+
+		const program2 = buildRunProgram();
+		const code2 = await exitCodeOf(program2, ["node", "elnora", "run", "--no-stream", "--prompt-file", hardAttach]);
+		expect(code2).toBe(2);
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	test("unwritable --trace-out fails closed non-zero (both upfront and at trace flush)", async () => {
+		if (process.platform === "win32") return;
+		const { stdoutChunks, stderrChunks } = interceptExitAndOutput();
+
+		// 1. Read-only directory upfront -> exits non-zero before any fetch
+		const roDir = join(tmpDir, "readonly-upfront");
+		mkdirSync(roDir);
+		chmodSync(roDir, 0o555);
+		const fetchSpy = vi.fn();
+		globalThis.fetch = fetchSpy as typeof fetch;
+
+		try {
+			const program1 = buildRunProgram();
+			const code1 = await exitCodeOf(program1, [
+				"node",
+				"elnora",
+				"run",
+				"Hello",
+				"--no-stream",
+				"--trace-out",
+				join(roDir, "trace.json"),
+			]);
+			expect(code1).toBe(2);
+			expect(fetchSpy).not.toHaveBeenCalled();
+		} finally {
+			chmodSync(roDir, 0o755);
+		}
+
+		// 2. Directory becomes read-only mid-run -> trace write fails closed non-zero (never warns & exits 0)
+		const midRoDir = join(tmpDir, "readonly-midrun");
+		mkdirSync(midRoDir);
+		const tracePath = join(midRoDir, "trace.json");
+		globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL) => {
+			const url = String(input);
+			if (url.endsWith("/tasks")) return new Response(JSON.stringify({ id: "task-ro-1" }), { status: 200 });
+			if (url.includes("/tasks/task-ro-1/messages") && url.includes("limit=20")) {
+				chmodSync(midRoDir, 0o555);
+				return new Response(
+					JSON.stringify({
+						items: [{ role: "assistant", sequence: 2, content: "Completed", metadata: { status: "completed" } }],
+					}),
+					{ status: 200 },
+				);
+			}
+			if (url.includes("/tasks/task-ro-1/messages"))
+				return new Response(JSON.stringify({ sequence: 1 }), { status: 200 });
+			if (url.includes("/tasks/task-ro-1/model-calls"))
+				return new Response(JSON.stringify({ items: [], hasMore: false }), { status: 200 });
+			if (url.includes("/tasks/task-ro-1/attachments"))
+				return new Response(JSON.stringify({ items: [] }), { status: 200 });
+			if (url.includes("/tasks/task-ro-1"))
+				return new Response(JSON.stringify({ id: "task-ro-1", isRunning: false, status: "active" }), { status: 200 });
+			return new Response(JSON.stringify({}), { status: 200 });
+		}) as typeof fetch;
+
+		try {
+			const program2 = buildRunProgram();
+			const code2 = await exitCodeOf(program2, [
+				"node",
+				"elnora",
+				"run",
+				"Hello",
+				"--no-stream",
+				"--json",
+				"--trace-out",
+				tracePath,
+			]);
+			expect(code2).toBe(1);
+			expect(stderrChunks.join("")).toContain("TRACE_WRITE_FAILED");
+			// The reply of a paid run is not lost with the trace.
+			expect(stdoutChunks.join("")).toContain('"content": "Completed"');
+		} finally {
+			chmodSync(midRoDir, 0o755);
+		}
+	});
+
+	test("default streaming path uses derived ELNORA_API_URL origin and fails non-zero when persisted metadata.status is failed/error/cancelled", async () => {
+		for (const failedStatus of ["failed", "error", "cancelled"] as const) {
+			const { stderrChunks } = interceptExitAndOutput();
+			const tracePath = join(tmpDir, `stream-${failedStatus}.json`);
+			const calledUrls: string[] = [];
+
+			globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL) => {
+				const url = String(input);
+				calledUrls.push(url);
+				if (url.endsWith("/tasks"))
+					return new Response(JSON.stringify({ id: `task-${failedStatus}` }), { status: 200 });
+				if (url.includes("/auth/stream-token")) {
+					return new Response(JSON.stringify({ token: "mock-stream-jwt" }), { status: 200 });
+				}
+				if (url.includes(`/tasks/task-${failedStatus}/stream`)) {
+					const sse =
+						`data: ${JSON.stringify({ type: "token", content: "Partial streamed output" })}\n\n` +
+						`data: ${JSON.stringify({ type: "completed" })}\n\n`;
+					return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+				}
+				if (url.includes(`/tasks/task-${failedStatus}/messages`) && url.includes("limit=20")) {
+					return new Response(
+						JSON.stringify({
+							items: [
+								{
+									role: "assistant",
+									sequence: 2,
+									content: "Partial streamed output",
+									metadata: { status: failedStatus, error: `Persisted ${failedStatus} error` },
+								},
+							],
+						}),
+						{ status: 200 },
+					);
+				}
+				if (url.includes(`/tasks/task-${failedStatus}/messages`)) {
+					return new Response(JSON.stringify({ sequence: 1 }), { status: 200 });
+				}
+				if (url.includes(`/tasks/task-${failedStatus}/model-calls`)) {
+					return new Response(JSON.stringify({ items: [], hasMore: false }), { status: 200 });
+				}
+				if (url.includes(`/tasks/task-${failedStatus}/attachments`)) {
+					return new Response(JSON.stringify({ items: [] }), { status: 200 });
+				}
+				if (url.includes(`/tasks/task-${failedStatus}`)) {
+					return new Response(JSON.stringify({ id: `task-${failedStatus}`, isRunning: false, status: "active" }), {
+						status: 200,
+					});
+				}
+				return new Response(JSON.stringify({}), { status: 200 });
+			}) as typeof fetch;
+
+			const program = buildRunProgram();
+			const exitCode = await exitCodeOf(program, [
+				"node",
+				"elnora",
+				"run",
+				"Run streamed task",
+				"--trace-out",
+				tracePath,
+			]);
+
+			expect(exitCode).toBe(1);
+			expect(stderrChunks.join("")).toContain("TASK_FAILED");
+			expect(calledUrls).toContain(`http://127.0.0.1:5345/ai-server/api/v1/tasks/task-${failedStatus}/stream`);
+			expect(calledUrls.some((u) => u.includes("platform.elnora.ai"))).toBe(false);
+			const trace = JSON.parse(readFileSync(tracePath, "utf-8")) as Record<string, unknown>;
+			expect(trace.status).toBe(failedStatus === "cancelled" ? "cancelled" : "failed");
+			expect(trace.exitCode).toBe(1);
+		}
+	});
+
+	test("exits non-zero with distinct status when run ends in awaiting_input or awaiting_approval", async () => {
+		for (const [status, expectedCode] of [
+			["awaiting_input", "TASK_AWAITING_INPUT"],
+			["awaiting_approval", "TASK_AWAITING_APPROVAL"],
+		] as const) {
+			const { stderrChunks } = interceptExitAndOutput();
+			const tracePath = join(tmpDir, `${status}.json`);
+
+			globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL) => {
+				const url = String(input);
+				if (url.endsWith("/tasks")) return new Response(JSON.stringify({ id: `task-${status}` }), { status: 200 });
+				if (url.includes(`/tasks/task-${status}/messages`) && url.includes("limit=20")) {
+					return new Response(
+						JSON.stringify({
+							items: [
+								{
+									role: "assistant",
+									sequence: 2,
+									content: `Paused for ${status}`,
+									metadata: { status },
+								},
+							],
+						}),
+						{ status: 200 },
+					);
+				}
+				if (url.includes(`/tasks/task-${status}/messages`)) {
+					return new Response(JSON.stringify({ sequence: 1 }), { status: 200 });
+				}
+				if (url.includes(`/tasks/task-${status}/model-calls`)) {
+					return new Response(JSON.stringify({ items: [], hasMore: false }), { status: 200 });
+				}
+				if (url.includes(`/tasks/task-${status}/attachments`)) {
+					return new Response(JSON.stringify({ items: [] }), { status: 200 });
+				}
+				if (url.includes(`/tasks/task-${status}`)) {
+					return new Response(JSON.stringify({ id: `task-${status}`, isRunning: false, status: "active" }), {
+						status: 200,
+					});
+				}
+				return new Response(JSON.stringify({}), { status: 200 });
+			}) as typeof fetch;
+
+			const program = buildRunProgram();
+			const exitCode = await exitCodeOf(program, [
+				"node",
+				"elnora",
+				"run",
+				"Interactive workflow",
+				"--no-stream",
+				"--json",
+				"--trace-out",
+				tracePath,
+			]);
+
+			expect(exitCode).toBe(7);
+			expect(stderrChunks.join("")).toContain(expectedCode);
+			const trace = JSON.parse(readFileSync(tracePath, "utf-8")) as Record<string, unknown>;
+			expect(trace.status).toBe("needs_input");
+			expect(trace.exitCode).toBe(7);
+		}
+	});
+
+	test("E2E --workdir uploads life-sciences files (secretion_assay.csv, secretory_pathway.md, tokenizer_config.json) and skips secrets and hardlinks", async () => {
+		interceptExitAndOutput();
+		vi.spyOn(ElnoraApiClient.prototype, "putPresignedBytes").mockResolvedValue();
+		const workdir = join(tmpDir, "bio-workdir");
+		mkdirSync(workdir, { recursive: true });
+		writeFileSync(join(workdir, "secretion_assay.csv"), "well,value\nA1,12.3\n");
+		writeFileSync(join(workdir, "secretory_pathway.md"), "# Secretory Pathway\n");
+		writeFileSync(join(workdir, "tokenizer_config.json"), '{"vocab_size":32000}\n');
+		// Secret files & hardlink that MUST NOT be uploaded
+		writeFileSync(join(workdir, "profiles.toml"), '[default]\napi_key = "k"\n');
+		writeFileSync(join(workdir, "clientSecret.json"), '{"client_secret":"s"}');
+		writeFileSync(join(workdir, "serviceAccountKey.json"), '{"private_key":"k"}');
+		writeFileSync(join(workdir, "prod.env"), "SECRET=1");
+		writeFileSync(join(workdir, "private_key"), "KEY");
+		writeFileSync(join(workdir, "sa-key.json"), "{}");
+		writeFileSync(join(workdir, "terraform.tfstate"), "{}");
+		writeFileSync(join(workdir, "apikey.txt"), "k");
+		writeFileSync(join(workdir, "password.txt"), "p");
+		const outside = join(tmpDir, "host-secret.txt");
+		writeFileSync(outside, "TOP_SECRET");
+		linkSync(outside, join(workdir, "hardlinked.csv"));
+
+		const uploadedNames: string[] = [];
+		let uploadIdx = 0;
+		globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/tasks")) return new Response(JSON.stringify({ id: "task-bio-1" }), { status: 200 });
+			if (url.endsWith("/files/upload")) {
+				const body = JSON.parse(String(init?.body ?? "{}")) as { fileName?: string };
+				if (body.fileName) uploadedNames.push(body.fileName);
+				uploadIdx++;
+				return new Response(
+					JSON.stringify({
+						fileId: `file-${uploadIdx}`,
+						versionId: `ver-${uploadIdx}`,
+						uploadUrl: `http://127.0.0.1:5345/upload-slot/${uploadIdx}`,
+					}),
+					{ status: 200 },
+				);
+			}
+			if (url.includes("/upload/confirm")) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			if (url.includes("/tasks/task-bio-1/messages") && url.includes("limit=20")) {
+				return new Response(
+					JSON.stringify({
+						items: [{ role: "assistant", sequence: 2, content: "Analyzed files", metadata: { status: "completed" } }],
+					}),
+					{ status: 200 },
+				);
+			}
+			if (url.includes("/tasks/task-bio-1/messages"))
+				return new Response(JSON.stringify({ sequence: 1 }), { status: 200 });
+			if (url.includes("/tasks/task-bio-1/model-calls"))
+				return new Response(JSON.stringify({ items: [], hasMore: false }), { status: 200 });
+			if (url.includes("/tasks/task-bio-1/attachments"))
+				return new Response(JSON.stringify({ items: [] }), { status: 200 });
+			if (url.includes("/tasks/task-bio-1"))
+				return new Response(JSON.stringify({ id: "task-bio-1", isRunning: false, status: "active" }), { status: 200 });
+			return new Response(JSON.stringify({}), { status: 200 });
+		}) as typeof fetch;
+
+		const program = buildRunProgram();
+		await program.parseAsync(["node", "elnora", "run", "Analyze assay", "--workdir", workdir, "--no-stream", "--json"]);
+
+		expect(uploadedNames.sort()).toEqual(["secretion_assay.csv", "secretory_pathway.md", "tokenizer_config.json"]);
+	});
+
+	test("default streaming path exits non-zero when SSE emits awaiting_input or awaiting_approval", async () => {
+		for (const [evType, expectedCode] of [
+			["awaiting_input", "TASK_AWAITING_INPUT"],
+			["awaiting_approval", "TASK_AWAITING_APPROVAL"],
+		] as const) {
+			const { stderrChunks } = interceptExitAndOutput();
+			const tracePath = join(tmpDir, `stream-${evType}.json`);
+
+			globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL) => {
+				const url = String(input);
+				if (url.endsWith("/tasks")) return new Response(JSON.stringify({ id: `task-s-${evType}` }), { status: 200 });
+				if (url.includes("/auth/stream-token")) {
+					return new Response(JSON.stringify({ token: "mock-stream-jwt" }), { status: 200 });
+				}
+				if (url.includes(`/tasks/task-s-${evType}/stream`)) {
+					const sse =
+						`data: ${JSON.stringify({ type: "token", content: `Waiting for ${evType}` })}\n\n` +
+						`data: ${JSON.stringify({ type: evType })}\n\n`;
+					return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+				}
+				if (url.includes(`/tasks/task-s-${evType}/messages`) && url.includes("limit=20")) {
+					return new Response(
+						JSON.stringify({
+							items: [
+								{ role: "assistant", sequence: 2, content: `Waiting for ${evType}`, metadata: { status: evType } },
+							],
+						}),
+						{ status: 200 },
+					);
+				}
+				if (url.includes(`/tasks/task-s-${evType}/messages`)) {
+					return new Response(JSON.stringify({ sequence: 1 }), { status: 200 });
+				}
+				if (url.includes(`/tasks/task-s-${evType}/model-calls`)) {
+					return new Response(JSON.stringify({ items: [], hasMore: false }), { status: 200 });
+				}
+				if (url.includes(`/tasks/task-s-${evType}/attachments`)) {
+					return new Response(JSON.stringify({ items: [] }), { status: 200 });
+				}
+				if (url.includes(`/tasks/task-s-${evType}`)) {
+					return new Response(JSON.stringify({ id: `task-s-${evType}`, isRunning: false, status: "active" }), {
+						status: 200,
+					});
+				}
+				return new Response(JSON.stringify({}), { status: 200 });
+			}) as typeof fetch;
+
+			const program = buildRunProgram();
+			const exitCode = await exitCodeOf(program, [
+				"node",
+				"elnora",
+				"run",
+				"Needs interaction",
+				"--trace-out",
+				tracePath,
+			]);
+
+			expect(exitCode).toBe(7);
+			expect(stderrChunks.join("")).toContain(expectedCode);
+			const trace = JSON.parse(readFileSync(tracePath, "utf-8")) as Record<string, unknown>;
+			expect(trace.status).toBe("needs_input");
+			expect(trace.exitCode).toBe(7);
+		}
+	});
+
+	test("fails closed non-zero after SSE completed when /messages or /model-calls returns 500, reply is missing, or status is non-terminal", async () => {
+		const scenarios: Array<{
+			name: string;
+			expectedCode: string;
+			messagesStatus?: number;
+			messagesBody?: unknown;
+			modelCallsStatus?: number;
+			taskBody?: unknown;
+		}> = [
+			{ name: "messages-500", expectedCode: "PERSISTED_STATE_UNAVAILABLE", messagesStatus: 500 },
+			{ name: "reply-missing", expectedCode: "TASK_INCOMPLETE", messagesBody: { items: [] } },
+			{
+				name: "status-streaming",
+				expectedCode: "TASK_INCOMPLETE",
+				messagesBody: {
+					items: [{ role: "assistant", sequence: 2, content: "Halfway", metadata: { status: "streaming" } }],
+				},
+			},
+			{
+				name: "status-in-progress",
+				expectedCode: "TASK_INCOMPLETE",
+				messagesBody: {
+					items: [{ role: "assistant", sequence: 2, content: "Halfway", metadata: { status: "in_progress" } }],
+				},
+			},
+			{
+				name: "status-draft",
+				expectedCode: "TASK_INCOMPLETE",
+				messagesBody: {
+					items: [{ role: "assistant", sequence: 2, content: "Draft", metadata: { status: "draft" } }],
+				},
+			},
+			{
+				name: "task-running",
+				expectedCode: "TASK_INCOMPLETE",
+				taskBody: { id: "task-task-running", isRunning: true, status: "running" },
+			},
+			{ name: "model-calls-500", expectedCode: "MODEL_CALLS_FAILED", modelCallsStatus: 500 },
+		];
+
+		skipWaits();
+		for (const sc of scenarios) {
+			const { stderrChunks } = interceptExitAndOutput();
+			const tracePath = join(tmpDir, `fail-closed-${sc.name}.json`);
+			const tid = `task-${sc.name}`;
+
+			globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL) => {
+				const url = String(input);
+				if (url.endsWith("/tasks")) return new Response(JSON.stringify({ id: tid }), { status: 200 });
+				if (url.includes("/auth/stream-token")) {
+					return new Response(JSON.stringify({ token: "mock-stream-jwt" }), { status: 200 });
+				}
+				if (url.includes(`/tasks/${tid}/stream`)) {
+					const sse =
+						`data: ${JSON.stringify({ type: "token", content: "Streamed output" })}\n\n` +
+						`data: ${JSON.stringify({ type: "completed" })}\n\n`;
+					return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+				}
+				if (url.includes(`/tasks/${tid}/messages`) && url.includes("limit=20")) {
+					if (sc.messagesStatus === 500) return new Response("Internal error", { status: 500 });
+					return new Response(
+						JSON.stringify(
+							sc.messagesBody ?? {
+								items: [
+									{ role: "assistant", sequence: 2, content: "Streamed output", metadata: { status: "completed" } },
+								],
+							},
+						),
+						{ status: 200 },
+					);
+				}
+				if (url.includes(`/tasks/${tid}/messages`)) {
+					return new Response(JSON.stringify({ sequence: 1 }), { status: 200 });
+				}
+				if (url.includes(`/tasks/${tid}/model-calls`)) {
+					if (sc.modelCallsStatus === 500) return new Response("Internal error", { status: 500 });
+					return new Response(JSON.stringify({ items: [], hasMore: false }), { status: 200 });
+				}
+				if (url.includes(`/tasks/${tid}/attachments`)) {
+					return new Response(JSON.stringify({ items: [] }), { status: 200 });
+				}
+				if (url.includes(`/tasks/${tid}`)) {
+					return new Response(JSON.stringify(sc.taskBody ?? { id: tid, isRunning: false, status: "active" }), {
+						status: 200,
+					});
+				}
+				return new Response(JSON.stringify({}), { status: 200 });
+			}) as typeof fetch;
+
+			const program = buildRunProgram();
+			const exitCode = await exitCodeOf(program, [
+				"node",
+				"elnora",
+				"run",
+				"Verify persisted completion",
+				"--trace-out",
+				tracePath,
+			]);
+
+			expect(exitCode, `scenario ${sc.name} must exit non-zero`).toBe(1);
+			expect(stderrChunks.join(""), `scenario ${sc.name} missing error code`).toContain(sc.expectedCode);
+			const trace = JSON.parse(readFileSync(tracePath, "utf-8")) as Record<string, unknown>;
+			expect(trace.status).toBe("failed");
+			expect(trace.exitCode).toBe(1);
+		}
+	});
+
+	test("scrubs fake elnora_live_ keys and DB URL passwords on plain non-JSON stdout (both --no-stream and SSE streaming)", async () => {
+		const fakeKey = ["elnora", "live", "plainStdoutLeak9999"].join("_");
+		const leakyReply = `Key: ${fakeKey}\nDB: postgres://svc:P@ss#1/x?q@db.internal:5432/prod`;
+
+		// 1. --no-stream plain stdout
+		{
+			const { stdoutChunks } = interceptExitAndOutput();
+			globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL) => {
+				const url = String(input);
+				if (url.endsWith("/tasks")) return new Response(JSON.stringify({ id: "task-plain-1" }), { status: 200 });
+				if (url.includes("/tasks/task-plain-1/messages") && url.includes("limit=20")) {
+					return new Response(
+						JSON.stringify({
+							items: [{ role: "assistant", sequence: 2, content: leakyReply, metadata: { status: "completed" } }],
+						}),
+						{ status: 200 },
+					);
+				}
+				if (url.includes("/tasks/task-plain-1/messages")) {
+					return new Response(JSON.stringify({ sequence: 1 }), { status: 200 });
+				}
+				if (url.includes("/tasks/task-plain-1/model-calls")) {
+					return new Response(JSON.stringify({ items: [], hasMore: false }), { status: 200 });
+				}
+				if (url.includes("/tasks/task-plain-1/attachments")) {
+					return new Response(JSON.stringify({ items: [] }), { status: 200 });
+				}
+				if (url.includes("/tasks/task-plain-1")) {
+					return new Response(JSON.stringify({ id: "task-plain-1", isRunning: false, status: "active" }), {
+						status: 200,
+					});
+				}
+				return new Response(JSON.stringify({}), { status: 200 });
+			}) as typeof fetch;
+
+			const program = buildRunProgram();
+			await program.parseAsync(["node", "elnora", "run", "Show summary", "--no-stream"]);
+			const stdout = stdoutChunks.join("");
+			expect(stdout).not.toContain(fakeKey);
+			expect(stdout).not.toContain("P@ss#1/x?q");
+			expect(stdout).toContain("Key: [REDACTED]");
+			expect(stdout).toContain("postgres://svc:[REDACTED]@db.internal:5432/prod");
+		}
+
+		// 2. Default SSE streaming plain stdout (even when secrets are split across chunks)
+		{
+			const { stdoutChunks } = interceptExitAndOutput();
+			globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL) => {
+				const url = String(input);
+				if (url.endsWith("/tasks")) return new Response(JSON.stringify({ id: "task-plain-2" }), { status: 200 });
+				if (url.includes("/auth/stream-token")) {
+					return new Response(JSON.stringify({ token: "mock-stream-jwt" }), { status: 200 });
+				}
+				if (url.includes("/tasks/task-plain-2/stream")) {
+					const sse =
+						`data: ${JSON.stringify({ type: "token", content: "Key: elnora_" })}\n\n` +
+						`data: ${JSON.stringify({ type: "token", content: "live_plainStdoutLeak9999\nDB: postgres://svc:P@ss" })}\n\n` +
+						`data: ${JSON.stringify({ type: "token", content: "#1/x?q@db.internal:5432/prod" })}\n\n` +
+						`data: ${JSON.stringify({ type: "completed" })}\n\n`;
+					return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+				}
+				if (url.includes("/tasks/task-plain-2/messages") && url.includes("limit=20")) {
+					return new Response(
+						JSON.stringify({
+							items: [{ role: "assistant", sequence: 2, content: leakyReply, metadata: { status: "completed" } }],
+						}),
+						{ status: 200 },
+					);
+				}
+				if (url.includes("/tasks/task-plain-2/messages")) {
+					return new Response(JSON.stringify({ sequence: 1 }), { status: 200 });
+				}
+				if (url.includes("/tasks/task-plain-2/model-calls")) {
+					return new Response(JSON.stringify({ items: [], hasMore: false }), { status: 200 });
+				}
+				if (url.includes("/tasks/task-plain-2/attachments")) {
+					return new Response(JSON.stringify({ items: [] }), { status: 200 });
+				}
+				if (url.includes("/tasks/task-plain-2")) {
+					return new Response(JSON.stringify({ id: "task-plain-2", isRunning: false, status: "active" }), {
+						status: 200,
+					});
+				}
+				return new Response(JSON.stringify({}), { status: 200 });
+			}) as typeof fetch;
+
+			const program = buildRunProgram();
+			await program.parseAsync(["node", "elnora", "run", "Stream summary"]);
+			const stdout = stdoutChunks.join("");
+			expect(stdout).not.toContain(fakeKey);
+			expect(stdout).not.toContain("P@ss#1/x?q");
+			expect(stdout).toContain("Key: [REDACTED]");
+			expect(stdout).toContain("postgres://svc:[REDACTED]@db.internal:5432/prod");
+		}
 	});
 });

@@ -16,6 +16,7 @@ export const filesContent: ElnoraCommand<Input> = {
 	description: "Get the raw content of a file",
 	inputSchema,
 	outputSchema: z.any(),
+	rawFields: ["content"],
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

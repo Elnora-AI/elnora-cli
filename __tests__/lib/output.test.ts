@@ -95,6 +95,15 @@ describe("formatOutput", () => {
 		expect(parsed.secret).toBeUndefined();
 	});
 
+	test("a raw field stays as it is at any depth, and the rest is still scrubbed", () => {
+		const uploadUrl = "https://bucket.s3.amazonaws.com/k?X-Amz-Signature=0123abcd";
+		const data = { items: [{ uploadUrl, note: uploadUrl }] };
+		const options = { format: "json" as const, compact: true, rawFields: ["uploadUrl"] };
+		expect(JSON.parse(formatOutput(data, options))).toEqual({
+			items: [{ uploadUrl, note: "https://bucket.s3.amazonaws.com/k?[REDACTED]" }],
+		});
+	});
+
 	test("scrubs credentials in output", () => {
 		const result = formatOutput({ key: "elnora_live_orgA_abcdefgh12345678" }, { format: "json" });
 		expect(result).toContain("[REDACTED]");

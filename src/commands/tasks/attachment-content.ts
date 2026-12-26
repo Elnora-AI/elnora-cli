@@ -17,6 +17,7 @@ export const tasksAttachmentContent: ElnoraCommand<Input> = {
 	description: "Get the content of a task attachment",
 	inputSchema,
 	outputSchema: z.any(),
+	rawFields: ["content"],
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

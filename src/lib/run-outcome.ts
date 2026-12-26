@@ -15,6 +15,10 @@ export interface RunOutcome {
 	backgroundJobs: number;
 	/** What the person can do next, for stderr. */
 	notice?: string;
+	/** Why the run failed, when the platform names it outside the reply text. */
+	reason?: string;
+	/** Error code for a run that waits for a person or did not finish. */
+	code?: "TASK_AWAITING_INPUT" | "TASK_AWAITING_APPROVAL" | "TASK_INCOMPLETE";
 }
 
 /** The run waits for a person. Codes 2-6 belong to the error classes. */
@@ -57,30 +61,53 @@ export function outcomeOf(saved: unknown, taskId: string): RunOutcome {
 	const status = messageStatus(message);
 	const stopReason = typeof meta.stop_reason === "string" ? meta.stop_reason : undefined;
 	const backgroundJobs = typeof meta.background_jobs === "number" ? meta.background_jobs : 0;
+	const failure = [meta.error, message.error].find((text) => typeof text === "string" && text !== "") as
+		| string
+		| undefined;
 
-	const end = (result: RunStatus, notice?: string): RunOutcome => ({
+	const end = (result: RunStatus, notice?: string, code?: RunOutcome["code"], reason?: string): RunOutcome => ({
 		status: result,
 		partial: result === "partial" || meta.partial === true,
 		backgroundJobs,
 		...(stopReason ? { stopReason } : {}),
 		...(notice ? { notice } : {}),
+		...(code ? { code } : {}),
+		...(reason ? { reason } : {}),
 	});
 
 	// Waiting for a person comes first: a large-job plan also counts its waiting jobs as helpers.
 	if (status === "awaiting_input") {
-		return end("needs_input", `The agent needs your answer. Reply with: elnora tasks send ${taskId} --message "..."`);
+		return end(
+			"needs_input",
+			`The agent needs your answer. Reply with: elnora tasks send ${taskId} --message "..."`,
+			"TASK_AWAITING_INPUT",
+		);
 	}
 	if (status === "awaiting_approval" || meta.run_proposal) {
-		return end("needs_input", "The agent waits for your approval. Approve or refuse it in the web app.");
+		return end(
+			"needs_input",
+			"The agent waits for your approval. Approve or refuse it in the web app.",
+			"TASK_AWAITING_APPROVAL",
+		);
 	}
 	if (meta.big_job_plan) {
-		return end("needs_input", "The agent made a plan for a large job. Approve it in the web app.");
+		return end(
+			"needs_input",
+			"The agent made a plan for a large job. Approve it in the web app.",
+			"TASK_AWAITING_APPROVAL",
+		);
 	}
 	if (meta.run_pause) return end("paused", "The run is paused. Continue it in the web app.");
-	if (status === "cancelled" || status === "canceled" || stopReason === "cancelled") return end("cancelled");
-	if (status === "error" || status === "failed" || meta.no_answer === true) return end("failed");
+	if (status === "cancelled" || status === "canceled" || stopReason === "cancelled") {
+		return end("cancelled", undefined, undefined, failure);
+	}
+	if (status === "error" || status === "failed" || meta.no_answer === true) {
+		return end("failed", undefined, undefined, failure);
+	}
 	// Only a run that is over gets here, so a status that is not a finished one is a run that died.
-	if (status !== undefined && status !== "completed" && status !== "done") return end("failed");
+	if (status !== undefined && status !== "completed" && status !== "done") {
+		return end("failed", undefined, "TASK_INCOMPLETE", `the status is still '${status}'`);
+	}
 	if (meta.partial === true || stopReason) return end("partial", "The reply was cut off.");
 	if (backgroundJobs > 0) {
 		return end(
@@ -91,11 +118,31 @@ export function outcomeOf(saved: unknown, taskId: string): RunOutcome {
 	return end("completed");
 }
 
-/** A task that is marked as failed has no finished answer, whatever its last message says. */
-export function withTaskStatus(outcome: RunOutcome, task: Record<string, unknown> | null): RunOutcome {
+const NON_TERMINAL_TASK_STATUSES = new Set(["draft", "running", "in_progress", "pending", "queued", "streaming"]);
+const UNFINISHED_TASK_STATUSES = new Set([
+	...NON_TERMINAL_TASK_STATUSES,
+	"error",
+	"failed",
+	"cancelled",
+	"canceled",
+	"awaiting_input",
+	"awaiting_approval",
+]);
+
+/** Undefined when the task does not say it. */
+export function isTaskRunning(task: Record<string, unknown> | null | undefined): boolean | undefined {
+	if (typeof task?.status === "string" && NON_TERMINAL_TASK_STATUSES.has(task.status.toLowerCase())) return true;
+	return typeof task?.isRunning === "boolean" ? task.isRunning : undefined;
+}
+
+/**
+ * A task whose own status is not a finished one has no finished answer, whatever its last message says.
+ * `isRunning` does not count here: after a finished reply it means that a newer message already runs.
+ */
+export function withTaskStatus(outcome: RunOutcome, task: Record<string, unknown> | null, taskId: string): RunOutcome {
 	const status = messageStatus(task ?? {});
-	const failed = status !== undefined && ["error", "failed", "cancelled", "canceled"].includes(status);
-	return failed && outcome.status === "completed" ? { ...outcome, status: "failed" } : outcome;
+	if (outcome.status !== "completed" || status === undefined || !UNFINISHED_TASK_STATUSES.has(status)) return outcome;
+	return outcomeOf(task, taskId);
 }
 
 /** The reply is an interim one: background helpers work on, and a later turn brings the answer. */

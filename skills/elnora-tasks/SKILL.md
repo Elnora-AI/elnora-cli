@@ -53,7 +53,7 @@ The Elnora backend processes agent responses asynchronously. When you send a mes
 
 Both `--stream` and `--wait` wait up to 30 minutes. Change it with `--timeout <seconds>` (10 to 3600).
 
-**Recommended:** Always use `--stream` unless you have a specific reason not to. The reply goes to stdout, status events (`think`, `tool_start`, `tool_end`, `progress`) go to stderr — so output is pipeable: `elnora tasks send ... --stream > response.txt`. A terminal shows the reply as it is written; a pipe or a file gets the final text once, at the end.
+**Recommended:** Always use `--stream` unless you have a specific reason not to. The reply goes to stdout, status events (`think`, `tool_start`, `tool_end`, `progress`) go to stderr — so output is pipeable: `elnora tasks send ... --stream > response.txt`. A terminal shows the reply line by line while it is written; a pipe or a file gets the final text once, at the end.
 
 **MCP mode:** `elnora_tasks_send` and `elnora_tasks_create` start the run and return at once, without the response. Poll `elnora_tasks_get` until `isRunning` is false, then read the reply with `elnora_tasks_messages`.
 
@@ -69,6 +69,16 @@ With `--stream`, `--wait` and `elnora run`, the exit code says how the run ended
 | 124 | `--timeout` was reached (code `RESPONSE_TIMEOUT`) | The agent may still work. Read `tasks messages` later, do not send the message again |
 
 Errors before the run use the codes of the error contract (see `elnora-platform`).
+
+`elnora run` also gives a code on stderr:
+
+| Code | Exit | Meaning |
+|------|------|---------|
+| `TASK_FAILED` | 1 | The run failed or was cancelled |
+| `TASK_INCOMPLETE` | 1 | The run ended without a finished reply, or it still runs. Read `tasks messages` before you ask again |
+| `PERSISTED_STATE_UNAVAILABLE` | 1 | The saved reply could not be read. The live text can miss notices. Read `tasks messages` |
+| `TASK_AWAITING_INPUT` | 7 | The agent asks a question |
+| `TASK_AWAITING_APPROVAL` | 7 | The agent waits for an approval |
 
 With exit 7, stderr says what the run waits for:
 
@@ -186,12 +196,12 @@ elnora run "Now add a volcano plot" --task <TASK_ID> --download-outputs ./out
 | `--title <title>` | Task title, at most 100 characters |
 | `--task <taskId>` | Continue this task instead of creating a new one |
 | `--attach <path>` | Attach a local file. Repeat it for more files |
-| `--workdir <dir>` | Attach the files in a directory and its subdirectories. Hidden files, links and names that look like a secret stay out; stderr lists the last group |
+| `--workdir <dir>` | Attach the files in a directory and its subdirectories. Hidden files, links and names that look like a secret stay out. stderr lists the secrets and the files with hard links |
 | `--folder <folderId>` | Knowledge Base folder for the attached files |
 | `--timeout <seconds>` | 10 to 86400, default 1800 |
 | `--no-stream` | Poll instead of streaming |
 | `--download-outputs <dir>` | Save the files the agent made or changed. The key needs `files:read`. A file with an unsafe name or over 100 MB is not saved and counts as a failed download |
-| `--trace-out <path>` | Write a JSON record of the run (models, usage, files, exit code) |
+| `--trace-out <path>` | Write a JSON record of the run (models, usage, files, exit code). The exit code is not 0 when the record cannot be written or the models are unknown |
 
 With `--json` it prints one object at the end: `taskId`, `status`, `partial`, `stopReason`, `content`, `uploadedFiles`, `downloadedOutputs`, `failedDownloads`, `usage`. A download that failed is in `failedDownloads`, and the exit code is then not 0. The exit codes are under "How the Run Ended".
 
@@ -214,7 +224,7 @@ $CLI --compact tasks messages <TASK_ID> --cursor <CURSOR>
 Response — messages ordered by `sequence`, with `role` (user/assistant):
 
 ```json
-{"items":[{"id":"<UUID>","role":"user","content":"...","sequence":1,"createdAt":"..."},{"id":"<UUID>","role":"assistant","content":"...","metadata":"{\"status\":\"completed\"}","sequence":2,"createdAt":"..."}],"nextCursor":null,"hasMore":false}
+{"items":[{"id":"<UUID>","role":"user","content":"...","sequence":1,"createdAt":"..."},{"id":"<UUID>","role":"assistant","content":"...","metadata":{"status":"completed"},"sequence":2,"createdAt":"..."}],"nextCursor":null,"hasMore":false}
 ```
 
 Cursor-based pagination: if `hasMore` is true, pass `nextCursor` as `--cursor`. Default limit is 50 (max 100).

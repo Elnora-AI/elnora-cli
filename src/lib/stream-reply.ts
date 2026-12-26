@@ -6,9 +6,9 @@
  */
 
 import type { ElnoraApiClient } from "./client.js";
-import { ElnoraError } from "./errors.js";
+import { ElnoraError, sanitizeErrorMessage } from "./errors.js";
 import { pollForResponse, timeoutError } from "./poll.js";
-import { awaitsHelpers, outcomeOf, type RunOutcome } from "./run-outcome.js";
+import { awaitsHelpers, messageStatus, outcomeOf, type RunOutcome } from "./run-outcome.js";
 import { outcomeOfEvent, type StreamEvent, streamTask } from "./stream.js";
 import { StreamRenderer } from "./stream-renderer.js";
 
@@ -25,12 +25,19 @@ export interface StreamReplyOptions {
 	signal?: AbortSignal;
 }
 
+export interface StreamedReply {
+	message: Record<string, unknown>;
+	outcome: RunOutcome;
+	/** Set when no saved reply was found. Message and outcome are then only what the stream told. */
+	unsaved?: ElnoraError;
+}
+
 export async function streamReply(
 	client: ElnoraApiClient,
 	{ taskId, afterSequence, apiKey, timeoutMs, quiet, signal }: StreamReplyOptions,
-): Promise<{ message: Record<string, unknown>; outcome: RunOutcome }> {
+): Promise<StreamedReply> {
 	const start = Date.now();
-	const renderer = new StreamRenderer({ quiet });
+	const renderer = new StreamRenderer({ quiet, scrubLineBuffered: true });
 	try {
 		let last: StreamEvent | undefined;
 		for await (const event of streamTask(taskId, apiKey, { timeoutMs, apiBaseUrl: client.baseUrl, signal })) {
@@ -42,13 +49,21 @@ export async function streamReply(
 
 		const ended = outcomeOfEvent(last, taskId);
 		const remainingMs = timeoutMs - (Date.now() - start);
+		const suggestion = `Read the task with: elnora tasks messages ${taskId}`;
 		let saved: Record<string, unknown> | undefined;
+		let unsaved: ElnoraError | undefined;
 		if (ended && !awaitsHelpers(ended)) {
 			try {
 				saved = await readSaved({ timeoutMs: remainingMs, firstReplyMs: SAVED_REPLY_WAIT_MS });
+				if (!saved)
+					unsaved = new ElnoraError(`Task ${taskId} has no saved reply.`, { code: "TASK_INCOMPLETE", suggestion });
 			} catch (err) {
 				// Helpers that outlast the limit are a timeout. A failed read leaves what the stream told.
 				if (err instanceof ElnoraError && (err.code === "RESPONSE_TIMEOUT" || err.code === "ABORTED")) throw err;
+				unsaved = new ElnoraError(`Cannot read the saved reply of task ${taskId}: ${sanitizeErrorMessage(err)}`, {
+					code: "PERSISTED_STATE_UNAVAILABLE",
+					suggestion,
+				});
 			}
 		} else {
 			if (ended) {
@@ -61,9 +76,15 @@ export async function streamReply(
 
 		renderer.finish(typeof saved?.content === "string" ? saved.content : undefined);
 		const message = saved ?? { content: renderer.text };
-		return { message, outcome: saved || !ended ? outcomeOf(message, taskId) : ended };
+		let outcome = saved || !ended ? outcomeOf(message, taskId) : ended;
+		// The saved reply decides, but it cannot turn a question or an unexplained error into a finished answer.
+		if (outcome.status === "completed" && ended?.status === "needs_input") outcome = ended;
+		if (outcome.status === "completed" && last?.type === "error" && messageStatus(message) === undefined) {
+			outcome = { ...outcome, status: "failed", reason: last.content };
+		}
+		return { message, outcome, unsaved };
 	} finally {
-		renderer.stopSpinner();
+		renderer.close();
 	}
 
 	async function readSaved(options: { timeoutMs: number; firstReplyMs?: number }) {

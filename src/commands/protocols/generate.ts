@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import type { OutputFormat } from "../../lib/output.js";
+import { mayHaveArrived } from "../_shared/lost-send.js";
 
 /**
  * Aggregate command — creates a task and sends the description as the first
@@ -18,7 +19,7 @@ export const protocolsGenerate: ElnoraCommand<Input> = {
 	name: "protocols.generate",
 	group: "protocols",
 	description:
-		"Generate a bioprotocol — creates a task and sends the description in one call. Returns the task and the queued user message, NOT the AI response; the agent processes asynchronously. To get the generated protocol, poll elnora_tasks_messages with the returned task id every 5-10s until the last message has role 'assistant' with metadata.status 'completed'. A run can take 30 min or more. A metadata.status of 'error' or 'awaiting_input' also ends it.",
+		"Generate a bioprotocol — creates a task and sends the description in one call. Returns the task and the queued user message, NOT the AI response; the agent processes asynchronously. Poll elnora_tasks_get with the returned task id every 5-10s until isRunning is false, then read the last assistant message with elnora_tasks_messages. Its metadata.status says how the run ended: 'completed' = the protocol is ready, 'awaiting_input' = Elnora asks a question (answer with elnora_tasks_send), 'awaiting_approval' = a person must approve in the web app, 'error' = the run failed. A run can take 30 minutes or more.",
 	stdinField: "description",
 	inputSchema,
 	outputSchema: z.any(),
@@ -41,12 +42,12 @@ export const protocolsGenerate: ElnoraCommand<Input> = {
 			// Task exists but message send failed — surface the taskId so the caller
 			// can retry with `tasks.send` instead of creating a duplicate task.
 			const message = err instanceof Error ? err.message : String(err);
-			throw Object.assign(
-				new Error(
-					`Task ${task.id} created but message send failed: ${message}. Retry with: elnora tasks send ${task.id} --message "<description>"`,
-				),
-				{ taskId: task.id },
-			);
+			const next = mayHaveArrived(err)
+				? `The message may have arrived: check elnora tasks messages ${task.id} before you send it again.`
+				: `Retry with: elnora tasks send ${task.id} --message "<description>"`;
+			throw Object.assign(new Error(`Task ${task.id} created but message send failed: ${message}. ${next}`), {
+				taskId: task.id,
+			});
 		}
 	},
 

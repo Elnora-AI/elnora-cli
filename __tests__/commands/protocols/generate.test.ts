@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { buildProgram } from "../../../src/adapters/cli.js";
 import { protocolsGenerate } from "../../../src/commands/protocols/generate.js";
+import { tasksCreate } from "../../../src/commands/tasks/create.js";
 import { tasksSend } from "../../../src/commands/tasks/send.js";
 import type { CommandContext } from "../../../src/core/command.js";
 import { CommandRegistry } from "../../../src/core/registry.js";
@@ -48,4 +49,23 @@ test("the command named after a failed message sends that message", async () => 
 	}
 	const sent = platform.requests.filter((r) => r.route === send);
 	expect(sent.map((r) => r.body)).toEqual([{ content: DESCRIPTION }, { content: DESCRIPTION }]);
+});
+
+test.each([
+	["generate", ["protocols", "generate", "--description", DESCRIPTION]],
+	["send", ["tasks", "send", TASK_ID, "--message", DESCRIPTION]],
+	["create", ["tasks", "create", "--message", DESCRIPTION]],
+])("%s does not say to send again when the answer is lost", async (name, args) => {
+	const lost = () => status(502);
+	fakePlatform(name === "create" ? { "POST /tasks": lost } : { [`POST /tasks/${TASK_ID}/messages`]: lost });
+	const registry = new CommandRegistry();
+	for (const command of [protocolsGenerate, tasksCreate, tasksSend]) registry.register(command);
+	const output = captureOutput();
+	try {
+		await buildProgram(registry).parseAsync(["node", "elnora", ...args]);
+	} finally {
+		output.restore();
+	}
+	expect(output.text.err).toMatch(/may have (arrived|been created)/);
+	expect(output.text.err).not.toMatch(/Retry with|Try again/);
 });

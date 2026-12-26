@@ -8,6 +8,7 @@ import { outcomeOf, reportOutcome } from "../../lib/run-outcome.js";
 import { collectStreamResponse, resolveStreamAiServerUrl } from "../../lib/stream.js";
 import { streamReply } from "../../lib/stream-reply.js";
 import { parseFileRefs } from "../_shared/lists.js";
+import { rethrowSendError } from "../_shared/lost-send.js";
 
 const inputSchema = z.object({
 	title: z.string().max(100).optional().describe("Task title"),
@@ -44,12 +45,16 @@ export const tasksCreate: ElnoraCommand<Input> = {
 		const referencedFileIds = parseFileRefs(input.fileRefs);
 		// A refused stream address must stop the command before the agent starts to work.
 		if (input.message && input.stream && ctx.mode === "cli") resolveStreamAiServerUrl(ctx.client.baseUrl);
-		const result = (await ctx.client.post("tasks", {
-			title: input.title,
-			initialMessage: input.message,
-			...(referencedFileIds ? { referencedFileIds } : {}),
-			...(input.clientTimeZone ? { clientTimeZone: input.clientTimeZone } : {}),
-		})) as { id: string; [key: string]: unknown };
+		const result = (await ctx.client
+			.post("tasks", {
+				title: input.title,
+				initialMessage: input.message,
+				...(referencedFileIds ? { referencedFileIds } : {}),
+				...(input.clientTimeZone ? { clientTimeZone: input.clientTimeZone } : {}),
+			})
+			.catch(
+				rethrowSendError("The task may have been created. Look in the task list before you create it again."),
+			)) as { id: string; [key: string]: unknown };
 
 		const taskId = result.id;
 		const sequence =

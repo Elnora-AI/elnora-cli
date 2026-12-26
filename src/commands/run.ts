@@ -18,9 +18,7 @@ import {
 	formatErrorForHuman,
 	formatErrorPayload,
 	getExitCode,
-	NetworkError,
 	NotFoundError,
-	ServerError,
 	sanitizeErrorMessage,
 	scrub,
 	scrubData,
@@ -44,6 +42,7 @@ import { readStdin } from "../lib/stdin.js";
 import { resolveStreamAiServerUrl } from "../lib/stream.js";
 import { streamReply } from "../lib/stream-reply.js";
 import { stripControlChars } from "../lib/tty.js";
+import { mayHaveArrived } from "./_shared/lost-send.js";
 
 const MAX_PROMPT_CHARS = 100_000;
 const MAX_TITLE_CHARS = 100;
@@ -980,7 +979,7 @@ export function addRunCommand(program: Command): void {
 					)
 					.catch((err) => {
 						// Any other refusal is an answer: the message did not arrive.
-						messageSent = err instanceof NetworkError || err instanceof ServerError;
+						messageSent = mayHaveArrived(err);
 						throw err;
 					});
 				const afterSeq = (sent?.sequence as number) ?? (sent?.sequenceNumber as number) ?? 0;

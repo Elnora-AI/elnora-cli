@@ -8,6 +8,7 @@ import { outcomeOf, reportOutcome } from "../../lib/run-outcome.js";
 import { collectStreamResponse, resolveStreamAiServerUrl } from "../../lib/stream.js";
 import { streamReply } from "../../lib/stream-reply.js";
 import { parseFileRefs } from "../_shared/lists.js";
+import { rethrowSendError } from "../_shared/lost-send.js";
 
 const inputSchema = z.object({
 	taskId: z.string().uuid().describe("Task ID"),
@@ -44,14 +45,9 @@ export const tasksSend: ElnoraCommand<Input> = {
 		// A refused stream address must stop the command before the agent starts to work.
 		if (input.stream && ctx.mode === "cli") resolveStreamAiServerUrl(ctx.client.baseUrl);
 
-		const result = await ctx.client.post(
-			"task_messages",
-			{
-				content: input.message,
-				referencedFileIds,
-			},
-			{ pathParams: { id: input.taskId } },
-		);
+		const result = await ctx.client
+			.post("task_messages", { content: input.message, referencedFileIds }, { pathParams: { id: input.taskId } })
+			.catch(rethrowSendError("The message may have arrived. Read the messages of the task before you send it again."));
 
 		const sequence =
 			((result as Record<string, unknown>)?.sequence as number) ??

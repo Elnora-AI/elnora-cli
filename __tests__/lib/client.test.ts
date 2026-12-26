@@ -251,7 +251,11 @@ describe("Transfers against a real server", () => {
 		const bigFile = Buffer.alloc(8 * 1024 * 1024, 7);
 
 		test("a slow upload that keeps moving is not cut", async () => {
+			// Larger than what the system's own network buffers take at once. The host pauses only at the start,
+			// so that emptying those buffers at the end does not look like an upload that stopped.
+			const file = Buffer.alloc(64 * 1024 * 1024, 7);
 			let received = 0;
+			let pauses = 0;
 			let headers: IncomingHttpHeaders = {};
 			const base = await serve((req, res) => {
 				headers = req.headers;
@@ -259,10 +263,11 @@ describe("Transfers against a real server", () => {
 				req.on("data", (chunk: Buffer) => {
 					received += chunk.length;
 					sincePause += chunk.length;
-					if (sincePause < 512 * 1024) return;
+					if (sincePause < 512 * 1024 || pauses === 24) return;
 					sincePause = 0;
+					pauses++;
 					req.pause();
-					setTimeout(() => req.resume(), 100);
+					setTimeout(() => req.resume(), 50);
 				});
 				req.on("end", () => res.end());
 			});
@@ -271,12 +276,12 @@ describe("Transfers against a real server", () => {
 			const client = new ElnoraApiClient(API_KEY, { baseUrl: base, idleTimeout: 800 });
 
 			const started = Date.now();
-			await client.putPresignedBytes(`${base}${LINK}`, bigFile, "text/plain");
+			await client.putPresignedBytes(`${base}${LINK}`, file, "text/plain");
 
 			expect(Date.now() - started).toBeGreaterThan(800);
-			expect(received).toBe(bigFile.length);
+			expect(received).toBe(file.length);
 			expect(headers["content-type"]).toBe("text/plain");
-			expect(headers["content-length"]).toBe(String(bigFile.length));
+			expect(headers["content-length"]).toBe(String(file.length));
 			expect(fetchSpy).not.toHaveBeenCalled();
 		});
 

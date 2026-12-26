@@ -587,7 +587,7 @@ function looksLikeCredential(name: string, value: string): boolean {
 		return text.length >= 6 && (/\d/.test(text) || (/[!@#$%^&+~]/.test(text) && !/\s/.test(text)));
 	}
 	if (name.endsWith("token")) return looksLikeToken(text);
-	// `signing_key: Ed25519PrivateKey` and `encryption_key: AES256` name a type.
+	// In code, a name such as `signing_key` is often followed by its type, for example AES256.
 	if (/(?:private|signing|encryption)_?key$/.test(name)) return looksRandom(text);
 	if (/(?:key|key_id|key_base|secret)$/.test(name)) return text.length >= 6 && /\d/.test(text) && /[A-Za-z]/.test(text);
 	return text.length >= 20 && looksRandom(text);

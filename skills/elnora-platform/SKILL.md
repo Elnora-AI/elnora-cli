@@ -95,9 +95,9 @@ Get keys: platform.elnora.ai > Settings > API Keys
 Required string fields ending in `Id` (e.g. `taskId`, `projectId`, `fileId`) become positional arguments. Everything else becomes a flag.
 
 ```bash
-elnora tasks get <task-id>              # taskId -> positional
-elnora tasks list --project <UUID>      # project -> flag (doesn't end in "Id")
-elnora files fork <file-id> --target-project <UUID>  # fileId -> positional, targetProject -> flag
+elnora tasks get <task-id>                  # taskId -> positional
+elnora tasks list --status archived         # status -> flag (doesn't end in "Id")
+elnora files share <file-id> --role viewer  # fileId -> positional, role -> flag
 ```
 
 **Rule:** positional if and only if the field is: required + not boolean + no enum choices + key ends in "Id".
@@ -166,12 +166,11 @@ HTTP 429 on limit. Check the `Retry-After` header for seconds to wait.
 
 Projects contain tasks and files. Typical flow:
 
-1. `--compact --fields "id,name" projects list` -> list projects, pick one by name
-2. `tasks create --project <ID> --message "..." --stream` -> create task and stream the agent response
-3. `tasks send <TASK_ID> --message "..." --stream` -> send follow-up and stream response
-4. `tasks messages <TASK_ID>` -> read conversation history (or use `--wait` instead of `--stream` in steps 2-3)
-5. `files list --project <ID>` -> browse generated outputs
-6. `files content <FILE_ID>` -> read a protocol file
+1. `tasks create --message "..." --stream` -> create task and stream the agent response
+2. `tasks send <TASK_ID> --message "..." --stream` -> send follow-up and stream response
+3. `tasks messages <TASK_ID>` -> read conversation history (or use `--wait` instead of `--stream` in steps 1-2)
+4. `files list` -> browse workspace outputs
+5. `files content <FILE_ID>` -> read a protocol file
 
 **Project ID:** List projects once (step 1), pick the one matching the user's context, and reuse the ID for all subsequent commands. Don't re-list projects for every task.
 

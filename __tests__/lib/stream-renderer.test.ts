@@ -84,18 +84,25 @@ describe("StreamRenderer", () => {
 		expect(output).toContain("Pipeline failed");
 	});
 
-	test("scrubs tokens, presigned query strings, and stack traces on error events", () => {
+	test("scrubs tokens, presigned query strings, SQLAlchemy DB URLs, and stack traces on error and status events", () => {
 		const renderer = new StreamRenderer();
+		renderer.renderEvent({
+			type: "progress",
+			content: "Connecting to postgresql+asyncpg://svc:StatusDbPass99@db.internal:5432/app",
+		});
 		renderer.renderEvent({
 			type: "error",
 			content:
-				"Failed with Bearer secret_tok_abc123 and https://bucket.s3.amazonaws.com/out.pdf?X-Amz-Signature=sig999\n    at run (/app/stream.ts:1:1)",
+				"Failed with Bearer secret_tok_abc123 and postgresql+asyncpg://svc:ErrDbPass99@db.internal:5432/app and https://bucket.s3.amazonaws.com/out.pdf?X-Amz-Signature=sig999\n    at run (/app/stream.ts:1:1)",
 		});
 		const output = stderrWrite.mock.calls.map((c) => String(c[0])).join("");
 		expect(output).not.toContain("secret_tok_abc123");
+		expect(output).not.toContain("StatusDbPass99");
+		expect(output).not.toContain("ErrDbPass99");
 		expect(output).not.toContain("sig999");
 		expect(output).not.toContain("at run");
 		expect(output).toContain("Bearer [REDACTED]");
+		expect(output).toContain("postgresql+asyncpg://svc:[REDACTED]@db.internal:5432/app");
 		expect(output).toContain("https://bucket.s3.amazonaws.com/out.pdf?[REDACTED]");
 	});
 

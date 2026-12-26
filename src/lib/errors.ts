@@ -122,79 +122,84 @@ export interface ScrubOptions {
 	redactEmails?: boolean;
 }
 
-const SCRUB_PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
-const SCRUB_PEM_TRUNCATED_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s]+[A-Za-z0-9+/=\s]{20,}/g;
-const SCRUB_DB_URL_RE =
-	/\b((?:postgres(?:ql)?|rediss?|mongodb(?:\+srv)?|mysql|amqps?):\/\/)([^\s"'<>/:@]*):([^\s"'<>/@]+)@/gi;
+const SCRUB_PEM_PRIVATE_KEY_RE =
+	/-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/g;
+const SCRUB_PEM_TRUNCATED_KEY_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----\s+[A-Za-z0-9+/=][A-Za-z0-9+/=\s]{19,}/g;
+const SCRUB_CREDENTIALED_URL_RE =
+	/(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,30}:\/\/)([^\s"'<>/:@?#]{0,128}):([^\s"'<>/@?#]{1,512})@/gi;
 const SCRUB_PRESIGNED_URL_RE =
 	/(https?:\/\/[^\s"'<>?]+)\?([^\s"'<>]*?(?:X-Amz-|X-Goog-|GoogleAccessId=|AWSAccessKeyId=|(?:^|&)(?:Signature|sig|token|access_token|api_key|apiKey|auth)=)[^\s"'<>]*)/gi;
 const SCRUB_KEY_VALUE_RE =
-	/"?(?:ELNORA_API_KEY|ELNORA_MCP_API_KEY|ELNORA_MCP_SERVICE_KEY|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|aws_access_key_id|aws_secret_access_key|aws_session_token|awsSecretAccessKey|secret_access_key|secretAccessKey|secret_key|private_key|api_key|apiKey|x-api-key|x-service-key|authorization|refresh_token|access_token|stream_token|streamToken|client_secret|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential|X-Goog-Signature|X-Goog-Credential|Signature)"?\s*[=:]\s*"?(?:Bearer\s+)?([^\s"'&,;}\]]+)"?/gi;
+	/(?<![A-Za-z0-9_-])"?(?:ELNORA_API_KEY|ELNORA_MCP_API_KEY|ELNORA_MCP_SERVICE_KEY|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|aws_access_key_id|aws_secret_access_key|aws_session_token|awsSecretAccessKey|secret_access_key|secretAccessKey|secret_key|secretKey|private_key|privateKey|api_key|apiKey|apikey|x-api-key|x-service-key|authorization|refresh_token|refreshToken|access_token|accessToken|id_token|idToken|auth_token|authToken|session_token|sessionToken|bearer_token|bearerToken|stream_token|streamToken|client_secret|clientSecret|password|passwd|passphrase|cookie|set-cookie|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential|X-Goog-Signature|X-Goog-Credential|Signature)"?\s*[=:]\s*"?(?:(?:Bearer|Basic)\s+)?([^\s"'&,;}\]]+)"?/gi;
+const SCRUB_LABELED_ASSIGN_RE =
+	/(?<![A-Za-z0-9_-])(?:"(?:secret|token)"\s*:\s*"[^"]+"|(?:secret|token)\s*=\s*"?[^\s"'&,;}\]]+"?)/gi;
+const SCRUB_LABELED_TOKEN_RE = /(?<![A-Za-z0-9_-])(token\s*:\s*)(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}/gi;
 const SCRUB_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi;
+const SCRUB_BASIC_AUTH_RE = /\bBasic\s+([A-Za-z0-9+/=]{8,})(?![A-Za-z0-9+/=])/gi;
 const SCRUB_KNOWN_SECRET_RE =
-	/\b(?:elnora_(?:live|test|dev|pair|rt)_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b/g;
-const SCRUB_AWS_SECRET_RE = /(?<![A-Za-z0-9/+=._-])[A-Za-z0-9/+]{39}[A-Za-z0-9/+=](?![A-Za-z0-9/+=_-]|\.[A-Za-z0-9])/g;
-const SCRUB_HIGH_ENTROPY_RE = /(?<![./\\])[A-Za-z0-9_-]{40,}(?![.\w/\\])/g;
-const SCRUB_EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+	/\b(?:elnora_(?:live|test|dev|pair|rt)_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|x(?:app|ox[bpears])-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b/g;
+const SCRUB_EMAIL_RE =
+	/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,9}\.[A-Za-z]{2,24}(?![A-Za-z0-9-])/g;
 
-function shannonEntropy(str: string): number {
-	const freq = new Map<string, number>();
-	for (const ch of str) freq.set(ch, (freq.get(ch) ?? 0) + 1);
-	let h = 0;
-	for (const count of freq.values()) {
-		const p = count / str.length;
-		h -= p * Math.log2(p);
-	}
-	return h;
+const SENSITIVE_EXACT_KEYS = new Set([
+	"password",
+	"passwd",
+	"passphrase",
+	"pwd",
+	"secret",
+	"client_secret",
+	"secret_key",
+	"secret_access_key",
+	"aws_secret_access_key",
+	"api_key",
+	"apikey",
+	"x_api_key",
+	"x_service_key",
+	"access_token",
+	"refresh_token",
+	"id_token",
+	"auth_token",
+	"stream_token",
+	"session_token",
+	"bearer_token",
+	"aws_session_token",
+	"token",
+	"private_key",
+	"authorization",
+	"cookie",
+	"cookies",
+	"set_cookie",
+]);
+
+const BENIGN_TOKEN_KEYS = new Set(["page_token", "next_page_token", "continuation_token", "cancel_token"]);
+
+function normalizeObjectKey(key: string): string {
+	return key
+		.trim()
+		.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+		.toLowerCase()
+		.replace(/[\s-]+/g, "_");
 }
 
-/**
- * Detect standalone 40-char AWS secret access keys containing '/' or '+'
- * while avoiding filesystem paths and URLs.
- */
-function looksLikeAwsSecretKey(token: string): boolean {
-	if (token.startsWith("/") || token.endsWith("/") || token.includes("//")) {
-		return false;
-	}
-	if (!token.includes("/") && !token.includes("+")) {
-		return false;
-	}
-	if (!/[A-Z]/.test(token) || !/[a-z]/.test(token) || !/[0-9]/.test(token)) {
-		return false;
-	}
-	return shannonEntropy(token) >= 3.5;
+function isSensitiveObjectKey(key: string): boolean {
+	const norm = normalizeObjectKey(key);
+	if (!norm || BENIGN_TOKEN_KEYS.has(norm)) return false;
+	if (SENSITIVE_EXACT_KEYS.has(norm)) return true;
+	return (
+		norm.endsWith("_password") ||
+		norm.endsWith("_passwd") ||
+		norm.endsWith("_passphrase") ||
+		norm.endsWith("_secret") ||
+		norm.endsWith("_secret_key") ||
+		norm.endsWith("_secret_access_key") ||
+		norm.endsWith("_api_key") ||
+		norm.endsWith("_apikey") ||
+		norm.endsWith("_private_key") ||
+		norm.endsWith("_token")
+	);
 }
 
-/**
- * Heuristic guard: distinguish real random credentials from long
- * scientific kebab-case / snake-case identifiers or filenames that contain digits
- * (e.g. `2026-12-25_rna-seq-differential-expression-cohort-01`).
- */
-function looksLikeHighEntropySecret(token: string): boolean {
-	// Pure 64-char lowercase hex strings are SHA-256 digests (e.g. trace provenance), not secrets.
-	if (/^[0-9a-f]{64}$/.test(token)) {
-		return false;
-	}
-	if (!/\d/.test(token) || !/[a-zA-Z]/.test(token)) {
-		return false;
-	}
-	// Multi-segment human words separated by hyphens/underscores (3+ delimiters) are identifiers/filenames.
-	const delimiters = (token.match(/[-_]/g) ?? []).length;
-	if (delimiters >= 3) {
-		return false;
-	}
-	if (delimiters === 0) {
-		// Pure alphanumeric 40+ char string with letters + digits (e.g. hex/base36/base62 secret).
-		return shannonEntropy(token) >= 3.5;
-	}
-	// 1-2 delimiters: require mixed case + high entropy so hyphenated IDs aren't redacted.
-	if (!/[a-z]/.test(token) || !/[A-Z]/.test(token)) {
-		return false;
-	}
-	return shannonEntropy(token) >= 4.2;
-}
-
-function scrubKnownSecretsOnly(text: string, options?: ScrubOptions): string {
+export function scrub(text: string, options?: ScrubOptions): string {
 	let result = text;
 	const envKeys = ["ELNORA_API_KEY", "ELNORA_MCP_API_KEY", "ELNORA_MCP_SERVICE_KEY"];
 	for (const envVar of envKeys) {
@@ -203,23 +208,30 @@ function scrubKnownSecretsOnly(text: string, options?: ScrubOptions): string {
 			result = result.replaceAll(key, "[REDACTED]");
 		}
 	}
-	result = result.replace(SCRUB_PEM_PRIVATE_KEY_RE, "[REDACTED]");
-	result = result.replace(SCRUB_PEM_TRUNCATED_KEY_RE, "[REDACTED]");
-	result = result.replace(SCRUB_DB_URL_RE, "$1$2:[REDACTED]@");
-	result = result.replace(SCRUB_PRESIGNED_URL_RE, "$1?[REDACTED]");
+	if (result.includes("PRIVATE KEY")) {
+		result = result.replace(SCRUB_PEM_PRIVATE_KEY_RE, "[REDACTED]");
+		result = result.replace(SCRUB_PEM_TRUNCATED_KEY_RE, "[REDACTED]");
+	}
+	if (result.includes("://")) {
+		if (result.includes("@")) {
+			result = result.replace(SCRUB_CREDENTIALED_URL_RE, "$1$2:[REDACTED]@");
+		}
+		if (result.includes("?")) {
+			result = result.replace(SCRUB_PRESIGNED_URL_RE, "$1?[REDACTED]");
+		}
+	}
 	result = result.replace(SCRUB_KEY_VALUE_RE, "[REDACTED]");
+	result = result.replace(SCRUB_LABELED_ASSIGN_RE, "[REDACTED]");
+	result = result.replace(SCRUB_LABELED_TOKEN_RE, "$1[REDACTED]");
 	result = result.replace(SCRUB_BEARER_RE, "Bearer [REDACTED]");
+	result = result.replace(SCRUB_BASIC_AUTH_RE, (match, token: string) =>
+		/^[A-Z]?[a-z]+$/.test(token) ? match : "Basic [REDACTED]",
+	);
 	result = result.replace(SCRUB_KNOWN_SECRET_RE, "[REDACTED]");
-	if (options?.redactEmails) {
+	if (options?.redactEmails && result.includes("@")) {
 		result = result.replace(SCRUB_EMAIL_RE, "[REDACTED]");
 	}
 	return result;
-}
-
-export function scrub(text: string, options?: ScrubOptions): string {
-	let result = scrubKnownSecretsOnly(text, options);
-	result = result.replace(SCRUB_AWS_SECRET_RE, (match) => (looksLikeAwsSecretKey(match) ? "[REDACTED]" : match));
-	return result.replace(SCRUB_HIGH_ENTROPY_RE, (match) => (looksLikeHighEntropySecret(match) ? "[REDACTED]" : match));
 }
 
 /**
@@ -266,16 +278,13 @@ function scrubDataInternal(obj: unknown, options: ScrubOptions | undefined, seen
 			return obj.toISOString();
 		}
 		const rec = obj as Record<string, unknown>;
-		const isBase64Payload = rec.encoding === "base64";
 		const result: Record<string, unknown> = {};
 		for (const [k, v] of Object.entries(rec)) {
-			if (
-				typeof v === "string" &&
-				((isBase64Payload && k === "content") || (k === "sha256" && /^[0-9a-f]{64}$/i.test(v)))
-			) {
-				result[k] = scrubKnownSecretsOnly(v, options);
+			const scrubbedKey = scrub(k, options);
+			if (isSensitiveObjectKey(k)) {
+				result[scrubbedKey] = v === null || v === undefined ? v : "[REDACTED]";
 			} else {
-				result[k] = scrubDataInternal(v, options, seen);
+				result[scrubbedKey] = scrubDataInternal(v, options, seen);
 			}
 		}
 		return result;

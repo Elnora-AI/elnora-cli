@@ -59,23 +59,19 @@ CLI="elnora"
 ## Commands
 
 > **Knowledge Base by default.** `create` / `rename` / `move` / `delete` operate on the
-> Knowledge Base (the current folder model — same tree as `folders roots`/`children`). The
-> old project-scoped folders are legacy; reach them with `--project` (create) or `--legacy`
-> (rename/move/delete).
+> Knowledge Base (the current folder model — same tree as `folders roots`/`children`).
 
 ### Create Folder
 
 ```bash
 $CLI --compact folders create --name "Experiments"
 $CLI --compact folders create --name "Sub Folder" --parent-id <PARENT_FOLDER_ID>
-$CLI --compact folders create --name "Legacy" --project <PROJECT_ID>   # legacy project folder
 ```
 
 | Flag/Arg | Required | Notes |
 |----------|----------|-------|
 | `--name` | Yes | Folder name |
 | `--parent-id` | No | Parent folder UUID for nesting |
-| `--project` | No | Legacy: create a project-scoped folder in this project instead |
 
 ### Rename Folder
 

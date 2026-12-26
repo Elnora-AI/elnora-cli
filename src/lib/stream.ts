@@ -7,8 +7,8 @@
  * `awaiting_input`, `completed`, and `done` terminal signals cleanly.
  */
 
-import { validateBaseUrl } from "./client.js";
-import { AI_SERVER_URL, BASE_URL, DEFAULT_HEADERS } from "./config.js";
+import { isLoopbackHost, validateBaseUrl } from "./client.js";
+import { BASE_URL, DEFAULT_HEADERS, deriveAiServerUrl } from "./config.js";
 import { ElnoraError, sanitizeErrorMessage } from "./errors.js";
 
 function combineSignals(timeoutMs: number, signal?: AbortSignal): AbortSignal {
@@ -84,10 +84,11 @@ export type StreamEvent =
 	| { type: "completed"; content?: string }
 	| { type: "done"; content?: string }
 	| { type: "awaiting_input"; content?: string }
+	| { type: "awaiting_approval"; content?: string }
 	| { type: "error"; content: string }
 	| { type: "timeout" };
 
-const TERMINAL_EVENTS = new Set(["completed", "done", "awaiting_input", "error", "timeout"]);
+const TERMINAL_EVENTS = new Set(["completed", "done", "awaiting_input", "awaiting_approval", "error", "timeout"]);
 const DEFAULT_STREAM_TIMEOUT_MS = 1_800_000; // 30 minutes for deep research runs
 const MAX_RECONNECTS = 3;
 
@@ -96,6 +97,46 @@ export interface StreamOptions {
 	aiServerBaseUrl?: string;
 	apiBaseUrl?: string;
 	timeoutMs?: number;
+	allowCrossOrigin?: boolean;
+}
+
+/**
+ * Resolve and validate the AI-server stream base URL for a given API base URL.
+ *
+ * - When neither `options.aiServerBaseUrl` nor `ELNORA_AI_SERVER_URL` is set,
+ *   derives `<apiOrigin>/ai-server` (replacing trailing `/api/v1` with `/ai-server`)
+ *   so overridden `ELNORA_API_URL` endpoints never leak stream tokens to the
+ *   production host.
+ * - Enforces `validateBaseUrl()` (HTTPS for remote hosts, loopback-only for HTTP,
+ *   no embedded credentials) on both API and AI-server URLs.
+ * - Refuses cross-origin mismatches unless both endpoints are loopback hosts or
+ *   explicitly opted in via `options.allowCrossOrigin` / `ELNORA_ALLOW_CROSS_ORIGIN_STREAM=1`.
+ */
+export function resolveStreamAiServerUrl(
+	apiBaseUrl?: string,
+	options?: Pick<StreamOptions, "aiServerBaseUrl" | "allowCrossOrigin">,
+): string {
+	const resolvedApiBase = (apiBaseUrl ?? (process.env.ELNORA_API_URL || BASE_URL)).trim().replace(/\/+$/, "");
+	const parsedApi = validateBaseUrl(resolvedApiBase);
+
+	const explicitAi = options?.aiServerBaseUrl?.trim() || process.env.ELNORA_AI_SERVER_URL?.trim();
+	const candidateAi = (explicitAi || deriveAiServerUrl(resolvedApiBase)).replace(/\/+$/, "");
+	const parsedAi = validateBaseUrl(candidateAi);
+
+	const allowCrossOrigin =
+		options?.allowCrossOrigin === true ||
+		process.env.ELNORA_ALLOW_CROSS_ORIGIN_STREAM === "1" ||
+		process.env.ELNORA_ALLOW_CROSS_ORIGIN_STREAM === "true";
+	const bothLoopback = isLoopbackHost(parsedApi.hostname) && isLoopbackHost(parsedAi.hostname);
+
+	if (parsedAi.origin !== parsedApi.origin && !bothLoopback && !allowCrossOrigin) {
+		throw new ElnoraError(
+			`SSRF blocked: AI server origin '${parsedAi.origin}' does not match API origin '${parsedApi.origin}'. Set ELNORA_ALLOW_CROSS_ORIGIN_STREAM=1 if a cross-origin stream endpoint is explicitly intended.`,
+			{ code: "SSRF_BLOCKED" },
+		);
+	}
+
+	return candidateAi;
 }
 
 /**
@@ -106,10 +147,8 @@ export async function* streamTask(
 	apiKey: string,
 	options?: StreamOptions,
 ): AsyncGenerator<StreamEvent> {
-	const baseUrl = (options?.aiServerBaseUrl ?? (process.env.ELNORA_AI_SERVER_URL || AI_SERVER_URL))
-		.trim()
-		.replace(/\/+$/, "");
-	validateBaseUrl(baseUrl);
+	const resolvedApiBase = (options?.apiBaseUrl ?? (process.env.ELNORA_API_URL || BASE_URL)).trim().replace(/\/+$/, "");
+	const baseUrl = resolveStreamAiServerUrl(resolvedApiBase, options);
 	const timeoutMs = options?.timeoutMs ?? DEFAULT_STREAM_TIMEOUT_MS;
 	const deadline = Date.now() + timeoutMs;
 	let sawTerminal = false;
@@ -136,7 +175,7 @@ export async function* streamTask(
 
 		let streamToken: string;
 		try {
-			streamToken = await getStreamToken(taskId, apiKey, options?.apiBaseUrl, remaining, options?.signal);
+			streamToken = await getStreamToken(taskId, apiKey, resolvedApiBase, remaining, options?.signal);
 		} catch (err) {
 			if (options?.signal?.aborted) return;
 			if (isTimeoutError(err, deadline)) {

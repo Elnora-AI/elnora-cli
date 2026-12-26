@@ -51,9 +51,7 @@ $CLI --compact files list
 $CLI --compact --fields "id,name" files list
 ```
 
-Lists every file in your workspace (flat, capped at 200; takes no pagination).
-
-`--project` is deprecated — projects were removed from the platform and the option is a no-op that returns a deprecation notice instead of files.
+Lists accessible files in your workspace (optionally filtered by `--q` or `--folder-id`).
 
 ### Get File Metadata
 
@@ -118,47 +116,45 @@ Both positional. Destructive — confirm with user first.
 ### Create File
 
 ```bash
-$CLI --compact files create --project <PROJECT_ID> --name "protocol.md" --type Document
-$CLI --compact files create --project <PROJECT_ID> --name "data.csv" --type Dataset --folder <FOLDER_ID>
+$CLI --compact files create --name "protocol.md" --type Document
+$CLI --compact files create --name "data.csv" --type Dataset --folder <FOLDER_ID>
 ```
 
 | Flag | Required | Notes |
 |------|----------|-------|
-| `--project` | Yes | Project UUID |
 | `--name` | Yes | File name |
-| `--type` | Yes | File type (e.g. Document, Protocol, Dataset) |
+| `--type` | No | File type (default: `document`; e.g. `document`, `protocol`, `upload`) |
 | `--folder` | No | Folder UUID |
 
 ### Upload File
 
 ```bash
-$CLI --compact files upload --project <PROJECT_ID> --file-path /path/to/file.md
-$CLI --compact files upload --project <PROJECT_ID> --file-path /path/to/data.csv --file-name "renamed.csv" --content-type "text/csv"
+$CLI --compact files upload --file-path /path/to/file.md
+$CLI --compact files upload --file-path /path/to/data.csv --file-name "renamed.csv" --content-type "text/csv"
 ```
 
 Three-step process (handled automatically): presigned URL, upload, confirm.
 
 | Flag | Required | Notes |
 |------|----------|-------|
-| `--project` | Yes | Project UUID |
 | `--file-path` | Yes | Local file path |
 | `--file-name` | No | Override filename |
-| `--content-type` | No | MIME type (defaults to application/octet-stream) |
+| `--content-type` | No | MIME type (auto-detected if omitted) |
+| `--folder-id` | No | Destination Knowledge Base folder UUID |
 
 ### Upload Batch
 
 ```bash
-$CLI --compact files upload-batch --project <PROJECT_ID> --file-paths "a.pdf,b.docx,c.txt"
-$CLI --compact files upload-batch --project <PROJECT_ID> --file-paths "file1.md,file2.md" --folder <FOLDER_ID>
+$CLI --compact files upload-batch --file-paths "a.pdf,b.docx,c.txt"
+$CLI --compact files upload-batch --file-paths "file1.md,file2.md" --folder-id <FOLDER_ID>
 ```
 
 Uploads up to 50 files. Returns per-file success/failure results.
 
 | Flag | Required | Notes |
 |------|----------|-------|
-| `--project` | Yes | Project UUID |
 | `--file-paths` | Yes | Comma-separated local file paths |
-| `--folder` | No | Folder UUID (applies to all files) |
+| `--folder-id` | No | Folder UUID (applies to all files) |
 
 ### Confirm Upload
 
@@ -197,10 +193,10 @@ $CLI --compact files promote <FILE_ID> --visibility <LEVEL>
 ### Fork File
 
 ```bash
-$CLI --compact files fork <FILE_ID> --target-project <PROJECT_ID>
+$CLI --compact files fork <FILE_ID>
 ```
 
-`<FILE_ID>` is positional (`fileId`). `--target-project` is a flag (`targetProject` doesn't end in "Id").
+`<FILE_ID>` is positional (`fileId`). Forks the file into your workspace.
 
 ### Working Copy
 
@@ -219,7 +215,6 @@ $CLI --compact files commit <FILE_ID>
 
 ```bash
 $CLI --compact files search-content --query "annealing temperature"
-$CLI --compact files search-content --query "BRCA1" --project <PROJECT_ID>
 $CLI --compact files search-content --query "gel electrophoresis" --page-size 10
 ```
 
@@ -228,7 +223,6 @@ Full-text search inside file contents. Also available as `search file-content`.
 | Flag | Required | Notes |
 |------|----------|-------|
 | `--query` | Yes | Search query string (no `-q` shorthand) |
-| `--project` | No | Project UUID to filter |
 | `--page` | No | Page number (default 1) |
 | `--page-size` | No | Results per page (default 25, max 100) |
 
@@ -296,17 +290,17 @@ $CLI --compact files unshare <FILE_ID> <ACE_ID>    # revoke one share
 
 ## Agent Recipes
 
-**Read a protocol from a project:**
+**Read a protocol from your workspace:**
 
 ```bash
-$CLI --compact --fields "id,name" files list --project <PROJECT_ID>
+$CLI --compact --fields "id,name" files list
 $CLI files content <FILE_ID>
 ```
 
 **Upload a file and reference it in a task:**
 
 ```bash
-$CLI --compact files upload --project <PROJECT_ID> --file-path /path/to/protocol.md
+$CLI --compact files upload --file-path /path/to/protocol.md
 # Use the returned file ID:
 $CLI --compact tasks send <TASK_ID> --message "Optimize this protocol" --file-refs "<FILE_ID>" --wait
 ```

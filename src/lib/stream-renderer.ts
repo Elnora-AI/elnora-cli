@@ -6,7 +6,7 @@
  */
 
 import pc from "picocolors";
-import { sanitizeErrorMessage } from "./errors.js";
+import { sanitizeErrorMessage, scrub } from "./errors.js";
 import type { StreamEvent } from "./stream.js";
 import { isColorEnabled, stripControlChars } from "./tty.js";
 
@@ -53,6 +53,7 @@ export class StreamRenderer {
 			case "completed":
 			case "done":
 			case "awaiting_input":
+			case "awaiting_approval":
 				this.stopSpinner();
 				process.stdout.write("\n");
 				break;
@@ -76,7 +77,7 @@ export class StreamRenderer {
 		if (this.quiet) return;
 
 		this.stopSpinner();
-		this.currentLabel = stripControlChars(label);
+		this.currentLabel = scrub(stripControlChars(label));
 		this.spinnerFrame = 0;
 
 		// Only animate in TTY

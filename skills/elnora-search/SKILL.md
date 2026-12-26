@@ -66,12 +66,10 @@ $CLI --compact search files --query "template" --page 2
 
 ```bash
 $CLI --compact search file-content --query "annealing temperature"
-$CLI --compact search file-content --query "BRCA1" --project-id <PROJECT_ID>
+$CLI --compact search file-content --query "BRCA1" --page-size 10
 ```
 
-Full-text search inside file contents. Also available as `files search-content` (which uses `--project` instead of `--project-id`).
-
-Note: `search file-content` uses `--project-id` (field name: `projectId`, optional so it's a flag). `files search-content` uses `--project` (field name: `project`).
+Full-text search inside file contents. Also available as `files search-content`.
 
 ### Search All
 

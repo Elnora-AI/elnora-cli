@@ -71,6 +71,7 @@ describe("env-var URL overrides", () => {
 		vi.resetModules();
 		delete process.env.ELNORA_MCP_URL;
 		delete process.env.ELNORA_API_URL;
+		delete process.env.ELNORA_AI_SERVER_URL;
 	});
 
 	test("MCP_URL honors ELNORA_MCP_URL", async () => {
@@ -80,10 +81,13 @@ describe("env-var URL overrides", () => {
 		expect(fresh.MCP_URL).toBe("https://staging-mcp.example/mcp");
 	});
 
-	test("BASE_URL honors ELNORA_API_URL", async () => {
+	test("BASE_URL honors ELNORA_API_URL and derives AI_SERVER_URL on the same origin", async () => {
 		vi.resetModules();
-		process.env.ELNORA_API_URL = "https://staging.example/api/v1";
+		process.env.ELNORA_API_URL = "http://127.0.0.1:5345/api/v1";
 		const fresh = await import("../../src/lib/config.js");
-		expect(fresh.BASE_URL).toBe("https://staging.example/api/v1");
+		expect(fresh.BASE_URL).toBe("http://127.0.0.1:5345/api/v1");
+		expect(fresh.AI_SERVER_URL).toBe("http://127.0.0.1:5345/ai-server");
+		expect(fresh.deriveAiServerUrl("https://staging.elnora.ai/api/v1")).toBe("https://staging.elnora.ai/ai-server");
+		expect(fresh.deriveAiServerUrl("http://localhost:8080")).toBe("http://localhost:8080/ai-server");
 	});
 });

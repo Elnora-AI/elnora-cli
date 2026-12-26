@@ -95,8 +95,6 @@ $CLI --compact tasks list --status all
 $CLI --compact tasks list --page 2 --page-size 50
 ```
 
-`--project` is deprecated — projects were removed from the platform and the option is a no-op that returns a deprecation notice instead of tasks.
-
 `--status` is `active` (default — hides archived), `archived`, or `all`. Pagination: `--page` (default 1), `--page-size` (default 25, max 100).
 
 Response:
@@ -116,12 +114,11 @@ Returns full task detail. Use this to inspect a task before interacting.
 ### Create Task
 
 ```bash
-$CLI --compact tasks create --project <PROJECT_ID> --title "PCR protocol for BRCA1" --message "Generate a simple PCR protocol for BRCA1 exon 11"
+$CLI --compact tasks create --title "PCR protocol for BRCA1" --message "Generate a simple PCR protocol for BRCA1 exon 11"
 ```
 
 | Flag | Required | Notes |
 |------|----------|-------|
-| `--project` | Yes | Project UUID |
 | `--title` | No | Task title (auto-generated if omitted) |
 | `--message` | No | Initial message to start the conversation |
 | `--stream` | No | Stream agent response in real-time via SSE (300s timeout). Requires `--message` |
@@ -218,16 +215,11 @@ MCP tools accept the same parameters as CLI flags (camelCase). `elnora_tasks_sen
 
 ## Agent Recipes
 
-**Typical workflow (list projects → create task → stream response):**
+**Typical workflow (create task → stream response):**
 
 ```bash
-# Step 1: Get the project ID (do this once, reuse for all commands)
-$CLI --compact --fields "id,name" projects list
-# Pick the project that matches the user's context. Example with one project:
-# PROJECT="bfdc6fbd-40ed-4042-9ea7-c79a5ec90085"
-
-# Step 2: Create task and stream
-$CLI --compact tasks create --project "$PROJECT" --title "PCR BRCA1" --message "Generate PCR protocol for BRCA1 exon 11" --stream
+# Create task and stream
+$CLI --compact tasks create --title "PCR BRCA1" --message "Generate PCR protocol for BRCA1 exon 11" --stream
 ```
 
 **Continue a conversation (reuse task ID):**

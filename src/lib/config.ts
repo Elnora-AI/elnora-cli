@@ -7,8 +7,37 @@ declare const __APP_VERSION__: string;
 export const VERSION: string =
 	typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : (process.env.npm_package_version ?? "0.0.0-dev");
 export const PRODUCTION_BASE_URL = "https://platform.elnora.ai/api/v1";
+export const PRODUCTION_AI_SERVER_URL = "https://platform.elnora.ai/ai-server";
 export const BASE_URL = process.env.ELNORA_API_URL ?? PRODUCTION_BASE_URL;
-export const AI_SERVER_URL = process.env.ELNORA_AI_SERVER_URL ?? "https://platform.elnora.ai/ai-server";
+
+/**
+ * Derive the AI-server base URL from an API base URL on the same origin.
+ * Replaces a trailing `/api/v1` path segment with `/ai-server`, or appends `/ai-server`
+ * to the URL origin when no `/api/v1` suffix is present.
+ */
+export function deriveAiServerUrl(apiUrl: string): string {
+	const normalized = apiUrl.trim().replace(/\/+$/, "");
+	const parsed = new URL(normalized);
+	if (parsed.pathname.endsWith("/api/v1")) {
+		const prefix = parsed.pathname.slice(0, -"/api/v1".length);
+		return `${parsed.origin}${prefix}/ai-server`;
+	}
+	return `${parsed.origin}/ai-server`;
+}
+
+function resolveDefaultAiServerUrl(): string {
+	if (process.env.ELNORA_AI_SERVER_URL) return process.env.ELNORA_AI_SERVER_URL;
+	if (process.env.ELNORA_API_URL) {
+		try {
+			return deriveAiServerUrl(process.env.ELNORA_API_URL);
+		} catch {
+			return PRODUCTION_AI_SERVER_URL;
+		}
+	}
+	return PRODUCTION_AI_SERVER_URL;
+}
+
+export const AI_SERVER_URL = resolveDefaultAiServerUrl();
 export const PRODUCTION_MCP_URL = "https://mcp.elnora.ai/mcp";
 export const MCP_URL = process.env.ELNORA_MCP_URL ?? PRODUCTION_MCP_URL;
 

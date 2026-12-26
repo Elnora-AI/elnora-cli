@@ -294,15 +294,130 @@ describe("Credential scrubbing", () => {
 		expect(scrub(`aws=${awsAccess}`)).toBe("aws=[REDACTED]");
 
 		const awsSecret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
-		expect(scrub(`secret is ${awsSecret}.`)).toBe("secret is [REDACTED].");
+		expect(scrub(`aws_secret_access_key=${awsSecret}`)).toBe("[REDACTED]");
+		expect(scrub(`secretAccessKey: "${awsSecret}"`)).toBe("[REDACTED]");
 
 		const awsSecretPlus = "AbCdEf123456+7890GhIjKl/MnOpQrStUvWxYz01";
 		expect(scrub(`AWS_SECRET_ACCESS_KEY=${awsSecretPlus}`)).toBe("[REDACTED]");
-		expect(scrub(`raw ${awsSecretPlus}`)).toBe("raw [REDACTED]");
 
 		expect(scrub("elnora_live_abc123")).toBe("[REDACTED]");
 		expect(scrub("elnora_test_abc123")).toBe("[REDACTED]");
 		expect(scrub("elnora_dev_abc123")).toBe("[REDACTED]");
+	});
+
+	test("scrubs Basic auth, Stripe sk_/rk_, Slack xapp-/xox*, npm_, and SQLAlchemy/HTTP(S) credentialed URLs", () => {
+		expect(scrub("Authorization: Basic dXNlcjpwYXNz")).toBe("[REDACTED]");
+		expect(scrub("Header Basic dXNlcjpwYXNz")).toBe("Header Basic [REDACTED]");
+		expect(scrub("Header Basic YWRtaW46c2VjcmV0==")).toBe("Header Basic [REDACTED]");
+		// Normal English phrases starting with Basic must not be corrupted.
+		expect(scrub("Basic configuration and basic authentication")).toBe("Basic configuration and basic authentication");
+
+		const stripeLive = ["sk", "live", "51AbCdEfGhIjKlMnOpQrStUv"].join("_");
+		const stripeTest = ["sk", "test", "51AbCdEfGhIjKlMnOpQrStUv"].join("_");
+		const stripeRkLive = ["rk", "live", "51AbCdEfGhIjKlMnOpQrStUv"].join("_");
+		const stripeRkTest = ["rk", "test", "51AbCdEfGhIjKlMnOpQrStUv"].join("_");
+		expect(scrub(`key ${stripeLive}`)).toBe("key [REDACTED]");
+		expect(scrub(`key ${stripeTest}`)).toBe("key [REDACTED]");
+		expect(scrub(`key ${stripeRkLive}`)).toBe("key [REDACTED]");
+		expect(scrub(`key ${stripeRkTest}`)).toBe("key [REDACTED]");
+
+		const slackApp = ["xapp", "1", "A012345", "9876543", "abcdef123456"].join("-");
+		const slackBot = ["xoxb", "1234567890", "abcdef123456"].join("-");
+		const slackUser = ["xoxp", "1234567890", "abcdef123456"].join("-");
+		const slackEnt = ["xoxe", "1", "MyToken1234567890"].join("-");
+		expect(scrub(`slack ${slackApp}`)).toBe("slack [REDACTED]");
+		expect(scrub(`slack ${slackBot}`)).toBe("slack [REDACTED]");
+		expect(scrub(`slack ${slackUser}`)).toBe("slack [REDACTED]");
+		expect(scrub(`slack ${slackEnt}`)).toBe("slack [REDACTED]");
+
+		const npmTok = ["npm", "AbCdEfGhIjKlMnOpQrStUvWxYz1234"].join("_");
+		expect(scrub(`token ${npmTok}`)).toBe("token [REDACTED]");
+
+		expect(scrub("postgresql+asyncpg://svc:AsyncPass99@db.internal:5432/app")).toBe(
+			"postgresql+asyncpg://svc:[REDACTED]@db.internal:5432/app",
+		);
+		expect(scrub("mysql+pymysql://root:MysqlPass1@127.0.0.1:3306/db")).toBe(
+			"mysql+pymysql://root:[REDACTED]@127.0.0.1:3306/db",
+		);
+		expect(scrub("https://user:pw@host.example.com/path")).toBe("https://user:[REDACTED]@host.example.com/path");
+		expect(scrub("http://user:pw@localhost:8080/api")).toBe("http://user:[REDACTED]@localhost:8080/api");
+
+		expect(scrub("client_secret=cs_super_secret_123")).toBe("[REDACTED]");
+		expect(scrub("api_key=ak_super_secret_123")).toBe("[REDACTED]");
+		expect(scrub("Failed to get stream token: HTTP 401")).toBe("Failed to get stream token: HTTP 401");
+	});
+
+	test("preserves 40-char git commit SHAs and 40-char file paths without over-redaction", () => {
+		const gitSha = "849c6fe87dd662aebf81363fe0a0875ec388b892";
+		expect(scrub(`commit ${gitSha}`)).toBe(`commit ${gitSha}`);
+		expect(scrub(`HEAD=${gitSha}`)).toBe(`HEAD=${gitSha}`);
+
+		const path40 = "src/experiments/2026/sample01/resultsCsv";
+		expect(path40).toHaveLength(40);
+		expect(scrub(`Read ${path40} cleanly`)).toBe(`Read ${path40} cleanly`);
+
+		const absPath = "/data/experiments/cohort01/sample_012.csv";
+		expect(scrub(`Uploaded ${absPath}`)).toBe(`Uploaded ${absPath}`);
+	});
+
+	test("scrubData scrubs object keys and redacts nested sensitive keys like { password: { password } }", () => {
+		const input = {
+			password: { password: "hunter2" },
+			client_secret: "cs_value_999",
+			api_key: "ak_value_999",
+			nested: {
+				passwd: "p1",
+				secret: { deep: "s1" },
+				access_token: "at_1",
+				refresh_token: "rt_1",
+				id_token: "it_1",
+				private_key: "pk_1",
+				authorization: "Basic dXNlcjpwYXNz",
+				cookie: "sid=xyz",
+				token: "tok_1",
+				safeCount: 42,
+			},
+			"key:elnora_live_secret_in_key_999": "ok",
+			"user:alice@biotech.example": "ok",
+		};
+
+		const out = scrubData(input, { redactEmails: true }) as Record<string, unknown>;
+		const serialized = JSON.stringify(out);
+		expect(serialized).not.toContain("hunter2");
+		expect(serialized).not.toContain("cs_value_999");
+		expect(serialized).not.toContain("ak_value_999");
+		expect(serialized).not.toContain("p1");
+		expect(serialized).not.toContain("s1");
+		expect(serialized).not.toContain("at_1");
+		expect(serialized).not.toContain("rt_1");
+		expect(serialized).not.toContain("it_1");
+		expect(serialized).not.toContain("pk_1");
+		expect(serialized).not.toContain("dXNlcjpwYXNz");
+		expect(serialized).not.toContain("sid=xyz");
+		expect(serialized).not.toContain("tok_1");
+		expect(serialized).not.toContain("elnora_live_secret_in_key_999");
+		expect(serialized).not.toContain("alice@biotech.example");
+		expect(out.password).toBe("[REDACTED]");
+		expect(out.client_secret).toBe("[REDACTED]");
+		expect(out.api_key).toBe("[REDACTED]");
+		expect((out.nested as Record<string, unknown>).safeCount).toBe(42);
+		expect(out["key:[REDACTED]"]).toBe("ok");
+		expect(out["user:[REDACTED]"]).toBe("ok");
+	});
+
+	test("scrubs 100,000-char pathological inputs in linear time (< 50 ms, no email ReDoS)", () => {
+		const inputs = [
+			"a".repeat(100_000),
+			"a.b.".repeat(25_000),
+			`a@${"b.".repeat(50_000)}`,
+			`https://example.com?${"a".repeat(100_000)}`,
+		];
+		for (const payload of inputs) {
+			const start = performance.now();
+			scrub(payload, { redactEmails: true });
+			const elapsedMs = performance.now() - start;
+			expect(elapsedMs, `scrub took ${elapsedMs.toFixed(1)}ms on pathological 100k input`).toBeLessThan(50);
+		}
 	});
 
 	test("scrubData recursively scrubs deeply nested objects/arrays and optionally redacts emails", () => {

@@ -7,10 +7,14 @@ standalone binary distribution, and unified MCP server support.
 
 ## What Didn't Change
 
-- **Same command names and flags** — drop-in replacement
 - **Same profile format** — `~/.elnora/profiles.toml` works without changes
-- **Same exit codes** — scripts checking `$?` still work
-- **Same JSON output** — piped workflows still work
+
+## What to Check in Your Scripts
+
+- **Commands** — some are gone, such as `projects`, and some have other flags. `elnora <group> --help` lists what there is.
+- **Exit codes** — new ones are `7` (the agent waits for a person) and `124` (`--timeout` was reached). An unknown
+  command or flag exits `2`, and a bulk command with a failed item no longer exits `0`.
+- **JSON output** — piped output is still JSON, but some answers have other fields. Check the fields that you read.
 
 ## New Installation
 
@@ -38,7 +42,7 @@ brew install elnora-ai/cli/elnora                             # Homebrew
 - `elnora doctor` — unified diagnostic
 - `elnora whoami` — show current auth context
 - `elnora open` — open platform in browser
-- `elnora mcp serve` — built-in MCP server (replaces elnora-mcp-server)
+- `elnora mcp serve` — built-in MCP server
 - `elnora completion bash|zsh|fish` — shell completions
 
 ## Verify

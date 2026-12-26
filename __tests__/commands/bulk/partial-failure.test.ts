@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { bulkFilesArchive } from "../../../src/commands/bulk/file-actions.js";
 import { bulkFilesUpload } from "../../../src/commands/bulk/files-upload.js";
-import { filesUploadContent } from "../../../src/commands/files/parity.js";
 import { filesUpload } from "../../../src/commands/files/upload.js";
 import { filesUploadBatch } from "../../../src/commands/files/upload-batch.js";
+import { filesUploadContent } from "../../../src/commands/files/upload-content.js";
 import type { CommandContext } from "../../../src/core/command.js";
 import { AuthError, getExitCode, ServerError } from "../../../src/lib/errors.js";
 

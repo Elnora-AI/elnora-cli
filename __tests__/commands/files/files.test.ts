@@ -9,25 +9,21 @@ import { filesArchive } from "../../../src/commands/files/archive.js";
 import { filesCommit } from "../../../src/commands/files/commit.js";
 import { filesConfirmUpload } from "../../../src/commands/files/confirm-upload.js";
 import { filesContent } from "../../../src/commands/files/content.js";
+import { filesCopy } from "../../../src/commands/files/copy.js";
 import { filesCreate } from "../../../src/commands/files/create.js";
 import { filesCreateVersion } from "../../../src/commands/files/create-version.js";
 import { filesDownload } from "../../../src/commands/files/download.js";
+import { filesEdit } from "../../../src/commands/files/edit.js";
 import { filesFork } from "../../../src/commands/files/fork.js";
 import { filesGet } from "../../../src/commands/files/get.js";
 import { registerFileCommands } from "../../../src/commands/files/index.js";
 import { filesList } from "../../../src/commands/files/list.js";
 import { filesMove } from "../../../src/commands/files/move.js";
-import {
-	filesCopy,
-	filesEdit,
-	filesOfficeText,
-	filesRun,
-	filesSearch,
-	filesSearchAttachments,
-	filesUploadContent,
-} from "../../../src/commands/files/parity.js";
+import { filesOfficeText } from "../../../src/commands/files/office-text.js";
 import { filesPromote } from "../../../src/commands/files/promote.js";
 import { filesRestore } from "../../../src/commands/files/restore.js";
+import { filesRun } from "../../../src/commands/files/run.js";
+import { filesSearch, filesSearchAttachments } from "../../../src/commands/files/search.js";
 import { filesSearchContent } from "../../../src/commands/files/search-content.js";
 import { filesShare } from "../../../src/commands/files/share.js";
 import { filesShares } from "../../../src/commands/files/shares.js";
@@ -35,6 +31,7 @@ import { filesUnshare } from "../../../src/commands/files/unshare.js";
 import { filesUpdate } from "../../../src/commands/files/update.js";
 import { filesUpload } from "../../../src/commands/files/upload.js";
 import { filesUploadBatch } from "../../../src/commands/files/upload-batch.js";
+import { filesUploadContent } from "../../../src/commands/files/upload-content.js";
 import { filesVersionContent } from "../../../src/commands/files/version-content.js";
 import { filesVersions } from "../../../src/commands/files/versions.js";
 import { filesWorkingCopy } from "../../../src/commands/files/working-copy.js";

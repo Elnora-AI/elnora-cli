@@ -1,10 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
-import {
-	tasksCancelJobs,
-	tasksRenderedConfirm,
-	tasksRenderedUpload,
-	tasksStopAgents,
-} from "../../../src/commands/tasks/parity.js";
+import { tasksStopAgents } from "../../../src/commands/tasks/agents.js";
+import { tasksCancelJobs } from "../../../src/commands/tasks/jobs.js";
+import { tasksRenderedConfirm, tasksRenderedUpload } from "../../../src/commands/tasks/rendered.js";
 import type { CommandContext } from "../../../src/core/command.js";
 
 const TASK_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";

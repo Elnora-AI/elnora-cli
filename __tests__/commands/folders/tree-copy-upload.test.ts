@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { buildProgram } from "../../../src/adapters/cli.js";
-import { foldersCopy, foldersTree, foldersUpload, foldersUploadBatch } from "../../../src/commands/folders/parity.js";
-import { tasksRenderedUpload } from "../../../src/commands/tasks/parity.js";
+import { foldersCopy } from "../../../src/commands/folders/copy.js";
+import { foldersTree } from "../../../src/commands/folders/tree.js";
+import { foldersUpload, foldersUploadBatch } from "../../../src/commands/folders/upload.js";
+import { tasksRenderedUpload } from "../../../src/commands/tasks/rendered.js";
 import { buildRegistry } from "../../../src/core/build-registry.js";
 import type { CommandContext } from "../../../src/core/command.js";
 import { captureOutput, fakePlatform } from "../fake-platform.js";

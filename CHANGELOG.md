@@ -5,6 +5,13 @@ All notable changes to the Elnora CLI will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.6.16](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.15...v2.6.16) (2026-12-26)
+
+
+### Bug Fixes
+
+* **deps:** bump hono from 4.13.18 to 4.13.28 ([#336](https://github.com/Elnora-AI/elnora-cli/issues/336)) ([7805036](https://github.com/Elnora-AI/elnora-cli/commit/7805036c624f355cebc5d1ff6c440a2591bcf347))
+
 ## [2.6.15](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.14...v2.6.15) (2026-12-11)
 
 

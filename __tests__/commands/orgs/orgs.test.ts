@@ -618,9 +618,20 @@ describe("orgs.setAutotidy", () => {
 // ---------------------------------------------------------------------------
 
 describe("registerOrgCommands", () => {
-	test("returns all 21 org commands", () => {
+	test("returns 15 API-callable org commands (excludes lifecycle and membership mutations)", () => {
 		const commands = registerOrgCommands();
-		expect(commands).toHaveLength(21);
+		expect(commands).toHaveLength(15);
+		const names = commands.map((c) => c.name);
+		for (const excluded of [
+			"orgs.invite",
+			"orgs.updateRole",
+			"orgs.removeMember",
+			"orgs.cancelInvite",
+			"orgs.resendInvite",
+			"orgs.acceptInvite",
+		]) {
+			expect(names).not.toContain(excluded);
+		}
 	});
 
 	test("all commands belong to orgs group", () => {

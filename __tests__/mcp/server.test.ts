@@ -5,7 +5,7 @@ import { z } from "zod";
 import { buildRegistry } from "../../src/core/build-registry.js";
 import type { ElnoraCommand } from "../../src/core/command.js";
 import { CommandRegistry } from "../../src/core/registry.js";
-import { createElnoraServer, type McpRequestContext } from "../../src/mcp/server.js";
+import { createElnoraServer, type McpRequestContext, resolveCommandScopes } from "../../src/mcp/server.js";
 
 function makeTestCommand(name: string, group: string): ElnoraCommand {
 	return {
@@ -49,7 +49,9 @@ describe("createElnoraServer", () => {
 		["stdio", "auth"],
 		["http", "account"],
 		["stdio", "account"],
-	] as const)("keeps CLI-only %s %s tools out of discovery", async (transport, group) => {
+		["http", "orgs"],
+		["stdio", "orgs"],
+	] as const)("keeps CLI-only and interactive-only %s %s tools out of discovery", async (transport, group) => {
 		const server = createElnoraServer(buildRegistry(), makeContext(), transport);
 		const client = new Client({ name: "test", version: "1.0.0" });
 		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -58,10 +60,22 @@ describe("createElnoraServer", () => {
 			await client.connect(clientTransport);
 			const { tools } = await client.listTools();
 			const names = tools.map((tool) => tool.name);
-			const cliOnly = names.filter((name) =>
-				group === "auth" ? name.startsWith("elnora_auth_") : name === "elnora_account_delete",
+			const excludedOrgTools = new Set([
+				"elnora_orgs_invite",
+				"elnora_orgs_updateRole",
+				"elnora_orgs_removeMember",
+				"elnora_orgs_cancelInvite",
+				"elnora_orgs_resendInvite",
+				"elnora_orgs_acceptInvite",
+			]);
+			const excluded = names.filter((name) =>
+				group === "auth"
+					? name.startsWith("elnora_auth_")
+					: group === "account"
+						? name === "elnora_account_delete"
+						: excludedOrgTools.has(name),
 			);
-			expect(cliOnly).toEqual([]);
+			expect(excluded).toEqual([]);
 			if (transport === "stdio") {
 				expect(names).toEqual(expect.arrayContaining(["elnora_files_upload", "elnora_files_uploadBatch"]));
 			}
@@ -86,6 +100,53 @@ describe("createElnoraServer", () => {
 		const server = createElnoraServer(registry, makeContext(), "stdio");
 		// McpServer doesn't expose tool count directly, but creation shouldn't throw
 		expect(server).toBeDefined();
+	});
+
+	test("every MCP-eligible command resolves to explicit canonical scopes (fail-closed coverage)", () => {
+		const unmapped = buildRegistry()
+			.all()
+			.filter((c) => c.annotations?.exposeInMcp !== false && !c.annotations?.internal)
+			.filter((c) => resolveCommandScopes(c) === null)
+			.map((c) => c.name);
+		expect(unmapped).toEqual([]);
+		expect(
+			resolveCommandScopes(
+				{ name: "tasks.create", group: "tasks", annotations: { mcpScopes: ["tasks:write"] } },
+				{ message: "hi" },
+			),
+		).toEqual(["tasks:write", "messages:write"]);
+		const agentsCmd = buildRegistry()
+			.all()
+			.find((c) => c.name === "tasks.agents");
+		expect(agentsCmd).toBeDefined();
+		if (agentsCmd) {
+			expect(resolveCommandScopes(agentsCmd)).toEqual(["tasks:read", "messages:read"]);
+		}
+		const stopAgentsCmd = buildRegistry()
+			.all()
+			.find((c) => c.name === "tasks.stopAgents");
+		expect(stopAgentsCmd).toBeDefined();
+		if (stopAgentsCmd) {
+			expect(resolveCommandScopes(stopAgentsCmd, {})).toEqual(["tasks:write", "tasks:read", "messages:read"]);
+			expect(resolveCommandScopes(stopAgentsCmd, { agent: "sub-1" })).toEqual(["tasks:write"]);
+		}
+		const deleteAttachmentCmd = buildRegistry()
+			.all()
+			.find((c) => c.name === "tasks.deleteAttachment");
+		expect(deleteAttachmentCmd).toBeDefined();
+		if (deleteAttachmentCmd) {
+			expect(resolveCommandScopes(deleteAttachmentCmd)).toEqual(["tasks:write", "files:write"]);
+		}
+		for (const removed of [
+			"orgs.invite",
+			"orgs.updateRole",
+			"orgs.removeMember",
+			"orgs.cancelInvite",
+			"orgs.resendInvite",
+			"orgs.acceptInvite",
+		]) {
+			expect(resolveCommandScopes({ name: removed, group: "orgs" })).toBeNull();
+		}
 	});
 
 	test("handles empty registry", () => {

@@ -4,7 +4,7 @@ import type { OutputFormat } from "../../lib/output.js";
 
 const inputSchema = z.object({
 	fileId: z.string().uuid().describe("File ID"),
-	versionId: z.string().uuid().describe("Version ID to restore"),
+	versionId: z.string().uuid().optional().describe("Optional version ID to restore; omit to restore an archived file"),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -12,13 +12,19 @@ type Input = z.infer<typeof inputSchema>;
 export const filesRestore: ElnoraCommand<Input> = {
 	name: "files.restore",
 	group: "files",
-	description: "Restore a file to a specific version",
+	description: "Restore an archived file (or restore a specific historical version when --version-id is passed)",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {
-		return ctx.client.post("file_version_restore", undefined, {
-			pathParams: { id: input.fileId, vid: input.versionId },
+		if (input.versionId) {
+			return ctx.client.post("file_version_restore", undefined, {
+				pathParams: { id: input.fileId, vid: input.versionId },
+			});
+		}
+		return ctx.client.post("file_restore", undefined, {
+			pathParams: { id: input.fileId },
 		});
 	},
 

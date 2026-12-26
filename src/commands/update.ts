@@ -17,6 +17,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { Command } from "commander";
 import pc from "picocolors";
+import { attachGlobalOptions } from "../adapters/cli.js";
 import { VERSION } from "../lib/config.js";
 import { detectInstallMethod, getUpdateInstruction } from "../lib/install-method.js";
 import { isColorEnabled } from "../lib/tty.js";
@@ -155,7 +156,7 @@ async function installBinaryUpdate(latest: string): Promise<void> {
 }
 
 export function addUpdateCommand(program: Command): void {
-	program
+	const updateCmd = program
 		.command("update")
 		.description("Check for updates (use --install to apply)")
 		.option("--install", "Download and install the update")
@@ -237,4 +238,5 @@ export function addUpdateCommand(program: Command): void {
 				process.exitCode = 1;
 			}
 		});
+	attachGlobalOptions(updateCmd);
 }

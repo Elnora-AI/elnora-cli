@@ -30,9 +30,11 @@ export class StreamRenderer {
 				this.startSpinner((event as { content: string }).content);
 				break;
 
-			case "tool_start":
-				this.startSpinner(`Using ${(event as { tool: string }).tool}…`);
+			case "tool_start": {
+				const ev = event as { label?: string; tool: string };
+				this.startSpinner(ev.label?.trim() ? ev.label : `Using ${ev.tool}…`);
 				break;
+			}
 
 			case "tool_end":
 				this.stopSpinner();

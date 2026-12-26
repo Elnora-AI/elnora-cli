@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
+import { attachGlobalOptions } from "../adapters/cli.js";
 import { ElnoraApiClient } from "../lib/client.js";
 import { AI_SERVER_URL, MCP_URL, VERSION } from "../lib/config.js";
 import { detectAllInstalls, uninstallCommandFor } from "../lib/install-discovery.js";
@@ -340,7 +341,7 @@ async function checkMcpReachable(): Promise<CheckResult> {
 // -----------------------------------------------------------------------------
 
 export function addDoctorCommand(program: Command): void {
-	program
+	const doctorCmd = program
 		.command("doctor")
 		.description("Check Elnora CLI configuration and connectivity")
 		.action(async () => {
@@ -447,4 +448,5 @@ export function addDoctorCommand(program: Command): void {
 				if (failed > 0 && !existsSync(PROFILES_FILE)) console.error("\nRun: elnora auth login");
 			}
 		});
+	attachGlobalOptions(doctorCmd);
 }

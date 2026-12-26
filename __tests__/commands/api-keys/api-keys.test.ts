@@ -160,7 +160,7 @@ describe("api-keys.setPolicy", () => {
 // ---------------------------------------------------------------------------
 
 describe("registerApiKeyCommands", () => {
-	test("returns 5 commands", () => {
-		expect(registerApiKeyCommands()).toHaveLength(5);
+	test("returns 2 read-only API-callable commands (mutations require an interactive session)", () => {
+		expect(registerApiKeyCommands()).toHaveLength(2);
 	});
 });

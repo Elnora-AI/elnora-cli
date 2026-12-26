@@ -10,6 +10,7 @@ import { filesFork } from "./fork.js";
 import { filesGet } from "./get.js";
 import { filesList } from "./list.js";
 import { filesMove } from "./move.js";
+import { fileParityCommands } from "./parity.js";
 import { filesPromote } from "./promote.js";
 import { filesRestore } from "./restore.js";
 import { filesSearchContent } from "./search-content.js";
@@ -48,9 +49,11 @@ export function registerFileCommands(): ElnoraCommand[] {
 		filesShare,
 		filesUnshare,
 		filesShares,
+		...fileParityCommands,
 	];
 }
 
+export * from "./parity.js";
 export {
 	filesArchive,
 	filesCommit,

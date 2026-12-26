@@ -2,16 +2,36 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { buildProgram, zodToCommanderOptions } from "../../src/adapters/cli.js";
+import { addConfigCommand } from "../../src/commands/config.js";
+import { addWhoamiCommand } from "../../src/commands/whoami.js";
 import type { ElnoraCommand } from "../../src/core/command.js";
 import type { CommandRegistry } from "../../src/core/registry.js";
+import { VERSION } from "../../src/lib/config.js";
 
 // The adapter builds a client via ElnoraApiClient.fromEnv for non-auth commands;
 // stub it so these tests don't need a real profile/network.
 vi.mock("../../src/lib/client.js", () => {
-	const Client = vi.fn();
-	(Client as unknown as { fromEnv: () => unknown }).fromEnv = vi.fn(() => ({}));
-	return { ElnoraApiClient: Client };
+	class MockClient {
+		static fromEnv() {
+			return new MockClient();
+		}
+		async get() {
+			return {
+				userId: 7,
+				email: "user@example.com",
+				authType: "api_key",
+				scopes: ["tasks:read"],
+			};
+		}
+	}
+	return { ElnoraApiClient: MockClient };
 });
+
+vi.mock("../../src/lib/profiles.js", () => ({
+	loadProfiles: () => ({}),
+	resolveApiKey: () => "elnora_live_test_key",
+	resolveCredentialHint: () => "env:ELNORA_API_KEY",
+}));
 
 describe("zodToCommanderOptions", () => {
 	test("converts required string to --flag <value>", () => {
@@ -390,6 +410,158 @@ describe("stdinField validity", () => {
 					.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 			});
 			expect(fields).toContain(cmd.stdinField);
+		}
+	});
+});
+
+// ---------------------------------------------------------------------------
+// buildProgram — positional --version & global option placement
+// ---------------------------------------------------------------------------
+
+describe("buildProgram positional --version and global options", () => {
+	let origOutTTY: boolean | undefined;
+	let origErrTTY: boolean | undefined;
+	let origExit: number | string | undefined;
+
+	beforeEach(() => {
+		origOutTTY = process.stdout.isTTY;
+		origErrTTY = process.stderr.isTTY;
+		origExit = process.exitCode;
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		Object.defineProperty(process.stdout, "isTTY", { value: origOutTTY, configurable: true });
+		Object.defineProperty(process.stderr, "isTTY", { value: origErrTTY, configurable: true });
+		process.exitCode = origExit;
+	});
+
+	function makeRestoreCmd(onExecute: (input: Record<string, unknown>) => void): ElnoraCommand {
+		return {
+			name: "skills.restore",
+			group: "skills",
+			description: "Restore an earlier version of a skill",
+			inputSchema: z.object({
+				scope: z.enum(["user", "org"]),
+				slug: z.string().min(1),
+				version: z.coerce.number().int().min(1),
+			}),
+			outputSchema: z.any(),
+			async execute(input: unknown) {
+				const rec = input as Record<string, unknown>;
+				onExecute(rec);
+				return { restored: true, ...rec };
+			},
+			formatOutput(output: unknown) {
+				return JSON.stringify(output, null, 2);
+			},
+		};
+	}
+
+	test.each(["--version", "-V"])("root %s prints CLI VERSION and exits 0", async (flag) => {
+		const cap = spyStreams();
+		const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+			throw new Error(`EXIT:${code}`);
+		}) as never);
+		const program = buildProgram(makeRegistry(demoCmd));
+		await expect(program.parseAsync(["node", "elnora", flag])).rejects.toThrow("EXIT:0");
+		expect(exitSpy).toHaveBeenCalledWith(0);
+		expect(cap.out().trim()).toBe(VERSION);
+		cap.restore();
+	});
+
+	test("subcommand --version reaches handler with parsed number instead of printing CLI version", async () => {
+		setTTY(false);
+		const received: Record<string, unknown>[] = [];
+		const cap = spyStreams();
+		const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {
+			throw new Error("UNEXPECTED_EXIT");
+		}) as never);
+		const program = buildProgram(makeRegistry(makeRestoreCmd((inp) => received.push(inp))));
+
+		await program.parseAsync([
+			"node",
+			"elnora",
+			"skills",
+			"restore",
+			"--scope",
+			"user",
+			"--slug",
+			"s",
+			"--version",
+			"1",
+		]);
+
+		const out = cap.out();
+		cap.restore();
+		expect(exitSpy).not.toHaveBeenCalled();
+		expect(received).toEqual([{ scope: "user", slug: "s", version: 1 }]);
+		expect(JSON.parse(out)).toEqual({ restored: true, scope: "user", slug: "s", version: 1 });
+	});
+
+	test("--json works both before and after a subcommand with --version", async () => {
+		setTTY(true);
+		for (const args of [
+			["--json", "skills", "restore", "--scope", "user", "--slug", "s", "--version", "1"],
+			["skills", "restore", "--scope", "user", "--slug", "s", "--version", "1", "--json"],
+		]) {
+			const received: Record<string, unknown>[] = [];
+			const cap = spyStreams();
+			const program = buildProgram(makeRegistry(makeRestoreCmd((inp) => received.push(inp))));
+			await program.parseAsync(["node", "elnora", ...args]);
+			const out = cap.out();
+			cap.restore();
+			expect(received).toEqual([{ scope: "user", slug: "s", version: 1 }]);
+			expect(JSON.parse(out)).toEqual({ restored: true, scope: "user", slug: "s", version: 1 });
+		}
+	});
+
+	test("--compact works both before and after a subcommand", async () => {
+		setTTY(true);
+		for (const args of [
+			["--compact", "demo", "list"],
+			["demo", "list", "--compact"],
+		]) {
+			const cap = spyStreams();
+			const program = buildProgram(makeRegistry(demoCmd));
+			await program.parseAsync(["node", "elnora", ...args]);
+			const out = cap.out().trim();
+			cap.restore();
+			expect(out).not.toContain("\n");
+			expect(JSON.parse(out).totalCount).toBe(1);
+		}
+	});
+
+	test("standalone whoami and config show accept --json before or after the command", async () => {
+		setTTY(true);
+		for (const args of [
+			["--json", "whoami"],
+			["whoami", "--json"],
+		]) {
+			const lines: string[] = [];
+			const logSpy = vi.spyOn(console, "log").mockImplementation((msg?: unknown) => {
+				lines.push(String(msg));
+			});
+			const program = buildProgram(makeRegistry(demoCmd));
+			addWhoamiCommand(program);
+			await program.parseAsync(["node", "elnora", ...args]);
+			logSpy.mockRestore();
+			expect(JSON.parse(lines.join("\n"))).toMatchObject({ email: "user@example.com", profile: "default" });
+		}
+
+		for (const args of [
+			["--json", "config", "show"],
+			["config", "show", "--json"],
+		]) {
+			const lines: string[] = [];
+			const logSpy = vi.spyOn(console, "log").mockImplementation((msg?: unknown) => {
+				lines.push(String(msg));
+			});
+			const program = buildProgram(makeRegistry(demoCmd));
+			addConfigCommand(program);
+			await program.parseAsync(["node", "elnora", ...args]);
+			logSpy.mockRestore();
+			expect(JSON.parse(lines.join("\n"))).toMatchObject({ active_profile: "default" });
 		}
 	});
 });

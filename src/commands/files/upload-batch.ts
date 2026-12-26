@@ -1,15 +1,17 @@
-import { readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { validateUploadUrl } from "../../lib/client.js";
 import { ValidationError } from "../../lib/errors.js";
+import { extractExtension, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
+import { readBoundedFileSync } from "../../lib/fs-safe.js";
 import type { OutputFormat } from "../../lib/output.js";
 
 const inputSchema = z.object({
-	project: z.string().uuid().optional().describe("Project ID (optional; defaults to your workspace)"),
-	filePaths: z.string().min(1).describe("Comma-separated local file paths to upload"),
-	folder: z.string().uuid().optional().describe("Folder ID"),
+	filePaths: z.string().min(1).describe("Comma-separated local file paths to upload (max 50)"),
+	folder: z.string().uuid().optional().describe("Destination KB folder UUID"),
+	task: z.string().uuid().optional().describe("Optional task UUID to link uploads to"),
+	concurrency: z.number().int().min(1).max(10).default(5).describe("Parallel upload workers (1-10)"),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -18,16 +20,20 @@ interface FileResult {
 	fileName: string;
 	success: boolean;
 	fileId?: string;
+	versionId?: string;
+	sizeBytes?: number;
+	sha256?: string;
 	error?: string;
 }
 
 export const filesUploadBatch: ElnoraCommand<Input> = {
 	name: "files.uploadBatch",
 	group: "files",
-	description: "Upload multiple files to a project (max 50)",
+	description:
+		"Upload up to 50 files in parallel with 449-format MIME detection, hazard checks, and versionId confirmation",
 	inputSchema,
 	outputSchema: z.any(),
-	annotations: { usesLocalFilesystem: true },
+	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {
 		const paths = input.filePaths
@@ -40,53 +46,74 @@ export const filesUploadBatch: ElnoraCommand<Input> = {
 		if (paths.length > 50) {
 			throw new ValidationError(
 				`Too many files (${paths.length}). Maximum is 50.`,
-				"Split the upload into batches of 50 or fewer.",
+				"Split into batches of 50 or fewer.",
 			);
 		}
 
-		const results: FileResult[] = [];
+		const results = new Array<FileResult>(paths.length);
+		let next = 0;
 
-		for (const filePath of paths) {
-			const fileName = basename(filePath);
-			try {
-				const fileBuffer = readFileSync(filePath);
-				const contentType = "application/octet-stream";
-				const fileSize = statSync(filePath).size;
+		const worker = async () => {
+			while (true) {
+				const idx = next++;
+				if (idx >= paths.length) return;
+				const filePath = paths[idx];
+				const fileName = basename(filePath);
+				try {
+					if (isHazardFilename(fileName)) {
+						throw new ValidationError(`Blocked hazard extension '${extractExtension(fileName)}'`);
+					}
+					const fileBuffer = readBoundedFileSync(filePath, 104_857_600, {
+						emptyMessage: "File is empty (0 bytes)",
+						tooLargeMessage: () => "File exceeds 100 MB upload limit",
+					});
+					const fileSize = fileBuffer.byteLength;
+					const contentType = guessMimeType(fileName);
 
-				// Step 1: Get presigned URL (projectId optional — omitted → caller's default workspace)
-				const uploadInfo = await ctx.client.post<Record<string, unknown>>("file_upload", {
-					...(input.project ? { projectId: input.project } : {}),
-					fileName,
-					contentType,
-					fileSizeBytes: fileSize,
-					folderId: input.folder,
-				});
-				const presignedUrl = (uploadInfo.uploadUrl ?? uploadInfo.url) as string;
-				const fileId = (uploadInfo.fileId ?? uploadInfo.id) as string;
-				validateUploadUrl(presignedUrl);
+					const endpoint = input.folder ? "folder_upload" : "file_upload";
+					const uploadInfo = await ctx.client.post<Record<string, unknown>>(
+						endpoint,
+						{
+							fileName,
+							contentType,
+							fileSizeBytes: fileSize,
+							...(input.folder ? { folderId: input.folder } : {}),
+							...(input.task ? { taskId: input.task } : {}),
+						},
+						input.folder ? { pathParams: { id: input.folder } } : undefined,
+					);
+					const presignedUrl = (uploadInfo.uploadUrl ?? uploadInfo.url) as string | undefined;
+					const fileId = (uploadInfo.fileId ?? uploadInfo.id) as string | undefined;
+					const versionId = uploadInfo.versionId as string | undefined;
+					if (!presignedUrl || !fileId || !versionId) {
+						throw new ValidationError("Incomplete upload initiation response from server");
+					}
 
-				// Step 2: PUT to storage (file→HTTP is intentional — URL is validated above)
-				await fetch(presignedUrl, {
-					method: "PUT",
-					body: fileBuffer,
-					headers: { "Content-Type": contentType, "Content-Length": String(fileSize) },
-				});
+					await ctx.client.putPresignedBytes(presignedUrl, fileBuffer, contentType);
+					await ctx.client.post("file_upload_confirm", undefined, {
+						pathParams: { id: fileId },
+						queryParams: { versionId },
+					});
 
-				// Step 3: Confirm
-				await ctx.client.post("file_upload_confirm", undefined, {
-					pathParams: { id: fileId },
-				});
-
-				results.push({ fileName, success: true, fileId });
-			} catch (err) {
-				results.push({
-					fileName,
-					success: false,
-					error: err instanceof Error ? err.message : String(err),
-				});
+					results[idx] = {
+						fileName,
+						success: true,
+						fileId,
+						versionId,
+						sizeBytes: fileSize,
+						sha256: createHash("sha256").update(fileBuffer).digest("hex"),
+					};
+				} catch (err) {
+					results[idx] = {
+						fileName,
+						success: false,
+						error: err instanceof Error ? err.message : String(err),
+					};
+				}
 			}
-		}
+		};
 
+		await Promise.all(Array.from({ length: Math.min(input.concurrency, paths.length) }, worker));
 		return results;
 	},
 

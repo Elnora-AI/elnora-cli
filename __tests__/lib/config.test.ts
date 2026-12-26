@@ -10,8 +10,10 @@ describe("config constants", () => {
 		expect(MCP_URL).toBe("https://mcp.elnora.ai/mcp");
 	});
 
-	test("ENDPOINTS has projects endpoint", () => {
-		expect(ENDPOINTS.projects).toBe("/projects");
+	test("ENDPOINTS has tasks and files endpoints (retired /projects removed)", () => {
+		expect(ENDPOINTS.tasks).toBe("/tasks");
+		expect(ENDPOINTS.files).toBe("/files");
+		expect(ENDPOINTS.projects).toBeUndefined();
 	});
 
 	test("ENDPOINTS has task_messages endpoint", () => {
@@ -29,33 +31,33 @@ describe("config constants", () => {
 
 describe("buildUrl", () => {
 	test("replaces single template variable", () => {
-		expect(buildUrl("project", { id: "abc-123" })).toBe("https://platform.elnora.ai/api/v1/projects/abc-123");
+		expect(buildUrl("task", { id: "abc-123" })).toBe("https://platform.elnora.ai/api/v1/tasks/abc-123");
 	});
 
 	test("encodes reserved characters in an invitation token as one path segment", () => {
-		const url = new URL(buildUrl("invitation_accept", { token: "example/one?two#three" }));
-		expect(url.pathname).toBe("/api/v1/invitations/example%2Fone%3Ftwo%23three/accept");
+		const url = new URL(buildUrl("invitation_info", { token: "example/one?two#three" }));
+		expect(url.pathname).toBe("/api/v1/invitations/example%2Fone%3Ftwo%23three");
 		expect(url.search).toBe("");
 		expect(url.hash).toBe("");
 	});
 
 	test.each(["", ".", ".."])("rejects non-resource path segments (%j)", (id) => {
-		expect(() => buildUrl("project", { id })).toThrow("Invalid path parameter: id");
+		expect(() => buildUrl("task", { id })).toThrow("Invalid path parameter: id");
 	});
 
 	test("replaces multiple template variables", () => {
-		expect(buildUrl("project_member_role", { id: "proj-1", uid: "user-2" })).toBe(
-			"https://platform.elnora.ai/api/v1/projects/proj-1/members/user-2/role",
+		expect(buildUrl("file_version_content", { id: "file-1", vid: "ver-2" })).toBe(
+			"https://platform.elnora.ai/api/v1/files/file-1/versions/ver-2/content",
 		);
 	});
 
 	test("works without params for parameterless endpoints", () => {
-		expect(buildUrl("projects")).toBe("https://platform.elnora.ai/api/v1/projects");
+		expect(buildUrl("tasks")).toBe("https://platform.elnora.ai/api/v1/tasks");
 	});
 
 	test("accepts custom base URL", () => {
-		expect(buildUrl("projects", undefined, "https://staging.elnora.ai/api/v1")).toBe(
-			"https://staging.elnora.ai/api/v1/projects",
+		expect(buildUrl("tasks", undefined, "https://staging.elnora.ai/api/v1")).toBe(
+			"https://staging.elnora.ai/api/v1/tasks",
 		);
 	});
 

@@ -1,11 +1,10 @@
 /**
  * `elnora mcp serve` — start the built-in MCP server.
- *
- * This is NOT an ElnoraCommand — it's a Commander.js command that starts
- * a server process. It doesn't call the Elnora API, it becomes a server.
+ * Defaults to 127.0.0.1 loopback bind for security (override via HOST or --host).
  */
 
 import type { Command } from "commander";
+import { attachGlobalOptions } from "../../adapters/cli.js";
 import type { CommandRegistry } from "../../core/registry.js";
 
 function requireEnv(name: string): string {
@@ -17,15 +16,16 @@ function requireEnv(name: string): string {
 }
 
 export function addMcpCommands(program: Command, registry: CommandRegistry): void {
-	const mcp = program.command("mcp").description("MCP server management");
+	const mcp = program.command("mcp").enablePositionalOptions().description("MCP server management");
+	attachGlobalOptions(mcp);
 
-	mcp
+	const serveCmd = mcp
 		.command("serve")
 		.description("Start the built-in MCP server")
 		.option("--http", "HTTP transport (default, for deployment)")
 		.option("--stdio", "stdio transport (for local MCP clients)")
 		.option("--port <port>", "HTTP port", process.env.PORT ?? "3000")
-		.option("--host <host>", "HTTP bind address", process.env.HOST ?? "0.0.0.0")
+		.option("--host <host>", "HTTP bind address (default: 127.0.0.1)", process.env.HOST ?? "127.0.0.1")
 		.action(async (opts) => {
 			if (opts.stdio) {
 				const { startStdioServer } = await import("../../mcp/stdio-server.js");
@@ -40,4 +40,5 @@ export function addMcpCommands(program: Command, registry: CommandRegistry): voi
 				});
 			}
 		});
+	attachGlobalOptions(serveCmd);
 }

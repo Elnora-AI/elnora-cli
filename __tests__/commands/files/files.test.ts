@@ -11,6 +11,7 @@ import { filesGet } from "../../../src/commands/files/get.js";
 import { registerFileCommands } from "../../../src/commands/files/index.js";
 import { filesList } from "../../../src/commands/files/list.js";
 import { filesMove } from "../../../src/commands/files/move.js";
+import { filesRun } from "../../../src/commands/files/parity.js";
 import { filesPromote } from "../../../src/commands/files/promote.js";
 import { filesRestore } from "../../../src/commands/files/restore.js";
 import { filesSearchContent } from "../../../src/commands/files/search-content.js";
@@ -34,6 +35,8 @@ const ACE_ID = "e5f6a7b8-c9d0-4e1f-9a2b-3c4d5e6f7a8b";
 
 function mockContext(overrides?: {
 	getResult?: unknown;
+	getHeaders?: Headers;
+	getBytesResult?: { bytes: Buffer; contentType: string; contentDisposition: string | null };
 	postResult?: unknown;
 	patchResult?: unknown;
 	putResult?: unknown;
@@ -42,6 +45,16 @@ function mockContext(overrides?: {
 	return {
 		client: {
 			get: vi.fn().mockResolvedValue(overrides?.getResult ?? {}),
+			getWithHeaders: vi
+				.fn()
+				.mockResolvedValue({ data: overrides?.getResult ?? [], headers: overrides?.getHeaders ?? new Headers() }),
+			getBytes: vi.fn().mockResolvedValue(
+				overrides?.getBytesResult ?? {
+					bytes: Buffer.from("binary content"),
+					contentType: "text/plain",
+					contentDisposition: 'attachment; filename="test.txt"',
+				},
+			),
 			post: vi.fn().mockResolvedValue(overrides?.postResult ?? {}),
 			patch: vi.fn().mockResolvedValue(overrides?.patchResult ?? {}),
 			put: vi.fn().mockResolvedValue(overrides?.putResult ?? {}),
@@ -67,30 +80,19 @@ describe("files.list", () => {
 		expect(filesList.annotations?.readOnlyHint).toBe(true);
 	});
 
-	test("project is optional; a malformed UUID is rejected", () => {
-		// ELN-880: no scope is required — lists the caller's workspace by default.
-		expect(filesList.inputSchema.parse({})).toMatchObject({ page: 1, pageSize: 25 });
-		expect(() => filesList.inputSchema.parse({ project: "not-uuid" })).toThrow();
+	test("defaults to page 1, pageSize 50 and validates folderId", () => {
+		expect(filesList.inputSchema.parse({})).toMatchObject({ page: 1, pageSize: 50 });
+		expect(() => filesList.inputSchema.parse({ folderId: "not-uuid" })).toThrow();
 	});
 
-	test("uses default pagination values", () => {
-		const parsed = filesList.inputSchema.parse({ project: PROJECT_ID });
-		expect(parsed.page).toBe(1);
-		expect(parsed.pageSize).toBe(25);
-	});
-
-	test("returns the deprecation no-op when --project is given (ELN-880/881)", async () => {
-		const ctx = mockContext({ getResult: { items: [], total: 0 } });
-		const result = await filesList.execute({ project: PROJECT_ID, page: 1, pageSize: 25 }, ctx);
-		// The /projects/{id}/files route was retired and now 404s — never call it.
-		expect(ctx.client.get).not.toHaveBeenCalled();
-		expect(result).toMatchObject({ deprecated: true });
-	});
-
-	test("defaults to GET /folders/files (workspace) when no project is given (ELN-880)", async () => {
-		const ctx = mockContext({ getResult: [] });
-		await filesList.execute({ page: 1, pageSize: 25 }, ctx);
-		expect(ctx.client.get).toHaveBeenCalledWith("folders_files");
+	test("forwards q, folderId, and pagination to GET /folders/files with headers", async () => {
+		const headers = new Headers({ "x-total-count": "12", "x-truncated": "false" });
+		const ctx = mockContext({ getResult: [{ id: FILE_ID }], getHeaders: headers });
+		const res = await filesList.execute({ q: "sample", folderId: FOLDER_ID, page: 1, pageSize: 50 }, ctx);
+		expect(ctx.client.getWithHeaders).toHaveBeenCalledWith("folders_files", {
+			queryParams: { q: "sample", folderId: FOLDER_ID, page: 1, pageSize: 50 },
+		});
+		expect(res).toMatchObject({ totalCount: 12, truncated: false, page: 1, pageSize: 50 });
 	});
 });
 
@@ -197,14 +199,13 @@ describe("files.upload", () => {
 		expect(filesUpload.group).toBe("files");
 	});
 
-	test("filePath is required; project is optional (ELN-880)", () => {
-		expect(() => filesUpload.inputSchema.parse({})).toThrow(); // missing filePath
-		// project omitted → still valid (backend uploads into the caller's default workspace)
+	test("filePath is required; folder and task are optional", () => {
+		expect(() => filesUpload.inputSchema.parse({})).toThrow();
 		expect(filesUpload.inputSchema.parse({ filePath: "/tmp/file.txt" })).toMatchObject({
 			filePath: "/tmp/file.txt",
 		});
-		expect(filesUpload.inputSchema.parse({ project: PROJECT_ID, filePath: "/tmp/file.txt" })).toMatchObject({
-			project: PROJECT_ID,
+		expect(filesUpload.inputSchema.parse({ folder: FOLDER_ID, filePath: "/tmp/file.txt" })).toMatchObject({
+			folder: FOLDER_ID,
 			filePath: "/tmp/file.txt",
 		});
 	});
@@ -220,18 +221,17 @@ describe("files.uploadBatch", () => {
 		expect(filesUploadBatch.group).toBe("files");
 	});
 
-	test("filePaths is required; project is optional (ELN-880)", () => {
-		expect(() => filesUploadBatch.inputSchema.parse({})).toThrow(); // missing filePaths
-		// project omitted → still valid (backend uploads into the caller's default workspace)
+	test("filePaths is required; folder is optional", () => {
+		expect(() => filesUploadBatch.inputSchema.parse({})).toThrow();
 		expect(filesUploadBatch.inputSchema.parse({ filePaths: "/tmp/a.txt" })).toMatchObject({
 			filePaths: "/tmp/a.txt",
 		});
-		expect(
-			filesUploadBatch.inputSchema.parse({ project: PROJECT_ID, filePaths: "/tmp/a.txt,/tmp/b.txt" }),
-		).toMatchObject({
-			project: PROJECT_ID,
-			filePaths: "/tmp/a.txt,/tmp/b.txt",
-		});
+		expect(filesUploadBatch.inputSchema.parse({ folder: FOLDER_ID, filePaths: "/tmp/a.txt,/tmp/b.txt" })).toMatchObject(
+			{
+				folder: FOLDER_ID,
+				filePaths: "/tmp/a.txt,/tmp/b.txt",
+			},
+		);
 	});
 });
 
@@ -245,11 +245,12 @@ describe("files.confirmUpload", () => {
 		expect(filesConfirmUpload.group).toBe("files");
 	});
 
-	test("calls POST /files/{id}/upload/confirm", async () => {
+	test("calls POST /files/{id}/upload/confirm with ?versionId=", async () => {
 		const ctx = mockContext({ postResult: { confirmed: true } });
-		const result = await filesConfirmUpload.execute({ fileId: FILE_ID }, ctx);
+		const result = await filesConfirmUpload.execute({ fileId: FILE_ID, versionId: VERSION_ID }, ctx);
 		expect(ctx.client.post).toHaveBeenCalledWith("file_upload_confirm", undefined, {
 			pathParams: { id: FILE_ID },
+			queryParams: { versionId: VERSION_ID },
 		});
 		expect(result).toEqual({ confirmed: true });
 	});
@@ -269,13 +270,37 @@ describe("files.download", () => {
 		expect(filesDownload.annotations?.readOnlyHint).toBe(true);
 	});
 
-	test("calls GET /files/{id}/download", async () => {
-		const ctx = mockContext({ getResult: "binary content" });
-		const result = await filesDownload.execute({ fileId: FILE_ID }, ctx);
-		expect(ctx.client.get).toHaveBeenCalledWith("file_download", {
+	test("calls binary-safe getBytes on GET /files/{id}/download", async () => {
+		const ctx = mockContext();
+		const result = await filesDownload.execute({ fileId: FILE_ID, encoding: "auto" }, ctx);
+		expect(ctx.client.getBytes).toHaveBeenCalledWith("file_download", {
 			pathParams: { id: FILE_ID },
 		});
-		expect(result).toBe("binary content");
+		expect(result).toMatchObject({
+			fileId: FILE_ID,
+			fileName: "test.txt",
+			encoding: "utf8",
+			content: "binary content",
+			sizeBytes: 14,
+		});
+	});
+
+	test("encodes binary bytes with NUL bytes as base64 without corruption", async () => {
+		const raw = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+		const ctx = mockContext({
+			getBytesResult: {
+				bytes: raw,
+				contentType: "image/png",
+				contentDisposition: 'attachment; filename="plot.png"',
+			},
+		});
+		const result = await filesDownload.execute({ fileId: FILE_ID, encoding: "auto" }, ctx);
+		expect(result).toMatchObject({
+			fileName: "plot.png",
+			encoding: "base64",
+			content: raw.toString("base64"),
+			sizeBytes: raw.byteLength,
+		});
 	});
 });
 
@@ -499,18 +524,15 @@ describe("files.workingCopy", () => {
 		expect(filesWorkingCopy.group).toBe("files");
 	});
 
-	test("calls POST /files/{id}/working-copy", async () => {
-		const ctx = mockContext({ postResult: { id: "wc-id" } });
-		const result = await filesWorkingCopy.execute({ fileId: FILE_ID }, ctx);
-		expect(ctx.client.post).toHaveBeenCalledWith("file_working_copy", {}, { pathParams: { id: FILE_ID } });
-		expect(result).toEqual({ id: "wc-id" });
-	});
-
-	test("passes task when provided", async () => {
+	test("calls POST /files/{id}/working-copy with ?taskId= query parameter", async () => {
 		const taskId = "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f";
 		const ctx = mockContext({ postResult: { id: "wc-id" } });
-		await filesWorkingCopy.execute({ fileId: FILE_ID, task: taskId }, ctx);
-		expect(ctx.client.post).toHaveBeenCalledWith("file_working_copy", { taskId }, { pathParams: { id: FILE_ID } });
+		const result = await filesWorkingCopy.execute({ fileId: FILE_ID, taskId }, ctx);
+		expect(ctx.client.post).toHaveBeenCalledWith("file_working_copy", undefined, {
+			pathParams: { id: FILE_ID },
+			queryParams: { taskId },
+		});
+		expect(result).toEqual({ id: "wc-id" });
 	});
 });
 
@@ -653,13 +675,44 @@ describe("files.shares", () => {
 });
 
 // ---------------------------------------------------------------------------
+// files.run
+// ---------------------------------------------------------------------------
+
+describe("files.run", () => {
+	const TASK_ID = "f6a7b8c9-d0e1-4f2a-8b3c-4d5e6f7a8b9c";
+
+	test("documents supported script languages", () => {
+		expect(filesRun.inputSchema.shape.language.description).toBe("Script language (Python, R, or Shell)");
+	});
+
+	test.each([
+		["python", "Python"],
+		["PY", "Python"],
+		["Python", "Python"],
+		["r", "R"],
+		["R", "R"],
+		["bash", "Shell"],
+		["sh", "Shell"],
+		["SHELL", "Shell"],
+	])("normalizes language %s -> %s before posting to file_run", async (raw, expected) => {
+		const ctx = mockContext({ postResult: { exitCode: 0 } });
+		await filesRun.execute({ fileId: FILE_ID, task: TASK_ID, language: raw }, ctx);
+		expect(ctx.client.post).toHaveBeenCalledWith(
+			"file_run",
+			{ taskId: TASK_ID, language: expected },
+			{ pathParams: { id: FILE_ID } },
+		);
+	});
+});
+
+// ---------------------------------------------------------------------------
 // registerFileCommands
 // ---------------------------------------------------------------------------
 
 describe("registerFileCommands", () => {
-	test("returns all 23 file commands", () => {
+	test("returns all 36 file commands", () => {
 		const commands = registerFileCommands();
-		expect(commands).toHaveLength(23);
+		expect(commands).toHaveLength(36);
 	});
 
 	test("all commands belong to files group", () => {

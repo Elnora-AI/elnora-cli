@@ -1,14 +1,12 @@
 /**
  * HTTP client for the Elnora Platform API.
  *
- * Port of: elnora-cli/src/elnora/lib/client.py (1,107 lines)
- *
- * Key patterns preserved:
- * - SSRF protection (hostname allowlist, HTTPS-only, userinfo detection)
+ * Key guarantees:
+ * - SSRF protection (hostname allowlist, HTTPS-only, userinfo detection) in production
  * - Redirect blocking (fetch with redirect: 'manual')
- * - Rate limiting (100ms minimum between requests)
- * - Retry with exponential backoff on 429
- * - Zero external HTTP dependencies (uses native fetch)
+ * - Binary-safe downloads (getBytes) & verified presigned uploads (putPresignedBytes)
+ * - Retry-After aware exponential backoff on 429 for concurrent benchmark runs
+ * - Zero external HTTP dependencies (native fetch)
  */
 
 import { BASE_URL, buildUrl, DEFAULT_HEADERS, ENDPOINTS, PRODUCTION_BASE_URL, VERSION } from "./config.js";
@@ -29,12 +27,17 @@ import { resolveApiKey } from "./profiles.js";
 // ---------------------------------------------------------------------------
 
 const ALLOWED_API_HOSTS = ["platform.elnora.ai"];
-const ALLOWED_UPLOAD_SUFFIXES = [
-	".amazonaws.com",
-	".storage.googleapis.com",
-	"storage.googleapis.com",
-	".blob.core.windows.net",
-];
+const ALLOWED_UPLOAD_EXACT_HOSTS = new Set(["storage.googleapis.com"]);
+const ALLOWED_UPLOAD_SUFFIXES = [".amazonaws.com", ".storage.googleapis.com", ".blob.core.windows.net"];
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+function isLoopbackUrl(url: string): boolean {
+	try {
+		return LOOPBACK_HOSTS.has(new URL(url).hostname);
+	} catch {
+		return false;
+	}
+}
 
 export function validateApiUrl(url: string): void {
 	const parsed = new URL(url);
@@ -48,7 +51,7 @@ export function validateApiUrl(url: string): void {
 			code: "SSRF_BLOCKED",
 		});
 	}
-	if (url.split("?")[0].includes("@")) {
+	if (parsed.username || parsed.password) {
 		throw new ElnoraError("SSRF blocked: URL contains userinfo (@)", { code: "SSRF_BLOCKED" });
 	}
 }
@@ -61,14 +64,17 @@ export function validateUploadUrl(url: string): void {
 			"Contact support — the API returned an insecure upload URL.",
 		);
 	}
-	if (url.split("?")[0].includes("@")) {
+	if (parsed.username || parsed.password) {
 		throw new ValidationError(
 			"Upload URL contains userinfo (@).",
 			"Contact support — the API returned a suspicious upload URL.",
 		);
 	}
-	const hostname = parsed.hostname;
-	if (!ALLOWED_UPLOAD_SUFFIXES.some((suffix) => hostname.endsWith(suffix))) {
+	const hostname = parsed.hostname.toLowerCase();
+	if (
+		!ALLOWED_UPLOAD_EXACT_HOSTS.has(hostname) &&
+		!ALLOWED_UPLOAD_SUFFIXES.some((suffix) => hostname.endsWith(suffix))
+	) {
 		throw new ValidationError(
 			`Upload URL hostname '${hostname}' is not an allowed storage provider.`,
 			"Contact support — the API returned an unexpected upload URL host.",
@@ -81,25 +87,98 @@ export function validateUploadUrl(url: string): void {
 // ---------------------------------------------------------------------------
 
 const MIN_REQUEST_INTERVAL_MS = 100;
-const REQUEST_TIMEOUT_MS = 30_000;
-const MAX_RETRIES = 3;
-const RETRY_DELAYS_MS = [1000, 2000, 4000];
-const JITTER_FACTOR = 0.25; // ±25% jitter to prevent thundering herd
+const REQUEST_TIMEOUT_MS = 60_000;
+const MAX_RETRIES = 5;
+const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
+const MAX_RETRY_AFTER_MS = 30_000;
+const JITTER_FACTOR = 0.25;
 
 export interface ClientOptions {
 	baseUrl?: string;
 	timeout?: number;
 }
 
+export interface RequestOptions {
+	method?: string;
+	body?: unknown;
+	queryParams?: Record<string, string | number | boolean | undefined>;
+	pathParams?: Record<string, string>;
+}
+
+export interface BinaryResponse {
+	bytes: Buffer;
+	contentType: string;
+	contentDisposition: string | null;
+	headers: Headers;
+	exceededLimit?: boolean;
+	sizeBytes?: number;
+}
+
+async function readResponseBytesBounded(
+	response: Response,
+	maxBytes?: number,
+): Promise<{ bytes: Buffer; exceededLimit: boolean; sizeBytes: number }> {
+	if (maxBytes === undefined) {
+		const arr = await response.arrayBuffer();
+		const bytes = Buffer.from(arr);
+		return { bytes, exceededLimit: false, sizeBytes: bytes.byteLength };
+	}
+	const declaredLen = Number.parseInt(response.headers.get("content-length") ?? "", 10);
+	if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+		await response.body?.cancel().catch(() => {});
+		return { bytes: Buffer.alloc(0), exceededLimit: true, sizeBytes: declaredLen };
+	}
+	if (!response.body) {
+		const arr = await response.arrayBuffer();
+		const bytes = Buffer.from(arr);
+		if (bytes.byteLength > maxBytes) {
+			return { bytes: Buffer.alloc(0), exceededLimit: true, sizeBytes: bytes.byteLength };
+		}
+		return { bytes, exceededLimit: false, sizeBytes: bytes.byteLength };
+	}
+	const reader = response.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let received = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value) continue;
+			received += value.byteLength;
+			if (received > maxBytes) {
+				await reader.cancel().catch(() => {});
+				return { bytes: Buffer.alloc(0), exceededLimit: true, sizeBytes: received };
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	return { bytes: Buffer.concat(chunks, received), exceededLimit: false, sizeBytes: received };
+}
+
+function parseRetryAfterMs(header: string | null, fallbackMs: number): number {
+	if (!header) return fallbackMs;
+	const secs = Number(header.trim());
+	if (Number.isFinite(secs) && secs >= 0) {
+		return Math.min(secs * 1000, MAX_RETRY_AFTER_MS);
+	}
+	const dateMs = Date.parse(header);
+	if (!Number.isNaN(dateMs)) {
+		return Math.min(Math.max(0, dateMs - Date.now()), MAX_RETRY_AFTER_MS);
+	}
+	return fallbackMs;
+}
+
 export class ElnoraApiClient {
 	private readonly apiKey: string;
-	private readonly baseUrl: string;
+	readonly baseUrl: string;
 	private readonly timeout: number;
 	private lastRequestTime = 0;
 
 	constructor(apiKey: string, options?: ClientOptions) {
 		this.apiKey = apiKey;
-		this.baseUrl = options?.baseUrl ?? BASE_URL;
+		this.baseUrl = (options?.baseUrl ?? BASE_URL).replace(/\/+$/, "");
 		this.timeout = options?.timeout ?? REQUEST_TIMEOUT_MS;
 	}
 
@@ -108,18 +187,7 @@ export class ElnoraApiClient {
 		return new ElnoraApiClient(key, options);
 	}
 
-	async request<T = unknown>(
-		endpoint: string,
-		options?: {
-			method?: string;
-			body?: unknown;
-			queryParams?: Record<string, string | number>;
-			pathParams?: Record<string, string>;
-		},
-	): Promise<T> {
-		const method = options?.method ?? "GET";
-
-		// Build URL
+	private buildRequestUrl(endpoint: string, options?: RequestOptions): string {
 		let url: string;
 		if (endpoint.startsWith("/")) {
 			url = `${this.baseUrl}${endpoint}`;
@@ -132,19 +200,25 @@ export class ElnoraApiClient {
 		if (options?.queryParams) {
 			const qs = new URLSearchParams();
 			for (const [k, v] of Object.entries(options.queryParams)) {
-				qs.set(k, String(v));
+				if (v !== undefined) qs.set(k, String(v));
 			}
-			url = `${url}?${qs.toString()}`;
+			const str = qs.toString();
+			if (str) url = `${url}?${str}`;
 		}
 
-		// SSRF check (skip for custom base URLs like localhost dev). We compare
-		// against the hardcoded production URL so that an ELNORA_API_URL override
-		// still bypasses the allowlist intentionally.
 		if (this.baseUrl === PRODUCTION_BASE_URL) {
 			validateApiUrl(url);
 		}
+		return url;
+	}
 
-		// Rate limiting
+	private async performFetch(
+		endpoint: string,
+		options?: RequestOptions & { accept?: string },
+	): Promise<{ response: Response; url: string; method: string }> {
+		const method = options?.method ?? "GET";
+		const url = this.buildRequestUrl(endpoint, options);
+
 		const now = Date.now();
 		const elapsed = now - this.lastRequestTime;
 		if (elapsed < MIN_REQUEST_INTERVAL_MS) {
@@ -152,28 +226,26 @@ export class ElnoraApiClient {
 		}
 		this.lastRequestTime = Date.now();
 
-		// Build headers
 		const headers: Record<string, string> = {
 			...DEFAULT_HEADERS,
 			"X-API-Key": this.apiKey,
 			"User-Agent": `Elnora-CLI/${VERSION}`,
 		};
+		if (options?.accept) headers.Accept = options.accept;
 		if (method === "GET" || method === "DELETE") {
 			delete headers["Content-Type"];
 		}
 
-		// Request with retry on 429
 		for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
 			try {
 				const response = await fetch(url, {
 					method,
 					headers,
-					body: options?.body ? JSON.stringify(options.body) : undefined,
+					body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
 					redirect: "manual",
 					signal: AbortSignal.timeout(this.timeout),
 				});
 
-				// Redirect blocking — prevents API key forwarding to 3rd-party hosts
 				if (response.status >= 300 && response.status < 400) {
 					const location = response.headers.get("location") ?? "unknown";
 					let hostname: string;
@@ -187,80 +259,20 @@ export class ElnoraApiClient {
 					});
 				}
 
-				// Success
 				if (response.ok) {
-					const text = await response.text();
-					if (!text) return undefined as T;
-					try {
-						return JSON.parse(text) as T;
-					} catch {
-						return text as T;
-					}
+					return { response, url, method };
 				}
 
-				// Error handling
-				let bodyText = "";
-				try {
-					bodyText = scrub(await response.text());
-				} catch {
-					/* ignore */
+				if (response.status === 429 && attempt < MAX_RETRIES) {
+					const baseDelay = parseRetryAfterMs(response.headers.get("retry-after"), RETRY_DELAYS_MS[attempt] ?? 4000);
+					const jitter = baseDelay * JITTER_FACTOR * (2 * Math.random() - 1);
+					await new Promise((r) => setTimeout(r, Math.max(100, baseDelay + jitter)));
+					continue;
 				}
 
-				// Extract human-readable message from backend JSON error response
-				// Backend format: {"errorCode":"...","messages":["..."],"correlationId":"..."}
-				let errorMessage = bodyText;
-				try {
-					const parsed = JSON.parse(bodyText) as { messages?: string[]; message?: string };
-					if (parsed.messages?.length) {
-						errorMessage = parsed.messages.join(" ");
-					} else if (parsed.message) {
-						errorMessage = parsed.message;
-					}
-				} catch {
-					// Not JSON — use raw text
-				}
-
-				if (response.status === 401) {
-					// The API answers an unrouted method with 401, not 405 — so a bad verb
-					// looks exactly like a bad key. Say so when the verb is the likely cause.
-					const suggestion =
-						method !== "GET"
-							? `Check your API key from platform.elnora.ai > Settings > API Keys. If that key works for other commands, the API may not route ${method} on this path — it answers an unsupported method with 401, not 405.`
-							: undefined;
-					throw new AuthError(errorMessage.slice(0, 200) || "Authentication failed", { suggestion });
-				}
-				if (response.status === 403) {
-					throw new ElnoraError(errorMessage.slice(0, 200) || "Access denied", {
-						code: "FORBIDDEN",
-						suggestion:
-							"You don't have permission to access this resource. Check the resource ID or your organization membership.",
-					});
-				}
-				if (response.status === 404) {
-					throw new NotFoundError("resource", errorMessage.slice(0, 200) || "not found");
-				}
-				if (response.status === 422) {
-					throw new ValidationError(errorMessage.slice(0, 500) || "Validation error");
-				}
-				if (response.status === 429) {
-					if (attempt < MAX_RETRIES) {
-						const retryAfter = response.headers.get("retry-after");
-						const baseDelay = retryAfter ? Number.parseInt(retryAfter, 10) * 1000 : RETRY_DELAYS_MS[attempt];
-						const jitter = baseDelay * JITTER_FACTOR * (2 * Math.random() - 1); // ±25%
-						await new Promise((r) => setTimeout(r, baseDelay + jitter));
-						continue;
-					}
-					throw new RateLimitError();
-				}
-				if (response.status >= 500) {
-					throw new ServerError(`Server error (HTTP ${response.status}): ${bodyText.slice(0, 500)}`);
-				}
-				throw new ElnoraError(`API error (HTTP ${response.status}): ${bodyText.slice(0, 500)}`, {
-					code: `HTTP_${response.status}`,
-				});
+				await this.throwHttpError(response, method);
 			} catch (err) {
 				if (err instanceof ElnoraError) throw err;
-				// The actual host we failed to reach — ground truth for the error message.
 				let host: string | undefined;
 				try {
 					host = new URL(url).hostname;
@@ -270,8 +282,6 @@ export class ElnoraApiClient {
 				if (err instanceof DOMException && err.name === "TimeoutError") {
 					throw new NetworkError(host, `timed out after ${this.timeout}ms`);
 				}
-				// Node wraps the underlying socket failure in `err.cause` with a `.code`
-				// such as ENOTFOUND (DNS), ECONNREFUSED (connection refused), ECONNRESET.
 				const causeCode =
 					err instanceof Error && err.cause && typeof err.cause === "object" && "code" in err.cause
 						? String((err.cause as { code?: unknown }).code)
@@ -285,10 +295,271 @@ export class ElnoraApiClient {
 		throw new RateLimitError("Rate limit exceeded after retries");
 	}
 
+	private async throwHttpError(response: Response, method: string): Promise<never> {
+		let bodyText = "";
+		try {
+			bodyText = scrub(await response.text());
+		} catch {
+			/* ignore */
+		}
+
+		let errorMessage = bodyText;
+		try {
+			const parsed = JSON.parse(bodyText) as { messages?: string[]; message?: string; error?: string };
+			if (parsed.messages?.length) {
+				errorMessage = parsed.messages.join(" ");
+			} else if (parsed.message) {
+				errorMessage = parsed.message;
+			} else if (parsed.error) {
+				errorMessage = parsed.error;
+			}
+		} catch {
+			/* raw text */
+		}
+
+		if (response.status === 401) {
+			const suggestion =
+				method !== "GET"
+					? `Check your API key from platform.elnora.ai > Settings > API Keys. If that key works for other commands, the API may not route ${method} on this path (returns 401 instead of 405).`
+					: undefined;
+			throw new AuthError(errorMessage.slice(0, 200) || "Authentication failed", { suggestion });
+		}
+		if (response.status === 403) {
+			throw new ElnoraError(errorMessage.slice(0, 250) || "Access denied", {
+				code: "FORBIDDEN",
+				suggestion:
+					"You don't have permission or scope to access this resource. Run 'elnora whoami' to check your bound organization and granted scopes.",
+			});
+		}
+		if (response.status === 404) {
+			throw new NotFoundError("resource", errorMessage.slice(0, 200) || "not found");
+		}
+		if (response.status === 409) {
+			throw new ElnoraError(errorMessage.slice(0, 300) || "Conflict", { code: "CONFLICT" });
+		}
+		if (response.status === 422 || response.status === 400) {
+			throw new ValidationError(errorMessage.slice(0, 500) || "Validation error");
+		}
+		if (response.status === 429) {
+			throw new RateLimitError();
+		}
+		if (response.status >= 500) {
+			throw new ServerError(`Server error (HTTP ${response.status}): ${bodyText.slice(0, 500)}`);
+		}
+		throw new ElnoraError(`API error (HTTP ${response.status}): ${bodyText.slice(0, 500)}`, {
+			code: `HTTP_${response.status}`,
+		});
+	}
+
+	async request<T = unknown>(endpoint: string, options?: RequestOptions): Promise<T> {
+		const { response } = await this.performFetch(endpoint, options);
+		const text = await response.text();
+		if (!text) return undefined as T;
+		try {
+			return JSON.parse(text) as T;
+		} catch {
+			return text as T;
+		}
+	}
+
+	async getWithHeaders<T = unknown>(
+		endpoint: string,
+		opts?: {
+			queryParams?: Record<string, string | number | boolean | undefined>;
+			pathParams?: Record<string, string>;
+		},
+	): Promise<{ data: T; headers: Headers }> {
+		const { response } = await this.performFetch(endpoint, { method: "GET", ...opts });
+		const text = await response.text();
+		let data: T;
+		if (!text) {
+			data = undefined as T;
+		} else {
+			try {
+				data = JSON.parse(text) as T;
+			} catch {
+				data = text as T;
+			}
+		}
+		return { data, headers: response.headers };
+	}
+
+	/**
+	 * Binary-safe GET — preserves raw bytes without UTF-8 text corruption.
+	 * Pass `maxBytes` in MCP server mode to abort oversized streams before buffering into RAM.
+	 */
+	async getBytes(
+		endpoint: string,
+		opts?: {
+			queryParams?: Record<string, string | number | boolean | undefined>;
+			pathParams?: Record<string, string>;
+			maxBytes?: number;
+		},
+	): Promise<BinaryResponse> {
+		const { response } = await this.performFetch(endpoint, { method: "GET", accept: "*/*", ...opts });
+		const { bytes, exceededLimit, sizeBytes } = await readResponseBytesBounded(response, opts?.maxBytes);
+		return {
+			bytes,
+			contentType: response.headers.get("content-type") ?? "application/octet-stream",
+			contentDisposition: response.headers.get("content-disposition"),
+			headers: response.headers,
+			exceededLimit,
+			sizeBytes,
+		};
+	}
+
+	private validatePresignedStorageUrl(storageUrl: string): void {
+		if (!isLoopbackUrl(this.baseUrl)) {
+			validateUploadUrl(storageUrl);
+			return;
+		}
+		const parsed = new URL(storageUrl);
+		if (parsed.username || parsed.password) {
+			throw new ValidationError("Storage URL must not contain userinfo.");
+		}
+		if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+			throw new ValidationError(`Storage URL must use HTTP(S), got '${parsed.protocol}'.`);
+		}
+		if (!isLoopbackUrl(storageUrl)) {
+			validateUploadUrl(storageUrl);
+		}
+	}
+
+	/**
+	 * GET raw bytes from a validated presigned storage URL (never attaches X-API-Key).
+	 */
+	async getPresignedBytes(presignedUrl: string): Promise<BinaryResponse> {
+		this.validatePresignedStorageUrl(presignedUrl);
+		const storageRes = await fetch(presignedUrl, {
+			method: "GET",
+			headers: { Accept: "*/*" },
+			redirect: "manual",
+			signal: AbortSignal.timeout(Math.max(this.timeout, 120_000)),
+		});
+		if (!storageRes.ok) {
+			const errBody = await storageRes.text().catch(() => "");
+			throw new ElnoraError(`Storage download failed (HTTP ${storageRes.status}): ${scrub(errBody).slice(0, 300)}`, {
+				code: "STORAGE_DOWNLOAD_FAILED",
+			});
+		}
+		const arr = await storageRes.arrayBuffer();
+		return {
+			bytes: Buffer.from(arr),
+			contentType: storageRes.headers.get("content-type") ?? "application/octet-stream",
+			contentDisposition: storageRes.headers.get("content-disposition"),
+			headers: storageRes.headers,
+		};
+	}
+
+	/**
+	 * Binary-safe GET for endpoints that return a 302 redirect to a presigned storage URL
+	 * (e.g. GET /organizations/{orgId}/exports/{jobId}/download). Never forwards X-API-Key
+	 * across the redirect and validates the storage host against the allowlist.
+	 */
+	async getBytesFollowingStorageRedirect(
+		endpoint: string,
+		opts?: {
+			queryParams?: Record<string, string | number | boolean | undefined>;
+			pathParams?: Record<string, string>;
+			maxBytes?: number;
+		},
+	): Promise<BinaryResponse> {
+		const url = this.buildRequestUrl(endpoint, { method: "GET", ...opts });
+		const headers: Record<string, string> = {
+			...DEFAULT_HEADERS,
+			Accept: "*/*",
+			"X-API-Key": this.apiKey,
+			"User-Agent": `Elnora-CLI/${VERSION}`,
+		};
+		delete headers["Content-Type"];
+
+		const response = await fetch(url, {
+			method: "GET",
+			headers,
+			redirect: "manual",
+			signal: AbortSignal.timeout(this.timeout),
+		});
+
+		if (response.status === 302 || response.status === 303 || response.status === 307) {
+			await response.body?.cancel().catch(() => {});
+			const location = response.headers.get("location");
+			if (!location) {
+				throw new ElnoraError("Storage redirect response missing Location header", { code: "UNEXPECTED_REDIRECT" });
+			}
+			const targetUrl = new URL(location, url).toString();
+			this.validatePresignedStorageUrl(targetUrl);
+			const storageRes = await fetch(targetUrl, {
+				method: "GET",
+				headers: { Accept: "*/*" },
+				redirect: "manual",
+				signal: AbortSignal.timeout(Math.max(this.timeout, 120_000)),
+			});
+			if (!storageRes.ok) {
+				const errBody = await storageRes.text().catch(() => "");
+				throw new ElnoraError(`Storage download failed (HTTP ${storageRes.status}): ${scrub(errBody).slice(0, 300)}`, {
+					code: "STORAGE_DOWNLOAD_FAILED",
+				});
+			}
+			const { bytes, exceededLimit, sizeBytes } = await readResponseBytesBounded(storageRes, opts?.maxBytes);
+			return {
+				bytes,
+				contentType: storageRes.headers.get("content-type") ?? "application/octet-stream",
+				contentDisposition: storageRes.headers.get("content-disposition"),
+				headers: storageRes.headers,
+				exceededLimit,
+				sizeBytes,
+			};
+		}
+
+		if (response.status >= 300 && response.status < 400) {
+			await response.body?.cancel().catch(() => {});
+			throw new ElnoraError("Unexpected redirect status (blocked for security)", { code: "UNEXPECTED_REDIRECT" });
+		}
+		if (!response.ok) {
+			await this.throwHttpError(response, "GET");
+		}
+		const { bytes, exceededLimit, sizeBytes } = await readResponseBytesBounded(response, opts?.maxBytes);
+		return {
+			bytes,
+			contentType: response.headers.get("content-type") ?? "application/octet-stream",
+			contentDisposition: response.headers.get("content-disposition"),
+			headers: response.headers,
+			exceededLimit,
+			sizeBytes,
+		};
+	}
+
+	/**
+	 * PUT raw bytes to a presigned storage URL, checking HTTP 2xx status.
+	 * Enforces validateUploadUrl for all non-loopback targets; only permits loopback HTTP in local dev.
+	 */
+	async putPresignedBytes(presignedUrl: string, bytes: Uint8Array | Buffer, contentType: string): Promise<void> {
+		this.validatePresignedStorageUrl(presignedUrl);
+		const response = await fetch(presignedUrl, {
+			method: "PUT",
+			headers: {
+				"Content-Type": contentType,
+				"Content-Length": String(bytes.byteLength),
+			},
+			body: Buffer.from(bytes),
+			redirect: "manual",
+			signal: AbortSignal.timeout(Math.max(this.timeout, 120_000)),
+		});
+		if (!response.ok) {
+			const errBody = await response.text().catch(() => "");
+			throw new ElnoraError(`Storage upload PUT failed (HTTP ${response.status}): ${scrub(errBody).slice(0, 300)}`, {
+				code: "UPLOAD_PUT_FAILED",
+			});
+		}
+	}
+
 	// Convenience methods
 	async get<T = unknown>(
 		endpoint: string,
-		opts?: { queryParams?: Record<string, string | number>; pathParams?: Record<string, string> },
+		opts?: {
+			queryParams?: Record<string, string | number | boolean | undefined>;
+			pathParams?: Record<string, string>;
+		},
 	): Promise<T> {
 		return this.request<T>(endpoint, { method: "GET", ...opts });
 	}
@@ -296,24 +567,43 @@ export class ElnoraApiClient {
 	async post<T = unknown>(
 		endpoint: string,
 		body?: unknown,
-		opts?: { pathParams?: Record<string, string> },
+		opts?: {
+			queryParams?: Record<string, string | number | boolean | undefined>;
+			pathParams?: Record<string, string>;
+		},
 	): Promise<T> {
 		return this.request<T>(endpoint, { method: "POST", body, ...opts });
 	}
 
-	async put<T = unknown>(endpoint: string, body?: unknown, opts?: { pathParams?: Record<string, string> }): Promise<T> {
+	async put<T = unknown>(
+		endpoint: string,
+		body?: unknown,
+		opts?: {
+			queryParams?: Record<string, string | number | boolean | undefined>;
+			pathParams?: Record<string, string>;
+		},
+	): Promise<T> {
 		return this.request<T>(endpoint, { method: "PUT", body, ...opts });
 	}
 
 	async patch<T = unknown>(
 		endpoint: string,
 		body?: unknown,
-		opts?: { pathParams?: Record<string, string> },
+		opts?: {
+			queryParams?: Record<string, string | number | boolean | undefined>;
+			pathParams?: Record<string, string>;
+		},
 	): Promise<T> {
 		return this.request<T>(endpoint, { method: "PATCH", body, ...opts });
 	}
 
-	async del<T = unknown>(endpoint: string, opts?: { pathParams?: Record<string, string> }): Promise<T> {
+	async del<T = unknown>(
+		endpoint: string,
+		opts?: {
+			queryParams?: Record<string, string | number | boolean | undefined>;
+			pathParams?: Record<string, string>;
+		},
+	): Promise<T> {
 		return this.request<T>(endpoint, { method: "DELETE", ...opts });
 	}
 }

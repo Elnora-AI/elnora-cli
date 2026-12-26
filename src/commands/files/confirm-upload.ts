@@ -4,6 +4,7 @@ import type { OutputFormat } from "../../lib/output.js";
 
 const inputSchema = z.object({
 	fileId: z.string().uuid().describe("File ID to confirm upload"),
+	versionId: z.string().uuid().describe("Version ID returned by upload initiation"),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -11,13 +12,15 @@ type Input = z.infer<typeof inputSchema>;
 export const filesConfirmUpload: ElnoraCommand<Input> = {
 	name: "files.confirmUpload",
 	group: "files",
-	description: "Confirm a file upload",
+	description: "Confirm a completed presigned file upload (passes required ?versionId=)",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: { idempotentHint: true, mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {
 		return ctx.client.post("file_upload_confirm", undefined, {
 			pathParams: { id: input.fileId },
+			queryParams: { versionId: input.versionId },
 		});
 	},
 

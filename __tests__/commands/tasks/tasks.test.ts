@@ -14,7 +14,6 @@ import type { CommandContext } from "../../../src/core/command.js";
 import { ValidationError } from "../../../src/lib/errors.js";
 
 const TASK_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
-const PROJECT_ID = "d5c4b3a2-f6e5-4b7a-9d8c-1f0e2a3b4c5d";
 const FILE_ID_1 = "11111111-2222-3333-4444-555555555555";
 const FILE_ID_2 = "66666666-7777-8888-9999-aaaaaaaaaaaa";
 
@@ -53,7 +52,7 @@ describe("tasks.list", () => {
 		expect(tasksList.annotations?.readOnlyHint).toBe(true);
 	});
 
-	test("calls GET /tasks with pagination when no project", async () => {
+	test("calls GET /tasks with pagination", async () => {
 		const ctx = mockContext({ getResult: { items: [], total: 0 } });
 		const result = await tasksList.execute({ page: 2, pageSize: 10 }, ctx);
 		expect(ctx.client.get).toHaveBeenCalledWith("tasks", {
@@ -62,23 +61,10 @@ describe("tasks.list", () => {
 		expect(result).toEqual({ items: [], total: 0 });
 	});
 
-	test("returns the deprecation no-op when project provided (ELN-880/881)", async () => {
-		const ctx = mockContext({ getResult: { items: [] } });
-		const result = await tasksList.execute({ project: PROJECT_ID, page: 1, pageSize: 25 }, ctx);
-		// The /projects/{id}/tasks route was retired and now 404s — never call it.
-		expect(ctx.client.get).not.toHaveBeenCalled();
-		expect(result).toMatchObject({ deprecated: true });
-	});
-
 	test("uses default pagination values", () => {
 		const parsed = tasksList.inputSchema.parse({});
 		expect(parsed.page).toBe(1);
 		expect(parsed.pageSize).toBe(25);
-		expect(parsed.project).toBeUndefined();
-	});
-
-	test("rejects invalid project UUID", () => {
-		expect(() => tasksList.inputSchema.parse({ project: "not-uuid" })).toThrow();
 	});
 
 	test("includes status in queryParams when provided", async () => {
@@ -117,14 +103,15 @@ describe("tasks.get", () => {
 	test("requires a valid UUID taskId", () => {
 		expect(() => tasksGet.inputSchema.parse({})).toThrow();
 		expect(() => tasksGet.inputSchema.parse({ taskId: "not-uuid" })).toThrow();
-		expect(tasksGet.inputSchema.parse({ taskId: TASK_ID })).toEqual({ taskId: TASK_ID });
+		expect(tasksGet.inputSchema.parse({ taskId: TASK_ID })).toEqual({ taskId: TASK_ID, includeMessages: false });
 	});
 
-	test("calls GET /tasks/{id}", async () => {
+	test("calls GET /tasks/{id} with includeMessages query", async () => {
 		const ctx = mockContext({ getResult: { id: TASK_ID, title: "Test Task" } });
-		const result = await tasksGet.execute({ taskId: TASK_ID }, ctx);
+		const result = await tasksGet.execute({ taskId: TASK_ID, includeMessages: false }, ctx);
 		expect(ctx.client.get).toHaveBeenCalledWith("task", {
 			pathParams: { id: TASK_ID },
+			queryParams: { includeMessages: false },
 		});
 		expect(result).toEqual({ id: TASK_ID, title: "Test Task" });
 	});
@@ -140,32 +127,33 @@ describe("tasks.create", () => {
 		expect(tasksCreate.group).toBe("tasks");
 	});
 
-	test("project is optional and rejects a malformed UUID", () => {
-		// ELN-880: projectId is optional — the backend creates the task in the caller's default workspace.
-		expect(tasksCreate.inputSchema.parse({})).toMatchObject({ wait: false, stream: false });
-		expect(() => tasksCreate.inputSchema.parse({ project: "not-uuid" })).toThrow();
+	test("defaults wait=false, stream=false, timeout=1800", () => {
+		expect(tasksCreate.inputSchema.parse({})).toEqual({ wait: false, stream: false, timeout: 1800 });
 	});
 
-	test("accepts project with optional title and message", () => {
-		const parsed = tasksCreate.inputSchema.parse({ project: PROJECT_ID });
-		expect(parsed).toEqual({ project: PROJECT_ID, stream: false, wait: false });
-
+	test("accepts optional title, message, and clientTimeZone", () => {
 		const full = tasksCreate.inputSchema.parse({
-			project: PROJECT_ID,
 			title: "My Task",
 			message: "Hello",
+			clientTimeZone: "UTC",
 		});
-		expect(full).toEqual({ project: PROJECT_ID, title: "My Task", message: "Hello", stream: false, wait: false });
+		expect(full).toEqual({
+			title: "My Task",
+			message: "Hello",
+			clientTimeZone: "UTC",
+			stream: false,
+			wait: false,
+			timeout: 1800,
+		});
 	});
 
 	test("calls POST /tasks with mapped body", async () => {
 		const ctx = mockContext({ postResult: { id: TASK_ID } });
 		const result = await tasksCreate.execute(
-			{ project: PROJECT_ID, title: "My Task", message: "Hello", stream: false, wait: false },
+			{ title: "My Task", message: "Hello", stream: false, wait: false, timeout: 1800 },
 			ctx,
 		);
 		expect(ctx.client.post).toHaveBeenCalledWith("tasks", {
-			projectId: PROJECT_ID,
 			title: "My Task",
 			initialMessage: "Hello",
 		});
@@ -174,17 +162,7 @@ describe("tasks.create", () => {
 
 	test("calls POST /tasks without optional fields", async () => {
 		const ctx = mockContext({ postResult: { id: TASK_ID } });
-		await tasksCreate.execute({ project: PROJECT_ID, stream: false, wait: false }, ctx);
-		expect(ctx.client.post).toHaveBeenCalledWith("tasks", {
-			projectId: PROJECT_ID,
-			title: undefined,
-			initialMessage: undefined,
-		});
-	});
-
-	test("omits projectId from the body when no project is supplied (ELN-880)", async () => {
-		const ctx = mockContext({ postResult: { id: TASK_ID } });
-		await tasksCreate.execute({ stream: false, wait: false }, ctx);
+		await tasksCreate.execute({ stream: false, wait: false, timeout: 1800 }, ctx);
 		expect(ctx.client.post).toHaveBeenCalledWith("tasks", {
 			title: undefined,
 			initialMessage: undefined,
@@ -433,9 +411,9 @@ describe("tasks.attachmentContent", () => {
 // ---------------------------------------------------------------------------
 
 describe("registerTaskCommands", () => {
-	test("returns all 10 task commands", () => {
+	test("returns all 23 task commands", () => {
 		const commands = registerTaskCommands();
-		expect(commands).toHaveLength(10);
+		expect(commands).toHaveLength(23);
 	});
 
 	test("all commands belong to tasks group", () => {

@@ -335,9 +335,9 @@ describe("folders.shares", () => {
 // ---------------------------------------------------------------------------
 
 describe("registerFolderCommands", () => {
-	test("returns all 12 folder commands", () => {
+	test("returns all 27 folder commands", () => {
 		const commands = registerFolderCommands();
-		expect(commands).toHaveLength(12);
+		expect(commands).toHaveLength(27);
 	});
 
 	test("all commands belong to folders group", () => {

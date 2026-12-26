@@ -4,7 +4,7 @@ import type { OutputFormat } from "../../lib/output.js";
 
 const inputSchema = z.object({
 	fileId: z.string().uuid().describe("File ID"),
-	task: z.string().uuid().optional().describe("Task ID"),
+	taskId: z.string().uuid().describe("Associated task ID (passed as ?taskId= query parameter)"),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -12,15 +12,15 @@ type Input = z.infer<typeof inputSchema>;
 export const filesWorkingCopy: ElnoraCommand<Input> = {
 	name: "files.workingCopy",
 	group: "files",
-	description: "Create a working copy of a file",
+	description: "Create a task-scoped working copy of a file",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: { mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {
-		const body: Record<string, unknown> = {};
-		if (input.task !== undefined) body.taskId = input.task;
-		return ctx.client.post("file_working_copy", body, {
+		return ctx.client.post("file_working_copy", undefined, {
 			pathParams: { id: input.fileId },
+			queryParams: { taskId: input.taskId },
 		});
 	},
 

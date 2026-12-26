@@ -117,10 +117,53 @@ export const EXIT_CODES = new Map<new (...args: never[]) => ElnoraError, number>
 // Credential scrubbing
 // ---------------------------------------------------------------------------
 
-const SCRUB_KEY_VALUE_RE = /"?(?:ELNORA_API_KEY|ELNORA_MCP_API_KEY|api_key|x-api-key)"?\s*[=:]\s*"?([^\s"']+)"?/gi;
-const SCRUB_LONG_TOKEN_RE = /elnora_live_[a-zA-Z0-9_-]{8,}|[a-zA-Z0-9_-]{40,}/g;
+const SCRUB_KEY_VALUE_RE =
+	/"?(?:ELNORA_API_KEY|ELNORA_MCP_API_KEY|ELNORA_MCP_SERVICE_KEY|api_key|x-api-key|x-service-key|authorization|refresh_token|access_token|client_secret|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential)"?\s*[=:]\s*"?(?:Bearer\s+)?([^\s"'&]+)"?/gi;
+const SCRUB_KNOWN_SECRET_RE =
+	/\b(?:elnora_(?:live|pair|rt)_[a-zA-Z0-9_-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?:sk-[a-zA-Z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}))\b/g;
+const SCRUB_HIGH_ENTROPY_RE = /(?<![./\\])[A-Za-z0-9_-]{40,}(?![.\w/\\])/g;
 
-export function scrub(text: string): string {
+function shannonEntropy(str: string): number {
+	const freq = new Map<string, number>();
+	for (const ch of str) freq.set(ch, (freq.get(ch) ?? 0) + 1);
+	let h = 0;
+	for (const count of freq.values()) {
+		const p = count / str.length;
+		h -= p * Math.log2(p);
+	}
+	return h;
+}
+
+/**
+ * Heuristic guard: distinguish real random credentials from long
+ * scientific kebab-case / snake-case identifiers or filenames that contain digits
+ * (e.g. `2026-12-25_rna-seq-differential-expression-cohort-01`).
+ */
+function looksLikeHighEntropySecret(token: string): boolean {
+	// Pure 64-char lowercase hex strings are SHA-256 digests (e.g. trace provenance), not secrets.
+	if (/^[0-9a-f]{64}$/.test(token)) {
+		return false;
+	}
+	if (!/\d/.test(token) || !/[a-zA-Z]/.test(token)) {
+		return false;
+	}
+	// Multi-segment human words separated by hyphens/underscores (3+ delimiters) are identifiers/filenames.
+	const delimiters = (token.match(/[-_]/g) ?? []).length;
+	if (delimiters >= 3) {
+		return false;
+	}
+	if (delimiters === 0) {
+		// Pure alphanumeric 40+ char string with letters + digits (e.g. hex/base36/base62 secret).
+		return shannonEntropy(token) >= 3.5;
+	}
+	// 1-2 delimiters: require mixed case + high entropy so hyphenated IDs aren't redacted.
+	if (!/[a-z]/.test(token) || !/[A-Z]/.test(token)) {
+		return false;
+	}
+	return shannonEntropy(token) >= 4.2;
+}
+
+function scrubKnownSecretsOnly(text: string): string {
 	let result = text;
 	const envKeys = ["ELNORA_API_KEY", "ELNORA_MCP_API_KEY"];
 	for (const envVar of envKeys) {
@@ -130,23 +173,31 @@ export function scrub(text: string): string {
 		}
 	}
 	result = result.replace(SCRUB_KEY_VALUE_RE, "[REDACTED]");
-	result = result.replace(SCRUB_LONG_TOKEN_RE, (match) => {
-		// Always redact prefixed API tokens.
-		if (match.startsWith("elnora_live_")) return "[REDACTED]";
-		// For the generic long-token branch, require at least one digit so that
-		// long pure-letter strings (e.g. biological sequences) are not redacted.
-		return /\d/.test(match) ? "[REDACTED]" : match;
-	});
+	result = result.replace(SCRUB_KNOWN_SECRET_RE, "[REDACTED]");
 	return result;
+}
+
+export function scrub(text: string): string {
+	const result = scrubKnownSecretsOnly(text);
+	return result.replace(SCRUB_HIGH_ENTROPY_RE, (match) => (looksLikeHighEntropySecret(match) ? "[REDACTED]" : match));
 }
 
 export function scrubData(obj: unknown): unknown {
 	if (typeof obj === "string") return scrub(obj);
 	if (Array.isArray(obj)) return obj.map(scrubData);
 	if (obj !== null && typeof obj === "object") {
+		const rec = obj as Record<string, unknown>;
+		const isBase64Payload = rec.encoding === "base64";
 		const result: Record<string, unknown> = {};
-		for (const [k, v] of Object.entries(obj)) {
-			result[k] = scrubData(v);
+		for (const [k, v] of Object.entries(rec)) {
+			if (
+				typeof v === "string" &&
+				((isBase64Payload && k === "content") || (k === "sha256" && /^[0-9a-f]{64}$/i.test(v)))
+			) {
+				result[k] = scrubKnownSecretsOnly(v);
+			} else {
+				result[k] = scrubData(v);
+			}
 		}
 		return result;
 	}

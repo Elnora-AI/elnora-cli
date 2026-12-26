@@ -2,8 +2,6 @@
 
 /**
  * Elnora CLI — entry point.
- *
- * Port of: elnora-cli/src/elnora/cli.py (125 lines)
  */
 
 import { buildProgram } from "./adapters/cli.js";
@@ -12,6 +10,7 @@ import { addConfigCommand } from "./commands/config.js";
 import { addDoctorCommand } from "./commands/doctor.js";
 import { addMcpCommands } from "./commands/mcp/serve.js";
 import { addOpenCommand } from "./commands/open.js";
+import { addRunCommand } from "./commands/run.js";
 import { addSetupCommand } from "./commands/setup.js";
 import { addUpdateCommand } from "./commands/update.js";
 import { addWhoamiCommand } from "./commands/whoami.js";
@@ -21,26 +20,40 @@ import { formatErrorForHuman, formatErrorPayload, getExitCode } from "./lib/erro
 import { registerUpdateCheck } from "./lib/update-check.js";
 
 // ---------------------------------------------------------------------------
-// Crash handler — structured JSON to stderr, never raw stack traces
+// Broken-pipe (EPIPE) safety + re-entry guarded crash handler
 // ---------------------------------------------------------------------------
 
-process.on("uncaughtException", (err) => {
-	if (process.stderr.isTTY) {
-		process.stderr.write(`${formatErrorForHuman(err)}\n`);
-	} else {
-		process.stderr.write(`${JSON.stringify(formatErrorPayload(err), null, 2)}\n`);
+const handlePipeError = (err: NodeJS.ErrnoException) => {
+	if (err.code === "EPIPE") {
+		process.exit(0);
 	}
-	process.exitCode = getExitCode(err);
-});
+};
+process.stdout.on("error", handlePipeError);
+process.stderr.on("error", handlePipeError);
 
+let handlingCrash = false;
+function reportFatalError(err: Error, fallbackExit = 1): void {
+	if (handlingCrash) return;
+	handlingCrash = true;
+	if ((err as NodeJS.ErrnoException).code === "EPIPE") {
+		process.exit(0);
+	}
+	try {
+		if (process.stderr.isTTY && !process.argv.includes("--json")) {
+			process.stderr.write(`${formatErrorForHuman(err)}\n`);
+		} else {
+			process.stderr.write(`${JSON.stringify(formatErrorPayload(err), null, 2)}\n`);
+		}
+	} catch {
+		/* stderr closed */
+	}
+	process.exitCode = fallbackExit === 1 ? getExitCode(err) : fallbackExit;
+}
+
+process.on("uncaughtException", (err) => reportFatalError(err));
 process.on("unhandledRejection", (reason) => {
 	const err = reason instanceof Error ? reason : new Error(String(reason));
-	if (process.stderr.isTTY) {
-		process.stderr.write(`${formatErrorForHuman(err)}\n`);
-	} else {
-		process.stderr.write(`${JSON.stringify(formatErrorPayload(err), null, 2)}\n`);
-	}
-	process.exitCode = 1;
+	reportFatalError(err);
 });
 
 // ---------------------------------------------------------------------------
@@ -49,16 +62,11 @@ process.on("unhandledRejection", (reason) => {
 
 const registry = buildRegistry();
 
-// Honor cross-cutting global flags before Commander parses, so they also apply
-// to the background update notice (registered below) and any color resolution.
-// --no-color maps to the NO_COLOR convention; --quiet silences the update nag.
 if (process.argv.includes("--no-color") && !process.env.NO_COLOR) {
 	process.env.NO_COLOR = "1";
 }
 const quiet = process.argv.includes("--quiet");
 
-// Branded banner on bare `elnora` / top-level --help (TTY only; never piped, in
-// CI, with --quiet, or before a subcommand). Goes to stderr so stdout stays clean.
 maybePrintBanner(process.argv);
 
 // ---------------------------------------------------------------------------
@@ -67,7 +75,8 @@ maybePrintBanner(process.argv);
 
 const program = buildProgram(registry);
 
-// Standalone commands (not ElnoraCommand — wired directly to Commander)
+// Standalone commands (wired directly to Commander)
+addRunCommand(program);
 addMcpCommands(program, registry);
 addDoctorCommand(program);
 addWhoamiCommand(program);

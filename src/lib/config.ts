@@ -1,14 +1,7 @@
 /**
  * API configuration — endpoints, headers, limits.
- *
- * Port of: elnora-cli/src/elnora/lib/config.py (105 lines)
  */
 
-/**
- * Version is injected at build time by esbuild --define.
- * In dev mode (tsx), __APP_VERSION__ is undefined so we fall back
- * to the npm_package_version env var set by pnpm/npm.
- */
 declare const __APP_VERSION__: string;
 
 export const VERSION: string =
@@ -20,114 +13,220 @@ export const PRODUCTION_MCP_URL = "https://mcp.elnora.ai/mcp";
 export const MCP_URL = process.env.ELNORA_MCP_URL ?? PRODUCTION_MCP_URL;
 
 export const ENDPOINTS: Record<string, string> = {
-	// Projects
-	projects: "/projects",
-	project: "/projects/{id}",
-	project_tasks: "/projects/{id}/tasks",
-	project_files: "/projects/{id}/files",
-	project_folders: "/projects/{id}/folders",
-	project_members: "/projects/{id}/members",
-	project_member_role: "/projects/{id}/members/{uid}/role",
-	project_member: "/projects/{id}/members/{uid}",
-	project_leave: "/projects/{id}/leave",
-	// Tasks
+	// Identity & formats
+	auth_validate: "/auth/validate-token",
+	auth_whoami: "/auth/whoami",
+	auth_stream_token: "/auth/stream-token",
+	formats: "/formats",
+
+	// Tasks, messages, provenance & runtime controls
 	tasks: "/tasks",
 	task: "/tasks/{id}",
 	task_messages: "/tasks/{id}/messages",
+	task_queued_message: "/tasks/{id}/queued-messages/{queuedId}",
 	task_unarchive: "/tasks/{id}/unarchive",
 	task_attachments: "/tasks/{id}/attachments",
+	task_attachment: "/tasks/{id}/attachments/{aid}",
 	task_attachment_content: "/tasks/{id}/attachments/{aid}/content",
-	// Files
+	task_model_calls: "/tasks/{id}/model-calls",
+	task_usage: "/tasks/{id}/usage",
+	task_work_record: "/tasks/{id}/work-record",
+	task_cancel: "/tasks/{id}/cancel",
+	task_agents: "/tasks/{id}/agents",
+	task_agents_stop: "/tasks/{id}/agents/stop",
+	task_jobs: "/tasks/{id}/jobs",
+	task_jobs_cancel: "/tasks/{id}/jobs/cancel",
+	task_run_limits: "/tasks/{id}/run-limits",
+	task_rendered_upload: "/tasks/{id}/files/rendered",
+	task_rendered_confirm: "/tasks/{id}/files/rendered/{fileId}/confirm",
+
+	// Files, versions, edits, extraction, run, sharing
 	files: "/files",
 	file: "/files/{id}",
+	file_search: "/files/search",
+	attachments_search: "/attachments/search",
+	file_archived: "/files/archived",
 	file_content: "/files/{id}/content",
 	file_download: "/files/{id}/download",
 	file_upload: "/files/upload",
+	file_upload_batch: "/files/upload/batch",
 	file_upload_confirm: "/files/{id}/upload/confirm",
 	file_versions: "/files/{id}/versions",
 	file_version_content: "/files/{id}/versions/{vid}/content",
 	file_version_restore: "/files/{id}/versions/{vid}/restore",
+	file_restore: "/files/{id}/restore",
+	file_edits: "/files/{id}/edits",
+	file_office_text: "/files/{id}/office-text",
 	file_promote: "/files/{id}/promote",
 	file_fork: "/files/{id}/fork",
+	file_copy: "/files/{id}/copy",
 	file_working_copy: "/files/{id}/working-copy",
 	file_commit: "/files/{id}/commit",
-	file_upload_batch: "/files/upload/batch",
 	file_move: "/files/{id}/move",
-	// Per-file sharing (KB Access V2)
 	file_share: "/files/{id}/share",
 	file_share_ace: "/files/{id}/share/{aceId}",
 	file_shares: "/files/{id}/shares",
-	// Folders (closure-table Knowledge Base — the `folder`/`folder_move` paths are shared with the
-	// legacy controller; the KB read/mutation verbs are distinguished by HTTP method at the call site)
+	file_access: "/files/{id}/access",
+	file_extraction: "/files/{id}/extraction",
+	file_extraction_retry: "/files/{id}/extraction/retry",
+	file_run: "/files/{id}/run",
+
+	// Folders (closure-table Knowledge Base + ACL inheritance/cascade/drift + batch upload)
 	folder: "/folders/{id}",
 	folder_create: "/folders",
 	folder_move: "/folders/{id}/move",
+	folder_copy: "/folders/{id}/copy",
+	folder_file_count: "/folders/{id}/file-count",
+	folder_archived: "/folders/archived",
 	folder_archive: "/folders/{id}/archive",
+	folder_restore: "/folders/{id}/restore",
 	folders_files: "/folders/files",
 	folder_roots: "/folders/roots",
 	folder_children: "/folders/{id}/children",
 	folder_files: "/folders/{id}/files",
-	// Per-folder sharing (KB Access V2)
+	folder_upload: "/folders/{id}/files/upload",
+	folder_upload_batch: "/folders/{id}/files/upload/batch",
+	folder_uploads_task: "/folders/uploads-task/{taskId}",
+	folder_drafts_user: "/folders/drafts-user",
+	folder_ensure_user_kb: "/folders/ensure-user-kb-folder",
 	folder_share: "/folders/{id}/share",
 	folder_share_ace: "/folders/{id}/share/{aceId}",
 	folder_shares: "/folders/{id}/shares",
-	// Organizations
+	folder_access: "/folders/{id}/access",
+	folder_break_inheritance: "/folders/{id}/break-inheritance",
+	folder_contained_overrides: "/folders/{id}/contained-overrides",
+	folder_narrow_cascade: "/folders/{id}/narrow-cascade",
+	folder_sharing_drift: "/folders/sharing-drift",
+
+	// Organizations, members (read-only), invitations (read-only), exports, SSO read
 	organizations: "/organizations",
 	organization: "/organizations/{id}",
 	organization_members: "/organizations/{id}/members",
-	organization_member_role: "/organizations/{id}/members/{mid}/role",
-	organization_member: "/organizations/{id}/members/{mid}",
 	organization_billing: "/organizations/{id}/billing-status",
-	organization_stripe_customer: "/organizations/{id}/stripe-customer",
 	organization_set_default: "/organizations/{id}/set-default",
-	organizations_all: "/organizations/all",
 	org_files: "/organizations/{orgId}/files",
 	org_member_directory: "/organizations/{orgId}/members/directory",
 	org_kb_autotidy: "/organizations/{orgId}/kb-autotidy",
-	// Organization invitations
+	org_sso: "/organizations/{orgId}/sso",
+	org_exports: "/organizations/{orgId}/exports",
+	org_export: "/organizations/{orgId}/exports/{jobId}",
+	org_export_download: "/organizations/{orgId}/exports/{jobId}/download",
 	org_invitations: "/organizations/{orgId}/invitations",
-	org_invitation: "/organizations/{orgId}/invitations/{invId}",
-	org_invitation_resend: "/organizations/{orgId}/invitations/{invId}/resend",
-	// Public invitations
 	invitation_info: "/invitations/{token}",
-	invitation_accept: "/invitations/{token}/accept",
+
 	// Organization library
 	library_files: "/organizations/{orgId}/library/files",
 	library_folders: "/organizations/{orgId}/library/folders",
 	library_folder: "/organizations/{orgId}/library/folders/{id}",
+
 	// Knowledge Base review queue
 	kb_review_items: "/kb-review-items",
 	kb_review_approve: "/kb-review-items/{id}/approve",
 	kb_review_reject: "/kb-review-items/{id}/reject",
+
 	// Search
 	search_tasks: "/search/tasks",
 	search_files: "/search/files",
 	search_all: "/search",
 	search_file_content: "/search/file-content",
-	// API Keys
+
+	// Routines
+	routines: "/routines",
+	routine: "/routines/{id}",
+	routine_run_now: "/routines/{id}/run-now",
+	routine_versions: "/routines/{id}/versions",
+	routines_org: "/routines/organization",
+	routine_take_over: "/routines/{id}/take-over",
+
+	// Skills & workflows
+	skills: "/skills",
+	skill: "/skills/{scope}/{slug}",
+	skill_restore: "/skills/{scope}/{slug}/restore",
+	skill_publish: "/skills/user/{slug}/publish",
+	skills_members: "/skills/members",
+	skill_member: "/skills/members/{userId}/{slug}",
+	skill_member_publish: "/skills/members/{userId}/{slug}/publish",
+
+	// Credits, usage ledger, saved views & limits
+	credits_balance: "/credits/balance",
+	credits_notice: "/credits/notice",
+	credits_orders: "/credits/orders",
+	credits_top_up_options: "/credits/top-up-options",
+	credits_billing_details: "/credits/billing-details",
+	credits_auto_top_up: "/credits/auto-top-up",
+	usage_summary: "/usage/summary",
+	usage_events: "/usage/events",
+	usage_events_csv: "/usage/events.csv",
+	usage_query: "/usage/query",
+	usage_query_csv: "/usage/query.csv",
+	usage_activity: "/usage/activity",
+	usage_activity_csv: "/usage/activity.csv",
+	usage_activity_row: "/usage/activity/{id}",
+	usage_me_query: "/usage/me/query",
+	usage_me_query_csv: "/usage/me/query.csv",
+	usage_me_activity: "/usage/me/activity",
+	usage_me_activity_csv: "/usage/me/activity.csv",
+	usage_me_activity_row: "/usage/me/activity/{id}",
+	usage_money: "/usage/money",
+	usage_views: "/usage/views",
+	usage_view: "/usage/views/{id}",
+	limits: "/limits",
+	limits_me: "/limits/me",
+
+	// Knowledge sources (SharePoint / Google Drive)
+	sources: "/knowledge-sources",
+	source: "/knowledge-sources/{id}",
+	source_items: "/knowledge-sources/{id}/items",
+	source_sync: "/knowledge-sources/{id}/sync",
+	source_stop: "/knowledge-sources/{id}/stop",
+	source_recover: "/knowledge-sources/{id}/recover",
+
+	// Connections, providers & Slack status
+	providers: "/providers",
+	connections_registry: "/connections/registry",
+	connections_inventory: "/mcp/connections/inventory",
+	connections: "/mcp/connections",
+	connection: "/mcp/connections/{id}",
+	connection_enabled: "/mcp/connections/{id}/enabled",
+	connection_default: "/mcp/connections/{id}/default",
+	connection_probe: "/mcp/connections/{id}/probe",
+	slack_integration: "/integrations/slack",
+
+	// Models catalogue, policy & budget requests
+	models_catalogue: "/model-settings/catalogue",
+	models_policy: "/model-settings/policy",
+	models_zdr_preview: "/model-settings/policy/zdr-preview",
+	models_own_key_gaps: "/model-settings/own-key-gaps",
+	models_logos: "/model-settings/logos",
+	models_notice: "/model-settings/notice",
+	models_changes: "/model-settings/changes",
+	models_requests: "/model-settings/requests",
+	models_budget_requests: "/model-settings/budget-requests",
+
+	// Design profile & brand logo
+	design_profile: "/design-profile",
+	design_profile_logo: "/design-profile/logo",
+
+	// Secrets metadata (read-only)
+	org_secrets: "/org-secrets",
+	org_secrets_mine: "/org-secrets/mine",
+
+	// API Keys (read-only; mutations require an interactive session)
 	api_keys: "/api-keys",
-	api_key: "/api-keys/{id}",
 	api_key_policy: "/api-keys/policy",
+
 	// Audit
 	audit_log: "/organizations/{orgId}/audit-log",
+
 	// Feedback
 	feedback: "/feedback",
-	// Account
+
+	// Account & agreements
 	account_user: "/account/user/{id}",
-	account_delete: "/account/me",
-	account_users: "/account/user/list",
-	// User agreements
 	user_agreements: "/userAgreement/userAgreements",
 	user_agreement: "/userAgreement/userAgreement",
-	// Legal docs (anonymous)
-	legal_doc_version: "/userAgreement/legalDocumentVersion",
-	legal_doc_version_id: "/userAgreement/legalDocumentVersion/{id}",
-	// Feature flags (SystemAdmin)
-	feature_flags: "/globalFeatureFlags",
-	feature_flag: "/globalFeatureFlags/{key}",
-	// Auth
-	auth_validate: "/auth/validate-token",
-	// Health (outside /api/v1 prefix — handled specially by buildUrl)
+
+	// Health
 	health: "/health",
 };
 
@@ -142,8 +241,6 @@ export const DEFAULT_PAGE_SIZE = 25;
 
 /**
  * Build a full URL from an endpoint key and template variables.
- *
- * Example: buildUrl("project", { id: "abc" }) → "https://platform.elnora.ai/api/v1/projects/abc"
  */
 export function buildUrl(endpointKey: string, params?: Record<string, string>, baseUrl?: string): string {
 	const path = ENDPOINTS[endpointKey];

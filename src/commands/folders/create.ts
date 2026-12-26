@@ -18,10 +18,10 @@ type Input = z.infer<typeof inputSchema>;
 export const foldersCreate: ElnoraCommand<Input> = {
 	name: "folders.create",
 	group: "folders",
-	description:
-		"Create a Knowledge Base folder. (The legacy project-scoped path via `project` is deprecated and no longer supported.)",
+	description: "Create a Knowledge Base folder inside a parent folder (--parent-id required for KB folders).",
 	inputSchema,
 	outputSchema: z.any(),
+	annotations: { mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {
 		if (input.project) {

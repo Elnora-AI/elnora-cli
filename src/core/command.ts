@@ -20,6 +20,9 @@ export interface CommandContext {
 	/** API key authenticated for this MCP request, if available. */
 	mcpApiKey?: string;
 
+	/** Optional abort signal cancelled when an HTTP MCP client disconnects. */
+	signal?: AbortSignal;
+
 	/** Active profile name */
 	profileName: string;
 

@@ -179,6 +179,13 @@ describe("Credential scrubbing", () => {
 		expect(scrub(`peptide: ${protein}`)).toBe(`peptide: ${protein}`);
 	});
 
+	test("does not scrub long scientific kebab/snake-case filenames", () => {
+		const fname = "2026-12-25_rna-seq-differential-expression-cohort-01.fastq.gz";
+		expect(scrub(`Uploaded ${fname}`)).toBe(`Uploaded ${fname}`);
+		const snake = "patient_001_ngs_paired_end_trimmed_reads_lane_2";
+		expect(scrub(`Sample ${snake}`)).toBe(`Sample ${snake}`);
+	});
+
 	test("scrubs key=value patterns", () => {
 		const input = 'api_key = "elnora_live_secret123456"';
 		expect(scrub(input)).toBe("[REDACTED]");
@@ -201,6 +208,20 @@ describe("Credential scrubbing", () => {
 		expect((result.nested as Record<string, string>).token).toBe("[REDACTED]");
 		expect((result.list as string[])[0]).toBe("safe");
 		expect((result.list as string[])[1]).toBe("[REDACTED]");
+	});
+
+	test("scrubData preserves 64-hex SHA-256 digests and base64 binary payloads while still scrubbing secrets", () => {
+		const digest = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9";
+		const b64 = Buffer.from(Array.from({ length: 120 }, (_, i) => (i * 37 + 13) & 0xff)).toString("base64");
+		const scrubbed = scrubData({
+			sha256: digest,
+			encoding: "base64",
+			content: b64,
+			leaked: "elnora_live_orgA_abcdefgh12345678",
+		}) as Record<string, unknown>;
+		expect(scrubbed.sha256).toBe(digest);
+		expect(scrubbed.content).toBe(b64);
+		expect(scrubbed.leaked).toBe("[REDACTED]");
 	});
 
 	test("scrubData handles primitives", () => {

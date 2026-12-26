@@ -266,7 +266,7 @@ describe("account.deleteLegalDoc", () => {
 // ---------------------------------------------------------------------------
 
 describe("registerAccountCommands", () => {
-	test("returns 9 commands", () => {
-		expect(registerAccountCommands()).toHaveLength(9);
+	test("returns 4 API-callable commands (excludes admin-only and interactive-only routes)", () => {
+		expect(registerAccountCommands()).toHaveLength(4);
 	});
 });

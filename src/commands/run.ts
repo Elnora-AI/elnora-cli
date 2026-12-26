@@ -629,9 +629,11 @@ export async function downloadTaskOutputs(
 		? [...taskDetail.fileReferences]
 		: [];
 	// A file that the agent saved to the workspace is not in the task's own file list, only in its replies' sources.
-	const sources = (opts?.replies ?? []).flatMap(
-		(reply) => (metadataOf(reply).sources ?? []) as Record<string, unknown>[],
-	);
+	// A reply lists the files that it read first, and then those that it saved, the oldest first.
+	const sources = (opts?.replies ?? []).flatMap((reply) => {
+		const { sources: listed } = metadataOf(reply);
+		return Array.isArray(listed) ? ([...listed].reverse() as Record<string, unknown>[]) : [];
+	});
 	// A later reply that only read the file does not mark it.
 	const createdIds = new Set(sources.filter((source) => source?.created === true).map(({ fileId }) => String(fileId)));
 	const checkedIds = new Set(seenIds);

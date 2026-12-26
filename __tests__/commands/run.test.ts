@@ -519,7 +519,7 @@ describe("elnora run", () => {
 	});
 
 	test("Ctrl+C after the reply does not say that a task may run, and the trace has the files that were saved", async () => {
-		const sources = ["f1", "f2"].map((fileId) => ({ title: `${fileId}.txt`, fileId, created: true }));
+		const sources = ["f2", "f1"].map((fileId) => ({ title: `${fileId}.txt`, fileId, created: true }));
 		const { state, route } = interrupt("SIGINT", {});
 		fakePlatform({
 			[MESSAGES]: saved("Done.", { status: "completed", sources }),
@@ -634,8 +634,8 @@ describe("elnora run", () => {
 			});
 			const { out, exitCode } = await run(["--json", "--download-outputs", outDir]);
 			expect(JSON.parse(out).downloadedOutputs).toMatchObject([
-				{ fileId: "f1", fileName: "answer.txt" },
 				{ fileId: "f2", fileName: "table.csv" },
+				{ fileId: "f1", fileName: "answer.txt" },
 			]);
 			expect(readFileSync(join(outDir, "answer.txt"), "utf8")).toBe("42");
 			expect(exitCode).toBe(0);
@@ -675,6 +675,20 @@ describe("elnora run", () => {
 			const { exitCode } = await run(["--json", "--download-outputs", outDir]);
 			expect(readdirSync(outDir).sort()).toEqual(["plan.csv", "report.md"]);
 			expect(exitCode).toBe(0);
+		});
+
+		test("of two files that one reply saved under the same name, the last one keeps the name", async () => {
+			const sources = ["f1", "f2"].map((fileId) => ({ title: "results.csv", fileId, created: true }));
+			fakePlatform({
+				...base,
+				[MESSAGES]: saved("Done.", { status: "completed", sources }),
+				[TASK]: { fileReferences: [] },
+				"GET /files/f1/download": () => new Response("draft"),
+				"GET /files/f2/download": () => new Response("final"),
+			});
+			await run(["--json", "--download-outputs", outDir]);
+			expect(readFileSync(join(outDir, "results.csv"), "utf8")).toBe("final");
+			expect(readFileSync(join(outDir, "results-2.csv"), "utf8")).toBe("draft");
 		});
 
 		test("a file that was saved again under the same name keeps the name, and the older one gets a number", async () => {

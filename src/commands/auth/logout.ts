@@ -15,6 +15,7 @@ export const authLogout: ElnoraCommand<Input> = {
 	group: "auth",
 	description: "Remove saved credentials",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { destructiveHint: true, exposeInMcp: false },
 
 	async execute(input, _ctx) {

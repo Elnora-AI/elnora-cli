@@ -15,6 +15,7 @@ export const filesCreateVersion: ElnoraCommand<Input> = {
 	description: "Create a new version of a file",
 	stdinField: "content",
 	inputSchema,
+	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		const body: Record<string, unknown> = {};

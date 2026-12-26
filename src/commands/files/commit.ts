@@ -13,6 +13,7 @@ export const filesCommit: ElnoraCommand<Input> = {
 	group: "files",
 	description: "Commit a file's working copy",
 	inputSchema,
+	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		return ctx.client.post("file_commit", undefined, {

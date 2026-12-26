@@ -12,6 +12,7 @@ export const authStatus: ElnoraCommand<Input> = {
 	group: "auth",
 	description: "Verify API key and show connection info",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, exposeInMcp: false },
 
 	async execute(_input, ctx) {

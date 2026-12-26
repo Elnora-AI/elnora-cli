@@ -15,6 +15,7 @@ export const libraryFiles: ElnoraCommand<Input> = {
 	group: "library",
 	description: "List files in the organization library",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

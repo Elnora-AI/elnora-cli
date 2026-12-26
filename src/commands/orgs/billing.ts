@@ -13,6 +13,7 @@ export const orgsBilling: ElnoraCommand<Input> = {
 	group: "orgs",
 	description: "Get billing status for an organization",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

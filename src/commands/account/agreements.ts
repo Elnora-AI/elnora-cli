@@ -11,6 +11,7 @@ export const accountAgreements: ElnoraCommand<Input> = {
 	group: "account",
 	description: "List user agreements",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(_input, ctx) {

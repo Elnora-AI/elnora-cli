@@ -18,6 +18,7 @@ export const foldersMove: ElnoraCommand<Input> = {
 	group: "folders",
 	description: "Move a folder to a new parent (or to root)",
 	inputSchema,
+	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		const isRoot = input.parentId === "root";

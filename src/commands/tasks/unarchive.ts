@@ -13,6 +13,7 @@ export const tasksUnarchive: ElnoraCommand<Input> = {
 	group: "tasks",
 	description: "Unarchive a task so it reappears in the default task list",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { idempotentHint: true },
 
 	async execute(input, ctx) {

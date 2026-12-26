@@ -12,6 +12,7 @@ export const authProfiles: ElnoraCommand<Input> = {
 	group: "auth",
 	description: "List all configured profiles",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true, exposeInMcp: false },
 
 	async execute(_input, _ctx) {

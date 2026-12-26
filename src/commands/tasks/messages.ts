@@ -15,6 +15,7 @@ export const tasksMessages: ElnoraCommand<Input> = {
 	group: "tasks",
 	description: "List messages for a task",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

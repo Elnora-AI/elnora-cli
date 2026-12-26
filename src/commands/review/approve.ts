@@ -13,6 +13,7 @@ export const reviewApprove: ElnoraCommand<Input> = {
 	group: "review",
 	description: "Approve a Knowledge Base review item, applying its proposed change",
 	inputSchema,
+	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		return ctx.client.post("kb_review_approve", {}, { pathParams: { id: input.itemId } });

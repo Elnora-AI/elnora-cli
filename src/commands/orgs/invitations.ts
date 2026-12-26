@@ -13,6 +13,7 @@ export const orgsInvitations: ElnoraCommand<Input> = {
 	group: "orgs",
 	description: "List pending invitations for an organization",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

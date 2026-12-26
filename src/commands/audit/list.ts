@@ -17,6 +17,7 @@ export const auditList: ElnoraCommand<Input> = {
 	group: "audit",
 	description: "List audit log entries for an organization",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

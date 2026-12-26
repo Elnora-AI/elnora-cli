@@ -13,6 +13,7 @@ export const foldersShares: ElnoraCommand<Input> = {
 	group: "folders",
 	description: "List the current shares on a folder",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

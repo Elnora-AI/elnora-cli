@@ -14,6 +14,7 @@ export const filesUnshare: ElnoraCommand<Input> = {
 	group: "files",
 	description: "Revoke a file share by its ACE id",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { destructiveHint: true, idempotentHint: true },
 
 	async execute(input, ctx) {

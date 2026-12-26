@@ -13,6 +13,7 @@ export const libraryFolders: ElnoraCommand<Input> = {
 	group: "library",
 	description: "List folders in the organization library",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

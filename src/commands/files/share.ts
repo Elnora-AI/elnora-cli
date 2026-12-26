@@ -17,6 +17,7 @@ export const filesShare: ElnoraCommand<Input> = {
 	group: "files",
 	description: "Share a file with a user or the whole organization (default role: editor)",
 	inputSchema,
+	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		// Exactly one principal: a specific user OR the whole org (teams are not available yet).

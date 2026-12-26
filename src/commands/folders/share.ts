@@ -17,6 +17,7 @@ export const foldersShare: ElnoraCommand<Input> = {
 	group: "folders",
 	description: "Share a folder with a user or the whole organization (default role: editor)",
 	inputSchema,
+	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		// Exactly one principal: a specific user OR the whole org (teams are not available yet).

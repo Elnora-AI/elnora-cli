@@ -13,6 +13,7 @@ export const foldersGet: ElnoraCommand<Input> = {
 	group: "folders",
 	description: "Get a Knowledge Base folder's details and breadcrumb path",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(input, ctx) {

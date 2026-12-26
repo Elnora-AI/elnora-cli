@@ -15,6 +15,7 @@ export const foldersRename: ElnoraCommand<Input> = {
 	group: "folders",
 	description: "Rename a folder",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { idempotentHint: true },
 
 	async execute(input, ctx) {

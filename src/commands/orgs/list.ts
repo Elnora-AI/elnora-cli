@@ -11,6 +11,7 @@ export const orgsList: ElnoraCommand<Input> = {
 	group: "orgs",
 	description: "List all organizations the current user belongs to",
 	inputSchema,
+	outputSchema: z.any(),
 	annotations: { readOnlyHint: true },
 
 	async execute(_input, ctx) {

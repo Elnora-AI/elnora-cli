@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
-import { extractExtension, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
+import { contentTypeFor, extensionOf, isHazardFilename } from "../../lib/formats.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
 import type { OutputFormat } from "../../lib/output.js";
 import { confirmUpload, sendUpload } from "../_shared/upload.js";
@@ -34,7 +34,7 @@ export const filesUpload: ElnoraCommand<Input> = {
 		const fileName = input.fileName ?? basename(input.filePath);
 		if (isHazardFilename(fileName)) {
 			throw new ValidationError(
-				`File extension '${extractExtension(fileName)}' is blocked by the platform hazard policy.`,
+				`File extension '${extensionOf(fileName)}' is blocked by the platform hazard policy.`,
 				"Archive or convert the file to a safe format before uploading.",
 			);
 		}
@@ -43,7 +43,7 @@ export const filesUpload: ElnoraCommand<Input> = {
 			emptyMessage: "Cannot upload an empty 0-byte file.",
 			tooLargeMessage: (size) => `File exceeds 100 MB upload limit (${size} bytes).`,
 		});
-		const contentType = input.contentType ?? guessMimeType(fileName);
+		const contentType = input.contentType ?? contentTypeFor(fileName);
 
 		const { fileId, versionId } = await sendUpload(ctx.client, {
 			fileName,

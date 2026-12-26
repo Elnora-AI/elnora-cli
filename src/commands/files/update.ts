@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
-import { extractExtension, isHazardFilename } from "../../lib/formats.generated.js";
+import { extensionOf, isHazardFilename } from "../../lib/formats.js";
 import type { OutputFormat } from "../../lib/output.js";
 import { parseTags } from "../_shared/lists.js";
 
@@ -28,7 +28,7 @@ export const filesUpdate: ElnoraCommand<Input> = {
 	async execute(input, ctx) {
 		const { fileId, ...fields } = input;
 		if (fields.name && isHazardFilename(fields.name)) {
-			throw new ValidationError(`File extension '${extractExtension(fields.name)}' is blocked by hazard policy.`);
+			throw new ValidationError(`File extension '${extensionOf(fields.name)}' is blocked by hazard policy.`);
 		}
 		const body: Record<string, unknown> = {};
 		if (fields.name !== undefined) body.name = fields.name;

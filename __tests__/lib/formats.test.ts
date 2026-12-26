@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { isBinaryFile } from "../../src/lib/formats.generated.js";
+import { isBinaryFile } from "../../src/lib/formats.js";
 
 interface BinaryCase {
 	name: string;

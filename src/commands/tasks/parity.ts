@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { guessMimeType } from "../../lib/formats.generated.js";
+import { contentTypeFor } from "../../lib/formats.js";
 import { formatJson } from "../../lib/output.js";
 
 const deleteAttachmentInput = z.object({
@@ -226,7 +226,7 @@ export const tasksRenderedUpload: ElnoraCommand<z.infer<typeof renderedUploadInp
 	rawFields: ["uploadUrl"],
 	annotations: { mcpScopes: ["tasks:write", "files:write"] },
 	async execute(input, ctx) {
-		const contentType = input.contentType ?? guessMimeType(input.fileName);
+		const contentType = input.contentType ?? contentTypeFor(input.fileName);
 		const body: Record<string, unknown> = { fileName: input.fileName, contentType };
 		if (input.sizeBytes !== undefined) body.sizeBytes = input.sizeBytes;
 		if (input.sourceFileId) body.sourceFileId = input.sourceFileId;

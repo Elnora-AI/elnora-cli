@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
-import { extractExtension, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
+import { contentTypeFor, extensionOf, isHazardFilename } from "../../lib/formats.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
 import type { OutputFormat } from "../../lib/output.js";
 import { confirmUpload, sendUpload } from "../_shared/upload.js";
@@ -50,7 +50,7 @@ export const filesUploadBatch: ElnoraCommand<Input> = {
 			operation: async (filePath) => {
 				const fileName = basename(filePath);
 				if (isHazardFilename(fileName)) {
-					throw new ValidationError(`Blocked hazard extension '${extractExtension(fileName)}'`);
+					throw new ValidationError(`Blocked hazard extension '${extensionOf(fileName)}'`);
 				}
 				const bytes = readBoundedFileSync(filePath, 104_857_600, {
 					emptyMessage: "File is empty (0 bytes)",
@@ -59,7 +59,7 @@ export const filesUploadBatch: ElnoraCommand<Input> = {
 				const { fileId, versionId } = await sendUpload(ctx.client, {
 					fileName,
 					bytes,
-					contentType: guessMimeType(fileName),
+					contentType: contentTypeFor(fileName),
 					folderId: input.folderId,
 					taskId: input.taskId,
 				});

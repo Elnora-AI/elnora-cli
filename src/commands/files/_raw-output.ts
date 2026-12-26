@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { CommandContext } from "../../core/command.js";
 import type { BinaryResponse } from "../../lib/client.js";
 import { ElnoraError, ValidationError } from "../../lib/errors.js";
-import { isBinaryFilename } from "../../lib/formats.generated.js";
+import { isBinaryFile } from "../../lib/formats.js";
 import { isTTY, stripControlChars } from "../../lib/tty.js";
 
 const MAX_INLINE_MCP_BYTES = 2 * 1024 * 1024;
@@ -34,7 +34,7 @@ function isTextFile({ bytes, contentType }: FileBytes, fileName: string | undefi
 		contentType.includes("json") ||
 		contentType.includes("xml") ||
 		contentType.includes("yaml") ||
-		!isBinaryFilename(fileName, contentType)
+		!isBinaryFile(fileName, contentType)
 	);
 }
 

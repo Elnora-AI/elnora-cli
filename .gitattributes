@@ -17,6 +17,9 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 
+# Data from the platform's format catalog, hidden in reviews
+src/lib/formats.generated.ts linguist-generated
+
 # Binary files
 *.png binary
 *.ico binary

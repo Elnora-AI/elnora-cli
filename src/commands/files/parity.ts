@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
-import { extractExtension, FORMAT_COUNT, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
+import { contentTypeFor, extensionOf, FORMAT_CATALOG_COUNT, isHazardFilename } from "../../lib/formats.js";
 import { formatJson } from "../../lib/output.js";
 import { confirmUpload, sendUpload } from "../_shared/upload.js";
 
@@ -13,12 +13,12 @@ const formatsInput = z.object({
 export const filesFormats: ElnoraCommand<z.infer<typeof formatsInput>> = {
 	name: "files.formats",
 	group: "files",
-	description: `List supported file format catalog (${FORMAT_COUNT} formats, compounds, hazard denylist, default-accept opaque binary policy)`,
+	description: `List supported file format catalog (${FORMAT_CATALOG_COUNT} formats, compounds, hazard denylist, default-accept opaque binary policy)`,
 	inputSchema: formatsInput,
 	annotations: { readOnlyHint: true, idempotentHint: true, mcpScopes: [] },
 	async execute(input, ctx) {
 		if (input.live) return ctx.client.get("formats");
-		return { catalogCount: FORMAT_COUNT, defaultPolicy: "accept-opaque-binary" };
+		return { catalogCount: FORMAT_CATALOG_COUNT, defaultPolicy: "accept-opaque-binary" };
 	},
 	formatOutput: formatJson,
 };
@@ -55,11 +55,11 @@ export const filesUploadContent: ElnoraCommand<z.infer<typeof uploadContentInput
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		if (isHazardFilename(input.fileName)) {
-			throw new ValidationError(`File extension '${extractExtension(input.fileName)}' is blocked by hazard policy.`);
+			throw new ValidationError(`File extension '${extensionOf(input.fileName)}' is blocked by hazard policy.`);
 		}
 		const bytes = input.encoding === "base64" ? decodeBase64(input.content) : Buffer.from(input.content, "utf8");
 		if (bytes.byteLength === 0) throw new ValidationError("Content cannot be empty.");
-		const mime = input.contentType ?? guessMimeType(input.fileName);
+		const mime = input.contentType ?? contentTypeFor(input.fileName);
 		const { fileId, versionId } = await sendUpload(ctx.client, {
 			fileName: input.fileName,
 			bytes,

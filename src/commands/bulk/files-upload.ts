@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
-import { contentTypeFor, extensionOf, isRejectedFormat, MAX_UPLOAD_BYTES } from "../../lib/formats.generated.js";
+import { contentTypeFor, extensionOf, isRejectedFormat, MAX_UPLOAD_BYTES } from "../../lib/formats.js";
 import { readBoundedFileSync } from "../../lib/fs-safe.js";
 import { confirmUpload, sendUpload } from "../_shared/upload.js";
 import { collectFilesFromDir, type SkipReason } from "../run.js";

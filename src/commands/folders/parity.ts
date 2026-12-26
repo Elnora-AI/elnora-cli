@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
-import { extractExtension, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
+import { contentTypeFor, extensionOf, isHazardFilename } from "../../lib/formats.js";
 import { formatJson } from "../../lib/output.js";
 
 const folderOnlyInput = z.object({ folderId: z.string().uuid().describe("Folder UUID") });
@@ -246,9 +246,9 @@ export const foldersUpload: ElnoraCommand<z.infer<typeof folderUploadInitInput>>
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
 		if (isHazardFilename(input.fileName)) {
-			throw new ValidationError(`Blocked hazard extension '${extractExtension(input.fileName)}'.`);
+			throw new ValidationError(`Blocked hazard extension '${extensionOf(input.fileName)}'.`);
 		}
-		const contentType = input.contentType ?? guessMimeType(input.fileName);
+		const contentType = input.contentType ?? contentTypeFor(input.fileName);
 		const started = await ctx.client.post<object>(
 			"folder_upload",
 			{
@@ -305,7 +305,7 @@ export const foldersUploadBatch: ElnoraCommand<z.infer<typeof folderUploadBatchI
 			return {
 				fileName,
 				fileSizeBytes: Number(it.fileSizeBytes),
-				contentType: typeof it.contentType === "string" ? it.contentType : guessMimeType(fileName),
+				contentType: typeof it.contentType === "string" ? it.contentType : contentTypeFor(fileName),
 				...(it.taskId ? { taskId: it.taskId } : {}),
 			};
 		});

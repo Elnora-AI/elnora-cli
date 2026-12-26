@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
 import { ValidationError } from "../../lib/errors.js";
-import { extractExtension, guessMimeType, isHazardFilename } from "../../lib/formats.generated.js";
+import { contentTypeFor, extensionOf, isHazardFilename } from "../../lib/formats.js";
 import type { OutputFormat } from "../../lib/output.js";
 import { parseTags } from "../_shared/lists.js";
 
@@ -35,13 +35,13 @@ export const filesCreate: ElnoraCommand<Input> = {
 	async execute(input, ctx) {
 		if (isHazardFilename(input.name)) {
 			throw new ValidationError(
-				`File extension '${extractExtension(input.name)}' is blocked by the platform hazard policy.`,
+				`File extension '${extensionOf(input.name)}' is blocked by the platform hazard policy.`,
 			);
 		}
 		const body: Record<string, unknown> = {
 			name: input.name,
 			fileType: input.type,
-			contentType: input.contentType ?? guessMimeType(input.name),
+			contentType: input.contentType ?? contentTypeFor(input.name),
 		};
 		if (input.folder) body.folderId = input.folder;
 		if (input.description !== undefined) body.description = input.description;

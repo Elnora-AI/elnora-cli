@@ -24,7 +24,7 @@ import {
 	scrubData,
 	ValidationError,
 } from "../lib/errors.js";
-import { extractExtension, guessMimeType, isHazardFilename } from "../lib/formats.generated.js";
+import { contentTypeFor, extensionOf, isHazardFilename } from "../lib/formats.js";
 import {
 	assertNoSymlinkSegments,
 	isErrnoCode,
@@ -738,7 +738,7 @@ export async function uploadLocalFile(
 		throw new ValidationError(`Refusing to upload sensitive credential/config file '${fileName}'.`);
 	}
 	if (isHazardFilename(fileName)) {
-		throw new ValidationError(`File '${fileName}' has blocked hazard extension '${extractExtension(fileName)}'.`);
+		throw new ValidationError(`File '${fileName}' has blocked hazard extension '${extensionOf(fileName)}'.`);
 	}
 	const bytes = readBoundedFileSync(safePath, MAX_UPLOAD_BYTES, {
 		rejectSymlinks: true,
@@ -750,7 +750,7 @@ export async function uploadLocalFile(
 	const { fileId, versionId } = await sendUpload(client, {
 		fileName: opts.uploadName ?? fileName,
 		bytes,
-		contentType: guessMimeType(fileName),
+		contentType: contentTypeFor(fileName),
 		folderId: opts.folderId,
 	});
 	await client.post("file_upload_confirm", undefined, {

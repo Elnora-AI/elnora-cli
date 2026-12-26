@@ -1,20 +1,21 @@
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { scrub } from "../../lib/errors.js";
+import { ElnoraError, sanitizeErrorMessage } from "../../lib/errors.js";
 import type { OutputFormat } from "../../lib/output.js";
-import { pollForResponse } from "../../lib/poll.js";
+import { pollForResponse, timeoutError } from "../../lib/poll.js";
 import { resolveApiKey } from "../../lib/profiles.js";
 import { outcomeOf, reportOutcome } from "../../lib/run-outcome.js";
 import { collectStreamResponse } from "../../lib/stream.js";
 import { streamReply } from "../../lib/stream-reply.js";
-import { stripControlChars } from "../../lib/tty.js";
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { parseFileRefs } from "../_shared/lists.js";
 
 const inputSchema = z.object({
 	taskId: z.string().uuid().describe("Task ID"),
 	message: z.string().min(1).max(100_000).describe("Message content"),
-	fileRefs: z.string().optional().describe("Comma-separated file reference UUIDs"),
+	fileRefs: z
+		.union([z.string(), z.array(z.string().uuid()).max(50)])
+		.optional()
+		.describe("Comma-separated file reference UUIDs (or UUID array in MCP)"),
 	wait: z.boolean().default(false).describe("Wait for agent response (polling)"),
 	stream: z.boolean().default(false).describe("Stream agent response in real-time (SSE)"),
 	timeout: z
@@ -39,13 +40,7 @@ export const tasksSend: ElnoraCommand<Input> = {
 	annotations: { mcpScopes: ["messages:write"] },
 
 	async execute(input, ctx) {
-		let referencedFileIds: string[] | undefined;
-		if (input.fileRefs) {
-			referencedFileIds = input.fileRefs
-				.split(",")
-				.map((s) => s.trim())
-				.filter((s) => UUID_RE.test(s));
-		}
+		const referencedFileIds = parseFileRefs(input.fileRefs);
 
 		const result = await ctx.client.post(
 			"task_messages",
@@ -60,14 +55,13 @@ export const tasksSend: ElnoraCommand<Input> = {
 			((result as Record<string, unknown>)?.sequence as number) ??
 			((result as Record<string, unknown>)?.sequenceNumber as number) ??
 			0;
-		const timeoutMs = input.timeout * 1000;
+		const timeoutMs = (input.timeout ?? 1800) * 1000;
 
 		if (!input.wait && !input.stream) {
 			return result;
 		}
 
 		const deadline = Date.now() + timeoutMs;
-
 		if (ctx.mode === "mcp") {
 			if (input.stream && ctx.mcpApiKey) {
 				try {
@@ -81,11 +75,13 @@ export const tasksSend: ElnoraCommand<Input> = {
 					}
 				} catch (err) {
 					if (ctx.signal?.aborted) throw err;
-					const reason = stripControlChars(scrub(err instanceof Error ? err.message : String(err)));
-					process.stderr.write(`Stream failed (${reason}), polling fallback.\n`);
+					if (err instanceof ElnoraError && err.code === "RESPONSE_TIMEOUT")
+						throw timeoutError(input.taskId, timeoutMs);
+					process.stderr.write(`Stream failed (${sanitizeErrorMessage(err)}), polling fallback.\n`);
 				}
 			}
-			const remainingMs = Math.max(10_000, deadline - Date.now());
+			const remainingMs = deadline - Date.now();
+			if (remainingMs <= 0) throw timeoutError(input.taskId, timeoutMs);
 			return pollForResponse(ctx.client, input.taskId, sequence, { timeoutMs: remainingMs, signal: ctx.signal });
 		}
 
@@ -96,12 +92,13 @@ export const tasksSend: ElnoraCommand<Input> = {
 				apiKey: resolveApiKey(ctx.profileName),
 				timeoutMs,
 				quiet: ctx.output.quiet,
+				signal: ctx.signal,
 			});
 			reportOutcome(outcome);
 			return { sent: true, taskId: input.taskId, streamed: true };
 		}
 
-		const reply = await pollForResponse(ctx.client, input.taskId, sequence, { timeoutMs });
+		const reply = await pollForResponse(ctx.client, input.taskId, sequence, { timeoutMs, signal: ctx.signal });
 		reportOutcome(outcomeOf(reply, input.taskId));
 		return reply;
 	},

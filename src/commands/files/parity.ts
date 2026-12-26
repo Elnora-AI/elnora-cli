@@ -131,7 +131,9 @@ export const filesRestoreVersion: ElnoraCommand<z.infer<typeof restoreVersionInp
 const editInput = z.object({
 	fileId: z.string().uuid().describe("File UUID"),
 	baseVersionId: z.string().uuid().describe("Base version UUID the edits target"),
-	opsJson: z.string().min(2).describe("JSON array of edit ops (text.replace or office.text)"),
+	ops: z
+		.union([z.string().min(2), z.array(z.record(z.string(), z.unknown())).max(1000)])
+		.describe("Edit operations (JSON array string in CLI or array of text.replace/office.text ops in MCP)"),
 	encoding: z.string().max(32).optional().describe("Text encoding (default utf-8)"),
 	bom: z.boolean().optional().describe("Whether base starts with BOM"),
 	sessionId: z.string().max(128).optional().describe("Optional edit session ID"),
@@ -141,18 +143,20 @@ export const filesEdit: ElnoraCommand<z.infer<typeof editInput>> = {
 	name: "files.edit",
 	group: "files",
 	description: "Apply structured text.replace or office.text edit operations to a file version",
-	stdinField: "opsJson",
+	stdinField: "ops",
 	inputSchema: editInput,
 	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
-		let ops: unknown;
-		try {
-			ops = JSON.parse(input.opsJson);
-		} catch {
-			throw new ValidationError("opsJson must be valid JSON array of edit operations.");
+		let ops: unknown = input.ops;
+		if (typeof ops === "string") {
+			try {
+				ops = JSON.parse(ops);
+			} catch {
+				throw new ValidationError("ops must be a valid JSON array of edit operations.");
+			}
 		}
-		if (!Array.isArray(ops)) throw new ValidationError("opsJson must parse to a JSON array.");
+		if (!Array.isArray(ops)) throw new ValidationError("ops must be a JSON array of edit operations.");
 		return ctx.client.post(
 			"file_edits",
 			{

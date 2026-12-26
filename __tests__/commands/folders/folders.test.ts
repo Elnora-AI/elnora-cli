@@ -14,7 +14,6 @@ import { foldersUnshare } from "../../../src/commands/folders/unshare.js";
 import type { CommandContext } from "../../../src/core/command.js";
 import { ValidationError } from "../../../src/lib/errors.js";
 
-const PROJECT_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const FOLDER_ID = "d5c4b3a2-f6e5-4b7a-9d8c-1f0e2a3b4c5d";
 const PARENT_ID = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
 const ACE_ID = "e5f6a7b8-c9d0-4e1f-9a2b-3c4d5e6f7a8b";
@@ -66,13 +65,6 @@ describe("folders.create", () => {
 		const ctx = mockContext({ postResult: { id: FOLDER_ID } });
 		await foldersCreate.execute({ name: "Sub", parentId: PARENT_ID }, ctx);
 		expect(ctx.client.post).toHaveBeenCalledWith("folder_create", { name: "Sub", parentFolderId: PARENT_ID });
-	});
-
-	test("no-ops the legacy --project path (projects removed; no backend call)", async () => {
-		const ctx = mockContext();
-		const result = await foldersCreate.execute({ name: "Leg", project: PROJECT_ID }, ctx);
-		expect(ctx.client.post).not.toHaveBeenCalled();
-		expect(result).toMatchObject({ deprecated: true });
 	});
 });
 

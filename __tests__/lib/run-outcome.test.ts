@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { exitCodeOf, outcomeOf } from "../../src/lib/run-outcome.js";
+import { exitCodeOf, outcomeOf, withTaskStatus } from "../../src/lib/run-outcome.js";
 
 const TASK_ID = "550e8400-e29b-41d4-a716-446655440000";
 
@@ -42,6 +42,7 @@ const rows: Row[] = [
 		"The run is paused. Continue it in the web app.",
 	],
 	["a cancelled status", { status: "cancelled" }, "cancelled", 1],
+	["the other spelling of cancelled", { status: "canceled" }, "cancelled", 1],
 	["a stopped run", { status: "completed", partial: true, stop_reason: "cancelled" }, "cancelled", 1],
 	["an error", { status: "error" }, "failed", 1],
 	["a failure", { status: "failed" }, "failed", 1],
@@ -75,6 +76,15 @@ describe("maps each saved status to an outcome and exit code", () => {
 		expect(outcomeOf({ content: "text", status: "error" }, TASK_ID).status).toBe("failed");
 		expect(outcomeOf({ content: "text", metadata: "not json" }, TASK_ID).status).toBe("completed");
 		expect(outcomeOf({ content: "text", metadata: null }, TASK_ID).status).toBe("completed");
+	});
+
+	test("a task that is marked as failed is not a finished answer", () => {
+		const ended = (task: Record<string, unknown> | null, metadata = {}) =>
+			withTaskStatus(outcomeOf({ content: "Done", metadata }, TASK_ID), task).status;
+		expect(ended({ status: "failed" })).toBe("failed");
+		expect(ended({ status: "active" })).toBe("completed");
+		expect(ended(null)).toBe("completed");
+		expect(ended({ status: "failed" }, { status: "awaiting_input" })).toBe("needs_input");
 	});
 
 	test("keeps the stop reason, the partial flag and the number of helpers", () => {

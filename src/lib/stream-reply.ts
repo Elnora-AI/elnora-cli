@@ -7,7 +7,7 @@
 
 import type { ElnoraApiClient } from "./client.js";
 import { ElnoraError } from "./errors.js";
-import { pollForResponse } from "./poll.js";
+import { pollForResponse, timeoutError } from "./poll.js";
 import { awaitsHelpers, outcomeOf, type RunOutcome } from "./run-outcome.js";
 import { outcomeOfEvent, type StreamEvent, streamTask } from "./stream.js";
 import { StreamRenderer } from "./stream-renderer.js";
@@ -22,27 +22,23 @@ export interface StreamReplyOptions {
 	apiKey: string;
 	timeoutMs: number;
 	quiet?: boolean;
+	signal?: AbortSignal;
 }
 
 export async function streamReply(
 	client: ElnoraApiClient,
-	{ taskId, afterSequence, apiKey, timeoutMs, quiet }: StreamReplyOptions,
+	{ taskId, afterSequence, apiKey, timeoutMs, quiet, signal }: StreamReplyOptions,
 ): Promise<{ message: Record<string, unknown>; outcome: RunOutcome }> {
 	const start = Date.now();
 	const renderer = new StreamRenderer({ quiet });
 	try {
 		let last: StreamEvent | undefined;
-		for await (const event of streamTask(taskId, apiKey, { timeoutMs, apiBaseUrl: client.baseUrl })) {
+		for await (const event of streamTask(taskId, apiKey, { timeoutMs, apiBaseUrl: client.baseUrl, signal })) {
 			renderer.renderEvent(event);
 			last = event;
 		}
-		if (last?.type === "timeout") {
-			const secs = Math.round((Date.now() - start) / 1000);
-			throw new ElnoraError(`Timed out waiting for agent response (${secs}s)`, {
-				code: "RESPONSE_TIMEOUT",
-				suggestion: `The agent may still be processing. Check with: elnora tasks messages ${taskId}`,
-			});
-		}
+		if (signal?.aborted) throw new ElnoraError("Streaming aborted by caller", { code: "ABORTED" });
+		if (last?.type === "timeout") throw timeoutError(taskId, Date.now() - start);
 
 		const ended = outcomeOfEvent(last, taskId);
 		const remainingMs = timeoutMs - (Date.now() - start);
@@ -51,8 +47,8 @@ export async function streamReply(
 			try {
 				saved = await readSaved({ timeoutMs: remainingMs, firstReplyMs: SAVED_REPLY_WAIT_MS });
 			} catch (err) {
-				// Helpers that outlast the limit are a timeout. Any other error leaves what the stream told.
-				if (err instanceof ElnoraError && err.code === "RESPONSE_TIMEOUT") throw err;
+				// Helpers that outlast the limit are a timeout. A failed read leaves what the stream told.
+				if (err instanceof ElnoraError && (err.code === "RESPONSE_TIMEOUT" || err.code === "ABORTED")) throw err;
 			}
 		} else {
 			if (ended) {
@@ -60,7 +56,7 @@ export async function streamReply(
 			} else {
 				process.stderr.write("Live output stopped. Waiting for the saved reply.\n");
 			}
-			saved = await readSaved({ timeoutMs: Math.max(10_000, remainingMs) });
+			saved = await readSaved({ timeoutMs: remainingMs });
 		}
 
 		renderer.finish(typeof saved?.content === "string" ? saved.content : undefined);
@@ -71,6 +67,8 @@ export async function streamReply(
 	}
 
 	async function readSaved(options: { timeoutMs: number; firstReplyMs?: number }) {
-		return (await pollForResponse(client, taskId, afterSequence, options)) as Record<string, unknown> | undefined;
+		return (await pollForResponse(client, taskId, afterSequence, { ...options, signal })) as
+			| Record<string, unknown>
+			| undefined;
 	}
 }

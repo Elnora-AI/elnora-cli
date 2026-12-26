@@ -138,7 +138,7 @@ $CLI --compact files create-version <FILE_ID> --content - < protocol.md
 ### Edit Part of a File
 
 ```bash
-$CLI --compact files edit <FILE_ID> <BASE_VERSION_ID> --ops-json '[{"kind":"text.replace","from":0,"to":3,"expect":"abc","insert":"xyz"}]'
+$CLI --compact files edit <FILE_ID> <BASE_VERSION_ID> --ops '[{"kind":"text.replace","from":0,"to":3,"expect":"abc","insert":"xyz"}]'
 $CLI --compact files office-text <FILE_ID>              # editable text of a DOCX or PPTX
 ```
 
@@ -159,18 +159,20 @@ $CLI --compact files create --name "protocol.md" --type Document
 $CLI --compact files create --name "pcr.md" --type Protocol --folder <FOLDER_ID>
 ```
 
-Creates an empty file. To create a file with content, use `files upload` or `files upload-content`.
-
 | Flag | Required | Notes |
 |------|----------|-------|
 | `--name` | Yes | File name |
-| `--type` | Yes | `Document`, `Protocol` or `Upload` |
+| `--type` | No | `Document` (default), `Protocol` or `Upload` |
 | `--folder` | No | Folder UUID |
+| `--content` | No | Text of the file. `-` reads it from stdin. Without it the file is empty |
+| `--content-type` | No | MIME type (detected from the filename if omitted) |
+| `--description` | No | Description |
+| `--tags` | No | Comma-separated tags |
 
 ### Upload File
 
 ```bash
-$CLI --compact files upload --file-path /path/to/file.md --folder <FOLDER_ID>
+$CLI --compact files upload --file-path /path/to/file.md --folder-id <FOLDER_ID>
 $CLI --compact files upload --file-path /path/to/data.csv --file-name "renamed.csv" --content-type "text/csv"
 ```
 
@@ -181,8 +183,8 @@ Three-step process (handled automatically): presigned URL, upload, confirm. Retu
 | `--file-path` | Yes | Local file path (max 100 MB) |
 | `--file-name` | No | Override filename |
 | `--content-type` | No | MIME type (detected from the filename if omitted) |
-| `--folder` | No | Folder UUID |
-| `--task` | No | Task UUID to attach the file to |
+| `--folder-id` | No | Folder UUID |
+| `--task-id` | No | Task UUID to attach the file to |
 
 ### Upload Text Without a Local File
 
@@ -197,7 +199,7 @@ some-command | $CLI --compact files upload-content --file-name "log.txt" --conte
 
 ```bash
 $CLI --compact files upload-batch --file-paths "a.pdf,b.docx,c.txt"
-$CLI --compact files upload-batch --file-paths "file1.md,file2.md" --folder <FOLDER_ID>
+$CLI --compact files upload-batch --file-paths "file1.md,file2.md" --folder-id <FOLDER_ID>
 ```
 
 Uploads up to 50 files. Returns per-file success/failure results. If a file failed, the exit code is not 0: read the results and upload only the failed files again.
@@ -205,8 +207,8 @@ Uploads up to 50 files. Returns per-file success/failure results. If a file fail
 | Flag | Required | Notes |
 |------|----------|-------|
 | `--file-paths` | Yes | Comma-separated local file paths |
-| `--folder` | No | Folder UUID (applies to all files) |
-| `--task` | No | Task UUID to attach all files to |
+| `--folder-id` | No | Folder UUID (applies to all files) |
+| `--task-id` | No | Task UUID to attach all files to |
 | `--concurrency` | No | Uploads at the same time (1-10, default 5) |
 
 To upload a whole directory, use `bulk files-upload --dir` (see the `elnora-platform` skill).
@@ -233,7 +235,7 @@ $CLI --compact files update <FILE_ID> --name "new-name.md"
 $CLI --compact files update <FILE_ID> --folder <FOLDER_ID>
 ```
 
-Must provide at least one of `--name` or `--folder`.
+Must provide at least one of `--name`, `--description`, `--folder` or `--tags`. `--tags` replaces all tags.
 
 ### Archive / Restore File
 

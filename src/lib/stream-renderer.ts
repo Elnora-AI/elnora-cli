@@ -9,6 +9,7 @@
  */
 
 import pc from "picocolors";
+import { sanitizeErrorMessage } from "./errors.js";
 import type { StreamEvent } from "./stream.js";
 import { isColorEnabled, isTTY, stripControlChars } from "./tty.js";
 
@@ -81,7 +82,9 @@ export class StreamRenderer {
 
 			case "error":
 				this.stopSpinner();
-				process.stderr.write(`\n${this.useColor ? pc.red("Error:") : "Error:"} ${stripControlChars(event.content)}\n`);
+				process.stderr.write(
+					`\n${this.useColor ? pc.red("Error:") : "Error:"} ${sanitizeErrorMessage(event.content)}\n`,
+				);
 				break;
 
 			case "timeout":

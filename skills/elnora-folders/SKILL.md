@@ -125,7 +125,7 @@ $CLI --compact folders break-inheritance <FOLDER_ID> # stop inheriting access fr
 
 ### Upload into a Folder
 
-Use `files upload --file-path <PATH> --folder <FOLDER_ID>` (see the `elnora-files` skill). `folders upload` only starts an upload and returns an upload address.
+Use `files upload --file-path <PATH> --folder-id <FOLDER_ID>` (see the `elnora-files` skill). `folders upload` only starts an upload and returns an upload address.
 
 ## MCP Tool Names
 

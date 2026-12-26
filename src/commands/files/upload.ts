@@ -15,8 +15,8 @@ const inputSchema = z.object({
 		.max(100)
 		.optional()
 		.describe("MIME content type (auto-detected from 449-format catalog if omitted)"),
-	folder: z.string().uuid().optional().describe("Destination Knowledge Base folder UUID"),
-	task: z.string().uuid().optional().describe("Optional task UUID to attach this upload to"),
+	folderId: z.string().uuid().optional().describe("Destination Knowledge Base folder UUID"),
+	taskId: z.string().uuid().optional().describe("Optional task UUID to attach this upload to"),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -46,18 +46,18 @@ export const filesUpload: ElnoraCommand<Input> = {
 		const fileSize = fileBuffer.byteLength;
 		const contentType = input.contentType ?? guessMimeType(fileName);
 
-		const endpoint = input.folder ? "folder_upload" : "file_upload";
+		const endpoint = input.folderId ? "folder_upload" : "file_upload";
 		const initBody: Record<string, unknown> = {
 			fileName,
 			contentType,
 			fileSizeBytes: fileSize,
-			...(input.folder ? { folderId: input.folder } : {}),
-			...(input.task ? { taskId: input.task } : {}),
+			...(input.folderId ? { folderId: input.folderId } : {}),
+			...(input.taskId ? { taskId: input.taskId } : {}),
 		};
 		const uploadInfo = await ctx.client.post<Record<string, unknown>>(
 			endpoint,
 			initBody,
-			input.folder ? { pathParams: { id: input.folder } } : undefined,
+			input.folderId ? { pathParams: { id: input.folderId } } : undefined,
 		);
 		const presignedUrl = (uploadInfo.uploadUrl ?? uploadInfo.url) as string | undefined;
 		const fileId = (uploadInfo.fileId ?? uploadInfo.id) as string | undefined;

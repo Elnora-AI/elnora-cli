@@ -275,27 +275,40 @@ export const foldersUpload: ElnoraCommand<z.infer<typeof folderUploadInitInput>>
 	formatOutput: fmt,
 };
 
+const folderUploadBatchItemSchema = z.object({
+	fileName: z.string().min(1).max(255),
+	fileSizeBytes: z.number().int().min(1).max(104_857_600),
+	contentType: z.string().max(100).optional(),
+	taskId: z.string().uuid().optional(),
+});
+
 const folderUploadBatchInitInput = z.object({
 	folderId: z.string().uuid().describe("Folder UUID"),
-	itemsJson: z.string().min(2).describe("JSON array of {fileName, fileSizeBytes, contentType?, taskId?} items"),
+	items: z
+		.union([z.string().min(2), z.array(folderUploadBatchItemSchema).min(1).max(50)])
+		.describe(
+			"Upload items (JSON array string in CLI or array of {fileName, fileSizeBytes, contentType?, taskId?} in MCP)",
+		),
 });
 
 export const foldersUploadBatch: ElnoraCommand<z.infer<typeof folderUploadBatchInitInput>> = {
 	name: "folders.uploadBatch",
 	group: "folders",
 	description: "Batch-initiate presigned uploads directly into a Knowledge Base folder",
-	stdinField: "itemsJson",
+	stdinField: "items",
 	inputSchema: folderUploadBatchInitInput,
 	outputSchema: z.any(),
 	annotations: { mcpScopes: ["files:write"] },
 	async execute(input, ctx) {
-		let raw: unknown;
-		try {
-			raw = JSON.parse(input.itemsJson);
-		} catch {
-			throw new ValidationError("itemsJson must be a valid JSON array.");
+		let raw: unknown = input.items;
+		if (typeof raw === "string") {
+			try {
+				raw = JSON.parse(raw);
+			} catch {
+				throw new ValidationError("items must be a valid JSON array.");
+			}
 		}
-		if (!Array.isArray(raw) || raw.length === 0) throw new ValidationError("itemsJson must be a non-empty JSON array.");
+		if (!Array.isArray(raw) || raw.length === 0) throw new ValidationError("items must be a non-empty JSON array.");
 		const items = raw.map((it: Record<string, unknown>) => {
 			const fileName = String(it.fileName ?? "");
 			if (isHazardFilename(fileName)) throw new ValidationError(`Blocked hazard extension on '${fileName}'.`);

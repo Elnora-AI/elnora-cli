@@ -136,9 +136,53 @@ describe("audit-mcp-parity", () => {
 				mcpOnly: ["title"],
 			});
 		});
+
+		it("permits documented transport-specific param diffs while still flagging unexpected drift", () => {
+			const cliClean = [
+				{ name: "elnora_files_download", description: "Download", params: ["encoding", "fileId", "outputFile"] },
+			];
+			const mcpClean = [{ name: "elnora_files_download", description: "Download", params: ["encoding", "fileId"] }];
+			expect(diffToolSets(cliClean, mcpClean).paramMismatches).toEqual([]);
+
+			const cliDrift = [
+				{
+					name: "elnora_files_download",
+					description: "Download",
+					params: ["encoding", "fileId", "outputFile", "unexpectedFlag"],
+				},
+			];
+			const drift = diffToolSets(cliDrift, mcpClean);
+			expect(drift.paramMismatches).toHaveLength(1);
+			expect(drift.paramMismatches[0].cli).toContain("unexpectedFlag");
+		});
 	});
 
 	describe("parseMcpServerSource", () => {
+		it("extracts only top-level params and ignores nested z.object properties", () => {
+			const src = `
+				server.registerTool(
+					"elnora_folders_uploadBatch",
+					{
+						title: "elnora_folders_uploadBatch",
+						description: "Batch-initiate uploads",
+						inputSchema: {
+							folderId: z.string().uuid().describe("Folder UUID"),
+							items: z.array(z.object({
+								fileName: z.string().min(1),
+								fileSizeBytes: z.number().int(),
+								contentType: z.string().optional(),
+							})).min(1).max(50),
+							...OUTPUT_OPTIONS_SCHEMA,
+						},
+					},
+					withGuard(...),
+				);
+			`;
+			const tools = parseMcpServerSource(src);
+			expect(tools).toHaveLength(1);
+			expect(tools[0].params).toEqual(["folderId", "items"]);
+		});
+
 		it("extracts tool names from a registerTool() call", () => {
 			const src = `
 				server.registerTool(
@@ -172,26 +216,6 @@ describe("audit-mcp-parity", () => {
 			`;
 			const tools = parseMcpServerSource(src);
 			expect(tools.map((t) => t.name)).toEqual(["elnora_flags_list", "elnora_flags_get"]);
-		});
-
-		it("does not take the fields inside a parameter for parameters of the tool", () => {
-			const src = `
-				server.registerTool(
-					"elnora_files_uploadBatch",
-					{
-						description: "Upload files",
-						inputSchema: {
-							items: z.array(z.object({
-								fileName: z.string(),
-								taskId: z.string().optional(),
-							})).min(1).describe("Files"),
-							...OUTPUT_OPTIONS_SCHEMA,
-						},
-					},
-					withGuard(...),
-				);
-			`;
-			expect(parseMcpServerSource(src)[0].params).toEqual(["items"]);
 		});
 	});
 });

@@ -7,13 +7,13 @@ description: >
   "shared library", "library files", "library folders", "set default org",
   "search members", "member directory",
   "find a member", "look up a user id to share with", "auto-tidy", "set auto-tidy",
-  "single sign-on", "export organization data",
-  or any task involving Elnora Platform organization management and shared library resources.
+  "single sign-on", "SSO status", "export organization data", "org export", "compliance export",
+  or any task involving Elnora Platform organization management, compliance exports and shared library resources.
 ---
 
 # Elnora Organizations & Library
 
-Read organizations, members, billing and invitations, and manage the shared organization library.
+Read organizations, members, billing, invitations and single sign-on status, export an organization's data, and manage the shared organization library.
 
 ## Tool Access
 
@@ -64,7 +64,7 @@ $CLI --compact orgs update <ORG_ID> --name "New Name"
 
 `--name` is required. It is the only thing this command changes.
 
-### List Members
+### List Members (Read-Only)
 
 ```bash
 $CLI --compact orgs members <ORG_ID>
@@ -95,7 +95,7 @@ $CLI --compact orgs files <ORG_ID> --page 2 --page-size 50
 $CLI --compact orgs directory <ORG_ID> --query "ada"
 ```
 
-Look up fellow organization members by name or email substring — this is how you find the numeric `userId` needed by `files share` / `folders share`. `<ORG_ID>` is positional; `--query` needs at least 2 characters. Any member can use it.
+Look up fellow organization members by name or email substring — this is how you find the numeric `userId` needed by `files share` / `folders share`. `<ORG_ID>` is positional; `--query` (or alias `--q`) needs at least 2 characters. Any member can use it.
 
 ### Set Default Organization
 
@@ -112,7 +112,7 @@ $CLI --compact orgs set-autotidy <ORG_ID>             # turn off (omit --enabled
 
 Toggles KB auto-tidy for the org. When on, the agent proposes folder/file tidy-ups that land in the review queue (see the `elnora-review` skill).
 
-### Single Sign-On Status
+### Single Sign-On Status (Read-Only)
 
 ```bash
 $CLI --compact orgs sso <ORG_ID>
@@ -129,6 +129,8 @@ $CLI --compact orgs export-download <ORG_ID> <JOB_ID> --output-file ./export.zip
 The key needs the `orgs:export` scope. Request the export, check its status until it is ready, then download it. The archive holds the organization's data — confirm with user first.
 
 ## Invitation Commands
+
+These only read. Inviting people and resending, cancelling or accepting an invitation needs a person who is signed in to the web app.
 
 ### List Invitations
 
@@ -216,7 +218,7 @@ Destructive — confirm with user first.
 
 ## Agent Recipes
 
-**Get org ID, then check billing:**
+**Get org ID, then check billing status:**
 
 ```bash
 ORG=$($CLI --compact orgs list | jq -r 'if type == "array" then .[0].id else .items[0].id end')
@@ -229,6 +231,13 @@ $CLI --compact orgs billing "$ORG"
 $CLI --compact orgs directory "$ORG" --query "ada"
 # Several people can match: check the name and email with the user, then:
 $CLI --compact files share <FILE_ID> --user-id <USER_ID> --role viewer
+```
+
+**Request an export and check whether it is ready:**
+
+```bash
+JOB=$($CLI --compact orgs export-request "$ORG" --reason "Quarterly audit" | jq -r '.id // .jobId')
+$CLI --compact orgs export-status "$ORG" "$JOB"
 ```
 
 **Browse shared library:**

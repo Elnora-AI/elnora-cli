@@ -133,7 +133,7 @@ describe("tasks create and tasks send wait for the reply", () => {
 			const { out, err, exitCode } = await run([...args, "--stream"]);
 			expect(out).toBe("");
 			expect(err).toContain("RESPONSE_TIMEOUT");
-			expect(exitCode).toBe(1);
+			expect(exitCode).toBe(124);
 		});
 	});
 

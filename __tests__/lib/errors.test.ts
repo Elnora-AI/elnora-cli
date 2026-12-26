@@ -11,6 +11,7 @@ import {
 	NotFoundError,
 	RateLimitError,
 	ServerError,
+	sanitizeErrorMessage,
 	scrub,
 	scrubData,
 	toValidationError,
@@ -98,7 +99,8 @@ describe("getExitCode", () => {
 		expect(getExitCode(new ServerError())).toBe(6);
 	});
 
-	test("returns 1 for unknown errors", () => {
+	test("returns 124 for RESPONSE_TIMEOUT ElnoraError and 1 for unknown errors", () => {
+		expect(getExitCode(new ElnoraError("timed out", { code: "RESPONSE_TIMEOUT" }))).toBe(124);
 		expect(getExitCode(new Error("generic"))).toBe(1);
 		expect(getExitCode(new ElnoraError("base"))).toBe(1);
 	});
@@ -249,9 +251,126 @@ describe("Credential scrubbing", () => {
 		expect(scrubbed.leaked).toBe("[REDACTED]");
 	});
 
+	test("scrubs standalone Bearer tokens and presigned URL query strings", () => {
+		const bearer = "Upstream rejected Bearer fake_stream_jwt_token_99999";
+		expect(scrub(bearer)).toBe("Upstream rejected Bearer [REDACTED]");
+
+		const s3Url =
+			"PUT failed on https://bucket.s3.amazonaws.com/uploads/file.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE&X-Amz-Signature=deadbeef123456&X-Amz-Security-Token=tok999";
+		expect(scrub(s3Url)).toBe("PUT failed on https://bucket.s3.amazonaws.com/uploads/file.pdf?[REDACTED]");
+
+		const gcsUrl =
+			"GET failed on https://storage.googleapis.com/b/f.bin?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=secret999";
+		expect(scrub(gcsUrl)).toBe("GET failed on https://storage.googleapis.com/b/f.bin?[REDACTED]");
+
+		// Harmless query strings without credentials stay intact.
+		const safeUrl = "GET https://platform.elnora.ai/api/v1/tasks?page=1&limit=20";
+		expect(scrub(safeUrl)).toBe(safeUrl);
+	});
+
+	test("sanitizeErrorMessage strips stack traces, control chars, Bearer tokens, API keys, and presigned queries", () => {
+		const raw =
+			"SSE error\u001b[31m using Bearer eyJ_fake_stream_tok and elnora_live_orgA_abcdefgh12345678 at https://b.s3.amazonaws.com/x.pdf?X-Amz-Signature=secret123&X-Amz-Security-Token=tok456\n    at streamTask (/app/src/lib/stream.ts:120:11)\n    at processTicks (node:internal/process/task_queues:95:5)";
+		const clean = sanitizeErrorMessage(new Error(raw));
+		expect(clean).not.toContain("eyJ_fake_stream_tok");
+		expect(clean).not.toContain("elnora_live_orgA_abcdefgh12345678");
+		expect(clean).not.toContain("secret123");
+		expect(clean).not.toContain("tok456");
+		expect(clean).not.toContain("at streamTask");
+		expect(clean).not.toContain("\n");
+		expect(clean).not.toContain("\u001b");
+		expect(clean).toContain("Bearer [REDACTED]");
+		expect(clean).toContain("https://b.s3.amazonaws.com/x.pdf?[REDACTED]");
+	});
+
+	test("sanitizeErrorMessage is fast on long blank text, and scrub leaves a gene signature alone", () => {
+		const start = performance.now();
+		sanitizeErrorMessage("\n ".repeat(30_000));
+		scrub("a.".repeat(30_000), { redactEmails: true });
+		expect(performance.now() - start).toBeLessThan(1000);
+		expect(scrub("The gene signature: TP53")).toBe("The gene signature: TP53");
+	});
+
 	test("scrubData handles primitives", () => {
 		expect(scrubData(42)).toBe(42);
 		expect(scrubData(null)).toBe(null);
 		expect(scrubData(true)).toBe(true);
+	});
+
+	test("scrubs DB connection URLs, PEM private keys, GitHub tokens, AWS keys (with / and +), and Elnora dev/test/live keys", () => {
+		const pgUrl = "postgres://admin:S3cretPass!@db.internal:5432/prod";
+		expect(scrub(pgUrl)).toBe("postgres://admin:[REDACTED]@db.internal:5432/prod");
+
+		const pgsqlUrl = "postgresql://svc:AnotherPass99@pg.internal:5432/app";
+		expect(scrub(pgsqlUrl)).toBe("postgresql://svc:[REDACTED]@pg.internal:5432/app");
+
+		const redisUrl = "redis://:RedisSecretToken@cache.internal:6379/0";
+		expect(scrub(redisUrl)).toBe("redis://:[REDACTED]@cache.internal:6379/0");
+
+		const mongoUrl = "mongodb+srv://appuser:MongoP4ssword@cluster0.example.net/lab";
+		expect(scrub(mongoUrl)).toBe("mongodb+srv://appuser:[REDACTED]@cluster0.example.net/lab");
+
+		const pemKey = [
+			"-----BEGIN RSA PRIVATE KEY-----",
+			"MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhgw",
+			"-----END RSA PRIVATE KEY-----",
+		].join("\n");
+		expect(scrub(`Leaked:\n${pemKey}\ndone`)).toBe("Leaked:\n[REDACTED]\ndone");
+
+		const ghPat = "github_pat_11ABCDEFG0123456789_xyz9876543210ABC";
+		expect(scrub(`pat=${ghPat}`)).toBe("pat=[REDACTED]");
+
+		const ghp = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890";
+		expect(scrub(`token ${ghp}`)).toBe("token [REDACTED]");
+
+		const awsAccess = "AKIAIOSFODNN7EXAMPLE";
+		expect(scrub(`aws=${awsAccess}`)).toBe("aws=[REDACTED]");
+
+		const awsSecret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+		expect(scrub(`secret is ${awsSecret}.`)).toBe("secret is [REDACTED].");
+
+		const awsSecretPlus = "AbCdEf123456+7890GhIjKl/MnOpQrStUvWxYz01";
+		expect(scrub(`AWS_SECRET_ACCESS_KEY=${awsSecretPlus}`)).toBe("[REDACTED]");
+		expect(scrub(`raw ${awsSecretPlus}`)).toBe("raw [REDACTED]");
+
+		expect(scrub("elnora_live_abc123")).toBe("[REDACTED]");
+		expect(scrub("elnora_test_abc123")).toBe("[REDACTED]");
+		expect(scrub("elnora_dev_abc123")).toBe("[REDACTED]");
+	});
+
+	test("scrubData recursively scrubs deeply nested objects/arrays and optionally redacts emails", () => {
+		const nested = {
+			level1: {
+				email: "researcher@example.org",
+				items: [
+					{
+						db: "postgresql://user:DbPass123@db.local:5432/elnora",
+						gh: "github_pat_11XYZ_secret_value_12345",
+						aws: {
+							accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+							secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+						},
+						elnora: ["elnora_live_k1", "elnora_test_k2", "elnora_dev_k3"],
+						pem: "-----BEGIN PRIVATE KEY-----\nMIIBVwIBADANBgkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----",
+						contact: "Contact alice.smith+lab@biotech.example for results.",
+					},
+				],
+			},
+		};
+
+		const withoutEmailScrub = JSON.stringify(scrubData(nested));
+		expect(withoutEmailScrub).not.toContain("DbPass123");
+		expect(withoutEmailScrub).not.toContain("github_pat_");
+		expect(withoutEmailScrub).not.toContain("AKIAIOSFODNN7EXAMPLE");
+		expect(withoutEmailScrub).not.toContain("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+		expect(withoutEmailScrub).not.toContain("elnora_live_k1");
+		expect(withoutEmailScrub).not.toContain("elnora_test_k2");
+		expect(withoutEmailScrub).not.toContain("elnora_dev_k3");
+		expect(withoutEmailScrub).not.toContain("BEGIN PRIVATE KEY");
+		expect(withoutEmailScrub).toContain("researcher@example.org");
+
+		const withEmailScrub = JSON.stringify(scrubData(nested, { redactEmails: true }));
+		expect(withEmailScrub).not.toContain("researcher@example.org");
+		expect(withEmailScrub).not.toContain("alice.smith+lab@biotech.example");
 	});
 });

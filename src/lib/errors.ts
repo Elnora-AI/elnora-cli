@@ -118,12 +118,26 @@ export const EXIT_CODES = new Map<new (...args: never[]) => ElnoraError, number>
 // Credential scrubbing
 // ---------------------------------------------------------------------------
 
+export interface ScrubOptions {
+	/** Redact email addresses (PII) — enabled for trace exports. */
+	redactEmails?: boolean;
+}
+
+const SCRUB_PEM_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+const SCRUB_PEM_TRUNCATED_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s]+[A-Za-z0-9+/=\s]{20,}/g;
+const SCRUB_DB_URL_RE =
+	/\b((?:postgres(?:ql)?|rediss?|mongodb(?:\+srv)?|mysql|amqps?):\/\/)([^\s"'<>/:@]*):([^\s"'<>/@]+)@/gi;
+const SCRUB_PRESIGNED_URL_RE =
+	/(https?:\/\/[^\s"'<>?]+)\?([^\s"'<>]*?(?:X-Amz-|X-Goog-|GoogleAccessId=|AWSAccessKeyId=|(?:^|&)(?:Signature|sig|token|access_token|api_key|apiKey|auth)=)[^\s"'<>]*)/gi;
 const SCRUB_KEY_VALUE_RE =
-	/"?(?:ELNORA_API_KEY|ELNORA_MCP_API_KEY|ELNORA_MCP_SERVICE_KEY|api_key|x-api-key|x-service-key|authorization|refresh_token|access_token|client_secret|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential)"?\s*[=:]\s*"?(?:Bearer\s+)?([^\s"'&]+)"?/gi;
+	/"?(?:ELNORA_API_KEY|ELNORA_MCP_API_KEY|ELNORA_MCP_SERVICE_KEY|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|aws_access_key_id|aws_secret_access_key|aws_session_token|awsSecretAccessKey|secret_access_key|secretAccessKey|secret_key|private_key|api_key|apiKey|x-api-key|x-service-key|authorization|refresh_token|access_token|stream_token|streamToken|client_secret|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential|X-Goog-Signature|X-Goog-Credential|(?<=[?&])Signature)"?\s*[=:]\s*"?(?:Bearer\s+)?([^\s"'&,;}\]]+)"?/gi;
+const SCRUB_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const SCRUB_KNOWN_SECRET_RE =
-	/\b(?:elnora_(?:live|pair|rt)_[a-zA-Z0-9_-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?:sk-[a-zA-Z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}))\b/g;
-// Starts only at the beginning of a word: restarting at every letter takes quadratic time on long text.
+	/\b(?:elnora_(?:live|test|dev|pair|rt)_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|github_pat_[A-Za-z0-9_]+|gh[pousr]_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b/g;
+const SCRUB_AWS_SECRET_RE = /(?<![A-Za-z0-9/+=._-])[A-Za-z0-9/+]{39}[A-Za-z0-9/+=](?![A-Za-z0-9/+=_-]|\.[A-Za-z0-9])/g;
+// These two start only at the beginning of a word: restarting at every letter takes quadratic time on long text.
 const SCRUB_HIGH_ENTROPY_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{40,}(?![.\w/\\])/g;
+const SCRUB_EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 
 function shannonEntropy(str: string): number {
 	const freq = new Map<string, number>();
@@ -134,6 +148,23 @@ function shannonEntropy(str: string): number {
 		h -= p * Math.log2(p);
 	}
 	return h;
+}
+
+/**
+ * Detect standalone 40-char AWS secret access keys containing '/' or '+'
+ * while avoiding filesystem paths and URLs.
+ */
+function looksLikeAwsSecretKey(token: string): boolean {
+	if (token.startsWith("/") || token.endsWith("/") || token.includes("//")) {
+		return false;
+	}
+	if (!token.includes("/") && !token.includes("+")) {
+		return false;
+	}
+	if (!/[A-Z]/.test(token) || !/[a-z]/.test(token) || !/[0-9]/.test(token)) {
+		return false;
+	}
+	return shannonEntropy(token) >= 3.5;
 }
 
 /**
@@ -165,29 +196,66 @@ function looksLikeHighEntropySecret(token: string): boolean {
 	return shannonEntropy(token) >= 4.2;
 }
 
-function scrubKnownSecretsOnly(text: string): string {
+function scrubKnownSecretsOnly(text: string, options?: ScrubOptions): string {
 	let result = text;
-	const envKeys = ["ELNORA_API_KEY", "ELNORA_MCP_API_KEY"];
+	const envKeys = ["ELNORA_API_KEY", "ELNORA_MCP_API_KEY", "ELNORA_MCP_SERVICE_KEY"];
 	for (const envVar of envKeys) {
 		const key = process.env[envVar];
 		if (key && result.includes(key)) {
 			result = result.replaceAll(key, "[REDACTED]");
 		}
 	}
+	result = result.replace(SCRUB_PEM_PRIVATE_KEY_RE, "[REDACTED]");
+	result = result.replace(SCRUB_PEM_TRUNCATED_KEY_RE, "[REDACTED]");
+	result = result.replace(SCRUB_DB_URL_RE, "$1$2:[REDACTED]@");
+	result = result.replace(SCRUB_PRESIGNED_URL_RE, "$1?[REDACTED]");
 	result = result.replace(SCRUB_KEY_VALUE_RE, "[REDACTED]");
+	result = result.replace(SCRUB_BEARER_RE, "Bearer [REDACTED]");
 	result = result.replace(SCRUB_KNOWN_SECRET_RE, "[REDACTED]");
+	if (options?.redactEmails) {
+		result = result.replace(SCRUB_EMAIL_RE, "[REDACTED]");
+	}
 	return result;
 }
 
-export function scrub(text: string): string {
-	const result = scrubKnownSecretsOnly(text);
+export function scrub(text: string, options?: ScrubOptions): string {
+	let result = scrubKnownSecretsOnly(text, options);
+	result = result.replace(SCRUB_AWS_SECRET_RE, (match) => (looksLikeAwsSecretKey(match) ? "[REDACTED]" : match));
 	return result.replace(SCRUB_HIGH_ENTROPY_RE, (match) => (looksLikeHighEntropySecret(match) ? "[REDACTED]" : match));
 }
 
-export function scrubData(obj: unknown): unknown {
-	if (typeof obj === "string") return scrub(obj);
-	if (Array.isArray(obj)) return obj.map(scrubData);
-	if (obj !== null && typeof obj === "object") {
+/**
+ * Sanitize an error or raw error message before writing to stderr or surfacing
+ * across process/MCP boundaries: strips raw stack traces, removes control/ANSI
+ * sequences, collapses to a single line, scrubs credentials/tokens/presigned
+ * URL query strings, and bounds length.
+ */
+export function sanitizeErrorMessage(err: unknown, maxLength = 500): string {
+	const raw = err instanceof Error ? err.message : String(err ?? "");
+	// Drop JS/Node stack frames and Python tracebacks if present in the message.
+	const clean = raw
+		.replace(/\r?\n[ \t]+at\s[\s\S]*$/m, "")
+		.replace(/\r?\n?Traceback \(most recent call last\):[\s\S]*$/i, "")
+		.replace(/\r?\n[ \t]+File ".*", line \d+[\s\S]*$/m, "");
+	const scrubbed = scrub(stripControlChars(clean.replace(/\s+/g, " ")).trim());
+	if (scrubbed.length > maxLength) {
+		return `${scrubbed.slice(0, maxLength - 1)}…`;
+	}
+	return scrubbed || "Unknown error";
+}
+
+function scrubDataInternal(obj: unknown, options: ScrubOptions | undefined, seen: WeakSet<object>): unknown {
+	if (typeof obj === "string") return scrub(obj, options);
+	if (obj === null || typeof obj !== "object") return obj;
+	if (seen.has(obj)) return "[CIRCULAR]";
+	seen.add(obj);
+	try {
+		if (Array.isArray(obj)) {
+			return obj.map((item) => scrubDataInternal(item, options, seen));
+		}
+		if (obj instanceof Date) {
+			return obj.toISOString();
+		}
 		const rec = obj as Record<string, unknown>;
 		const isBase64Payload = rec.encoding === "base64";
 		const result: Record<string, unknown> = {};
@@ -196,14 +264,19 @@ export function scrubData(obj: unknown): unknown {
 				typeof v === "string" &&
 				((isBase64Payload && k === "content") || (k === "sha256" && /^[0-9a-f]{64}$/i.test(v)))
 			) {
-				result[k] = scrubKnownSecretsOnly(v);
+				result[k] = scrubKnownSecretsOnly(v, options);
 			} else {
-				result[k] = scrubData(v);
+				result[k] = scrubDataInternal(v, options, seen);
 			}
 		}
 		return result;
+	} finally {
+		seen.delete(obj);
 	}
-	return obj;
+}
+
+export function scrubData(obj: unknown, options?: ScrubOptions): unknown {
+	return scrubDataInternal(obj, options, new WeakSet<object>());
 }
 
 // ---------------------------------------------------------------------------
@@ -211,6 +284,7 @@ export function scrubData(obj: unknown): unknown {
 // ---------------------------------------------------------------------------
 
 export function getExitCode(err: Error): number {
+	if (err instanceof ElnoraError && err.code === "RESPONSE_TIMEOUT") return 124;
 	for (const [ErrorClass, code] of EXIT_CODES) {
 		if (err instanceof ErrorClass) return code;
 	}
@@ -221,7 +295,7 @@ export function formatErrorPayload(err: Error): Record<string, string> {
 	const payload: Record<string, string> = { error: scrub(err.message) };
 	if (err instanceof ElnoraError) {
 		payload.code = err.code;
-		if (err.suggestion) payload.suggestion = err.suggestion;
+		if (err.suggestion) payload.suggestion = scrub(err.suggestion);
 	} else {
 		payload.code = err.constructor.name;
 	}
@@ -238,7 +312,7 @@ export function formatErrorForHuman(err: Error): string {
 	lines.push(`Error: ${message}`);
 
 	if (err instanceof ElnoraError && err.suggestion) {
-		const steps = stripControlChars(err.suggestion, true)
+		const steps = stripControlChars(scrub(err.suggestion), true)
 			.split("\n")
 			.map((s) => s.trim())
 			.filter(Boolean);

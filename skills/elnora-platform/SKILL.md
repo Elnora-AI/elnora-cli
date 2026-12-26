@@ -88,7 +88,7 @@ Get keys: platform.elnora.ai > Settings > API Keys
 | Find tasks or files by keyword | `elnora-search` | search, find, query |
 | Browse/create/rename/move/copy/archive/share Knowledge Base folders | `elnora-folders` | folder, KB folder, create folder, move folder, share folder |
 | Approve/reject Knowledge Base auto-tidy proposals | `elnora-review` | review queue, KB review, approve, reject, auto-tidy |
-| Read org details, members, billing and invitations, member directory, auto-tidy, shared library | `elnora-orgs` | organization, org, billing, invitations, member directory, auto-tidy, library |
+| Read org details, members, billing, invitations, member directory, SSO status, compliance exports, auto-tidy, shared library | `elnora-orgs` | organization, org, billing, invitations, member directory, auto-tidy, sso, compliance export, library |
 | Auth, API keys, account, health, diagnostics | `elnora-admin` | login, logout, profiles, api key, health, account, feedback, audit, completion |
 | What can the Elnora Agent do? (tools, search, memory) | `elnora-agent` | agent capabilities, agent tools, what can agent do |
 | Routines, usage, credits, knowledge sources, connections, saved skills, bulk work | this skill, see "Commands Without a Sub-skill" | routine, schedule, usage, credits, sync, connection, saved skill, bulk |
@@ -100,7 +100,7 @@ Required string fields ending in `Id` (e.g. `taskId`, `folderId`, `fileId`) beco
 ```bash
 elnora tasks get <task-id>              # taskId -> positional
 elnora files list --folder-id <UUID>    # folderId -> flag (it is optional here)
-elnora files upload --file-path ./a.pdf --folder <UUID>  # filePath and folder -> flags (don't end in "Id")
+elnora files upload --file-path ./a.pdf --folder-id <UUID>  # filePath -> flag (doesn't end in "Id")
 elnora files move <file-id> <parent-folder-id>  # fileId and parentFolderId -> positional
 ```
 
@@ -143,7 +143,7 @@ Errors -> stderr, exit code > 0:
 | `SERVER_ERROR` | 6 | Retry later |
 | `FORBIDDEN` | 1 | Your role or the key's scopes do not allow it. `elnora whoami` shows both |
 | `NETWORK_ERROR` | 1 | Run `elnora doctor` |
-| `RESPONSE_TIMEOUT` | 1 (124 for `elnora run`) | The agent may still work. Read `tasks messages <TASK_ID>` later |
+| `RESPONSE_TIMEOUT` | 124 | The agent may still work. Read `tasks messages <TASK_ID>` later |
 | `ELNORA_ERROR` | 1 | Unexpected — report bug |
 
 `elnora run`, `--wait` and `--stream` also use the exit code to say how the agent's run ended: 0 completed, 1 failed or cut off, 7 waits for a person. See the `elnora-tasks` skill.
@@ -316,7 +316,7 @@ elnora limits       Read spending limits
 elnora mcp          Run as MCP server (mcp serve --http or --stdio)
 elnora models       Read the model catalogue and policy
 elnora open         Open platform pages in browser
-elnora orgs         Read organizations (members, directory, billing), set-autotidy
+elnora orgs         Read organizations (members, directory, billing, SSO), rename one, exports, set-autotidy
 elnora protocols    Generate a protocol in one call
 elnora review       Approve/reject Knowledge Base review-queue items
 elnora routines     Manage scheduled and command routines

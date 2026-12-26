@@ -66,7 +66,7 @@ With `--stream`, `--wait` and `elnora run`, the exit code says how the run ended
 | 0 | The reply is complete | Show it |
 | 1 | The run failed, was cancelled, or the reply was cut off | Show what came and say that it is not complete. Ask again in the same task |
 | 7 | The run waits for a person | See below |
-| 124 | `elnora run` only: `--timeout` was reached. `tasks create` and `tasks send` exit 1 with the code `RESPONSE_TIMEOUT` | The agent may still work. Read `tasks messages` later, do not send the message again |
+| 124 | `--timeout` was reached (code `RESPONSE_TIMEOUT`) | The agent may still work. Read `tasks messages` later, do not send the message again |
 
 Errors before the run use the codes of the error contract (see `elnora-platform`).
 
@@ -136,6 +136,7 @@ $CLI --compact tasks create --title "PCR protocol for BRCA1" --message "Generate
 |------|----------|-------|
 | `--title` | No | Task title, at most 100 characters (auto-generated if omitted) |
 | `--message` | No | Initial message to start the conversation (`-` reads it from stdin) |
+| `--file-refs` | No | Comma-separated file UUIDs to attach to the initial message |
 | `--stream` | No | Stream agent response in real-time via SSE. Requires `--message` |
 | `--wait` | No | Poll for agent response. Requires `--message` |
 | `--timeout` | No | Seconds to wait with `--stream` or `--wait` (10-3600, default 1800) |
@@ -185,11 +186,11 @@ elnora run "Now add a volcano plot" --task <TASK_ID> --download-outputs ./out
 | `--title <title>` | Task title, at most 100 characters |
 | `--task <taskId>` | Continue this task instead of creating a new one |
 | `--attach <path>` | Attach a local file. Repeat it for more files |
-| `--workdir <dir>` | Attach all files in a directory and its subdirectories |
+| `--workdir <dir>` | Attach the files in a directory and its subdirectories. Hidden files, links and names that look like a secret stay out; stderr lists the last group |
 | `--folder <folderId>` | Knowledge Base folder for the attached files |
 | `--timeout <seconds>` | 10 to 86400, default 1800 |
 | `--no-stream` | Poll instead of streaming |
-| `--download-outputs <dir>` | Save the files the agent made or changed. The key needs `files:read` |
+| `--download-outputs <dir>` | Save the files the agent made or changed. The key needs `files:read`. A file with an unsafe name or over 100 MB is not saved and counts as a failed download |
 | `--trace-out <path>` | Write a JSON record of the run (models, usage, files, exit code) |
 
 With `--json` it prints one object at the end: `taskId`, `status`, `partial`, `stopReason`, `content`, `uploadedFiles`, `downloadedOutputs`, `failedDownloads`, `usage`. A download that failed is in `failedDownloads`, and the exit code is then not 0. The exit codes are under "How the Run Ended".

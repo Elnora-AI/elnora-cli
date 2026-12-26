@@ -40,7 +40,6 @@ import { ValidationError } from "../../../src/lib/errors.js";
 import { captureOutput, fakePlatform } from "../fake-platform.js";
 
 const FILE_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
-const PROJECT_ID = "d5c4b3a2-f6e5-4b7a-9d8c-1f0e2a3b4c5d";
 const VERSION_ID = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
 const FOLDER_ID = "c3d4e5f6-a7b8-4c9d-8e0f-2a3b4c5d6e7f";
 const ACE_ID = "e5f6a7b8-c9d0-4e1f-9a2b-3c4d5e6f7a8b";
@@ -220,36 +219,46 @@ describe("files.create", () => {
 		expect(filesCreate.group).toBe("files");
 	});
 
-	test("requires project, name, and type", () => {
+	test("requires name and defaults type to document", () => {
 		expect(() => filesCreate.inputSchema.parse({})).toThrow();
-		expect(() => filesCreate.inputSchema.parse({ project: PROJECT_ID, name: "f" })).toThrow();
-		expect(filesCreate.inputSchema.parse({ project: PROJECT_ID, name: "f.txt", type: "text" })).toEqual({
-			project: PROJECT_ID,
+		expect(filesCreate.inputSchema.parse({ name: "f.txt" })).toEqual({
 			name: "f.txt",
-			type: "text",
+			type: "document",
+		});
+		expect(filesCreate.inputSchema.parse({ name: "f.txt", type: "protocol" })).toEqual({
+			name: "f.txt",
+			type: "protocol",
 		});
 	});
 
-	test("calls POST /files with fileType (backend field name) and projectId", async () => {
+	test("calls POST /files with fileType, auto-detected contentType, and optional metadata", async () => {
 		const ctx = mockContext({ postResult: { id: FILE_ID } });
-		const result = await filesCreate.execute({ project: PROJECT_ID, name: "f.txt", type: "text" }, ctx);
+		const result = await filesCreate.execute(
+			{
+				name: "f.txt",
+				type: "document",
+				folder: FOLDER_ID,
+				description: "Sample notes",
+				content: "hello",
+				tags: "assay,v1",
+			},
+			ctx,
+		);
 		expect(ctx.client.post).toHaveBeenCalledWith("files", {
-			projectId: PROJECT_ID,
 			name: "f.txt",
-			fileType: "text",
-			folderId: undefined,
+			fileType: "document",
+			contentType: "text/plain",
+			folderId: FOLDER_ID,
+			description: "Sample notes",
+			content: "hello",
+			tags: ["assay", "v1"],
 		});
 		expect(result).toEqual({ id: FILE_ID });
 	});
 
-	test("omits projectId and maps --type to fileType when no project is given (ELN-880)", async () => {
-		const ctx = mockContext({ postResult: { id: FILE_ID } });
-		await filesCreate.execute({ name: "f.txt", type: "text" }, ctx);
-		expect(ctx.client.post).toHaveBeenCalledWith("files", {
-			name: "f.txt",
-			fileType: "text",
-			folderId: undefined,
-		});
+	test("rejects blocked hazard extensions", async () => {
+		const ctx = mockContext();
+		await expect(filesCreate.execute({ name: "payload.exe", type: "upload" }, ctx)).rejects.toThrow(ValidationError);
 	});
 });
 
@@ -263,13 +272,13 @@ describe("files.upload", () => {
 		expect(filesUpload.group).toBe("files");
 	});
 
-	test("filePath is required; folder and task are optional", () => {
+	test("filePath is required; folderId and taskId are optional", () => {
 		expect(() => filesUpload.inputSchema.parse({})).toThrow();
 		expect(filesUpload.inputSchema.parse({ filePath: "/tmp/file.txt" })).toMatchObject({
 			filePath: "/tmp/file.txt",
 		});
-		expect(filesUpload.inputSchema.parse({ folder: FOLDER_ID, filePath: "/tmp/file.txt" })).toMatchObject({
-			folder: FOLDER_ID,
+		expect(filesUpload.inputSchema.parse({ folderId: FOLDER_ID, filePath: "/tmp/file.txt" })).toMatchObject({
+			folderId: FOLDER_ID,
 			filePath: "/tmp/file.txt",
 		});
 	});
@@ -285,17 +294,17 @@ describe("files.uploadBatch", () => {
 		expect(filesUploadBatch.group).toBe("files");
 	});
 
-	test("filePaths is required; folder is optional", () => {
+	test("filePaths is required; folderId is optional", () => {
 		expect(() => filesUploadBatch.inputSchema.parse({})).toThrow();
 		expect(filesUploadBatch.inputSchema.parse({ filePaths: "/tmp/a.txt" })).toMatchObject({
 			filePaths: "/tmp/a.txt",
 		});
-		expect(filesUploadBatch.inputSchema.parse({ folder: FOLDER_ID, filePaths: "/tmp/a.txt,/tmp/b.txt" })).toMatchObject(
-			{
-				folder: FOLDER_ID,
-				filePaths: "/tmp/a.txt,/tmp/b.txt",
-			},
-		);
+		expect(
+			filesUploadBatch.inputSchema.parse({ folderId: FOLDER_ID, filePaths: "/tmp/a.txt,/tmp/b.txt" }),
+		).toMatchObject({
+			folderId: FOLDER_ID,
+			filePaths: "/tmp/a.txt,/tmp/b.txt",
+		});
 	});
 });
 
@@ -540,10 +549,17 @@ describe("files.update", () => {
 		await expect(filesUpdate.execute({ fileId: FILE_ID }, ctx)).rejects.toThrow(ValidationError);
 	});
 
-	test("calls PUT /files/{id} with name", async () => {
+	test("calls PUT /files/{id} with name, description, and tags", async () => {
 		const ctx = mockContext({ putResult: { id: FILE_ID, name: "renamed.txt" } });
-		const result = await filesUpdate.execute({ fileId: FILE_ID, name: "renamed.txt" }, ctx);
-		expect(ctx.client.put).toHaveBeenCalledWith("file", { name: "renamed.txt" }, { pathParams: { id: FILE_ID } });
+		const result = await filesUpdate.execute(
+			{ fileId: FILE_ID, name: "renamed.txt", description: "Updated", tags: ["pcr", "qc"] },
+			ctx,
+		);
+		expect(ctx.client.put).toHaveBeenCalledWith(
+			"file",
+			{ name: "renamed.txt", description: "Updated", tags: ["pcr", "qc"] },
+			{ pathParams: { id: FILE_ID } },
+		);
 		expect(result).toEqual({ id: FILE_ID, name: "renamed.txt" });
 	});
 });
@@ -710,28 +726,16 @@ describe("files.fork", () => {
 		expect(filesFork.group).toBe("files");
 	});
 
-	test("requires fileId; target project is optional", () => {
-		// ELN-880: omit --target-project → backend forks into the caller's default workspace.
+	test("requires a valid UUID fileId", () => {
 		expect(() => filesFork.inputSchema.parse({})).toThrow();
-		expect(filesFork.inputSchema.parse({ fileId: FILE_ID })).toMatchObject({ fileId: FILE_ID });
-		expect(() => filesFork.inputSchema.parse({ fileId: FILE_ID, targetProject: "not-uuid" })).toThrow();
+		expect(filesFork.inputSchema.parse({ fileId: FILE_ID })).toEqual({ fileId: FILE_ID });
 	});
 
-	test("calls POST /files/{id}/fork with a target project", async () => {
+	test("forks into the workspace with an empty body", async () => {
 		const ctx = mockContext({ postResult: { id: "new-file-id" } });
-		const result = await filesFork.execute({ fileId: FILE_ID, targetProject: PROJECT_ID }, ctx);
-		expect(ctx.client.post).toHaveBeenCalledWith(
-			"file_fork",
-			{ targetProjectId: PROJECT_ID },
-			{ pathParams: { id: FILE_ID } },
-		);
-		expect(result).toEqual({ id: "new-file-id" });
-	});
-
-	test("forks into the workspace (empty body) when no target is given (ELN-880)", async () => {
-		const ctx = mockContext({ postResult: { id: "new-file-id" } });
-		await filesFork.execute({ fileId: FILE_ID }, ctx);
+		const result = await filesFork.execute({ fileId: FILE_ID }, ctx);
 		expect(ctx.client.post).toHaveBeenCalledWith("file_fork", {}, { pathParams: { id: FILE_ID } });
+		expect(result).toEqual({ id: "new-file-id" });
 	});
 });
 
@@ -807,14 +811,6 @@ describe("files.searchContent", () => {
 			queryParams: { q: "PCR", page: 1, pageSize: 25 },
 		});
 		expect(result).toEqual({ items: [], total: 0 });
-	});
-
-	test("includes projectId when project is provided", async () => {
-		const ctx = mockContext({ getResult: { items: [] } });
-		await filesSearchContent.execute({ query: "PCR", project: PROJECT_ID, page: 1, pageSize: 25 }, ctx);
-		expect(ctx.client.get).toHaveBeenCalledWith("search_file_content", {
-			queryParams: { q: "PCR", projectId: PROJECT_ID, page: 1, pageSize: 25 },
-		});
 	});
 });
 
@@ -968,7 +964,7 @@ describe("file commands take the same field names as the hosted server", () => {
 	test("files edit takes baseVersionId and sessionId", async () => {
 		const ctx = mockContext();
 		await filesEdit.execute(
-			filesEdit.inputSchema.parse({ fileId: FILE_ID, baseVersionId: VERSION_ID, opsJson: "[]", sessionId: "s1" }),
+			filesEdit.inputSchema.parse({ fileId: FILE_ID, baseVersionId: VERSION_ID, ops: "[]", sessionId: "s1" }),
 			ctx,
 		);
 		expect(ctx.client.post).toHaveBeenCalledWith(

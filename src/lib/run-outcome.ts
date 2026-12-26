@@ -19,7 +19,6 @@ export interface RunOutcome {
 
 /** The run waits for a person. Codes 2-6 belong to the error classes. */
 export const NEEDS_PERSON_EXIT_CODE = 7;
-export const TIMEOUT_EXIT_CODE = 124;
 
 const EXIT_CODES: Record<RunStatus, number> = {
 	completed: 0,
@@ -78,7 +77,7 @@ export function outcomeOf(saved: unknown, taskId: string): RunOutcome {
 		return end("needs_input", "The agent made a plan for a large job. Approve it in the web app.");
 	}
 	if (meta.run_pause) return end("paused", "The run is paused. Continue it in the web app.");
-	if (status === "cancelled" || stopReason === "cancelled") return end("cancelled");
+	if (status === "cancelled" || status === "canceled" || stopReason === "cancelled") return end("cancelled");
 	if (status === "error" || status === "failed" || meta.no_answer === true) return end("failed");
 	// Only a run that is over gets here, so a status that is not a finished one is a run that died.
 	if (status !== undefined && status !== "completed" && status !== "done") return end("failed");
@@ -90,6 +89,13 @@ export function outcomeOf(saved: unknown, taskId: string): RunOutcome {
 		);
 	}
 	return end("completed");
+}
+
+/** A task that is marked as failed has no finished answer, whatever its last message says. */
+export function withTaskStatus(outcome: RunOutcome, task: Record<string, unknown> | null): RunOutcome {
+	const status = messageStatus(task ?? {});
+	const failed = status !== undefined && ["error", "failed", "cancelled", "canceled"].includes(status);
+	return failed && outcome.status === "completed" ? { ...outcome, status: "failed" } : outcome;
 }
 
 /** The reply is an interim one: background helpers work on, and a later turn brings the answer. */

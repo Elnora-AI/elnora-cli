@@ -7,11 +7,11 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { basename, extname, join, resolve } from "node:path";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { basename, extname, join, parse, relative, resolve, sep } from "node:path";
 import type { Command } from "commander";
 import { attachGlobalOptions, resolveGlobalOptions } from "../adapters/cli.js";
-import { ElnoraApiClient } from "../lib/client.js";
+import { type BinaryResponse, ElnoraApiClient } from "../lib/client.js";
 import { VERSION } from "../lib/config.js";
 import {
 	ElnoraError,
@@ -19,22 +19,37 @@ import {
 	formatErrorPayload,
 	getExitCode,
 	NotFoundError,
+	sanitizeErrorMessage,
 	scrubData,
 	ValidationError,
 } from "../lib/errors.js";
 import { extractExtension, guessMimeType, isHazardFilename } from "../lib/formats.generated.js";
-import { readBoundedFileSync } from "../lib/fs-safe.js";
+import {
+	assertNoSymlinkSegments,
+	isErrnoCode,
+	normalizeSystemRootAlias,
+	prepareSafeOutputDirSync,
+	readBoundedFileSync,
+	writeContainedFileExclusiveSync,
+	writeFileAtomicNoFollowSync,
+} from "../lib/fs-safe.js";
 import { pollForResponse } from "../lib/poll.js";
 import { resolveApiKey } from "../lib/profiles.js";
-import { exitCodeOf, outcomeOf, type RunOutcome, reportOutcome, TIMEOUT_EXIT_CODE } from "../lib/run-outcome.js";
+import { exitCodeOf, outcomeOf, type RunOutcome, reportOutcome, withTaskStatus } from "../lib/run-outcome.js";
 import { readStdin } from "../lib/stdin.js";
 import { streamReply } from "../lib/stream-reply.js";
 import { stripControlChars } from "../lib/tty.js";
 
 const MAX_PROMPT_CHARS = 100_000;
 const MAX_TITLE_CHARS = 100;
+export const MAX_UPLOAD_BYTES = 104_857_600; // 100 MB per file
+export const MAX_WORKDIR_FILES = 500;
+export const MAX_WORKDIR_TOTAL_BYTES = 524_288_000; // 500 MB total
+export const MAX_DOWNLOAD_FILE_BYTES = 104_857_600; // 100 MB per file
+export const MAX_DOWNLOAD_TOTAL_BYTES = 524_288_000; // 500 MB total
+export const MAX_MODEL_CALL_PAGES = 20;
 
-interface UploadedArtifact {
+export interface UploadedArtifact {
 	fileId: string;
 	versionId: string;
 	fileName: string;
@@ -43,7 +58,7 @@ interface UploadedArtifact {
 	sha256: string;
 }
 
-interface DownloadedArtifact {
+export interface DownloadedArtifact {
 	fileId: string;
 	fileName: string;
 	localPath: string;
@@ -52,84 +67,514 @@ interface DownloadedArtifact {
 	contentType: string;
 }
 
-interface FailedDownload {
+export interface FailedDownload {
 	/** Empty when a whole list could not be read. */
 	fileId: string;
 	fileName: string;
 	error: string;
 }
 
-const IGNORED_WORKDIR_DIRS = new Set(["node_modules", "__pycache__"]);
-
-function collectFilesFromDir(dir: string): string[] {
-	const files: string[] = [];
-	const walk = (cur: string) => {
-		for (const entry of readdirSync(cur, { withFileTypes: true })) {
-			if (entry.name.startsWith(".") || entry.isSymbolicLink() || IGNORED_WORKDIR_DIRS.has(entry.name)) continue;
-			const full = join(cur, entry.name);
-			if (entry.isDirectory()) walk(full);
-			else if (entry.isFile()) files.push(full);
-		}
-	};
-	walk(resolve(dir));
-	return files.sort();
+export interface CollectedModelCalls {
+	items: Record<string, unknown>[];
+	used: unknown;
+	servedModels: string[];
+	hasMore: boolean;
+	pagesFetched: number;
 }
 
-function uniqueDestPath(
-	outDir: string,
-	desiredName: string,
-	usedNames: Set<string>,
-): { fileName: string; dest: string } {
-	const ext = extname(desiredName);
-	const stem = ext ? desiredName.slice(0, -ext.length) : desiredName;
-	let candidate = desiredName;
-	let n = 2;
-	while (usedNames.has(candidate.toLowerCase()) || existsSync(join(outDir, candidate))) {
-		candidate = `${stem}-${n}${ext}`;
-		n++;
-	}
-	usedNames.add(candidate.toLowerCase());
-	return { fileName: candidate, dest: join(outDir, candidate) };
+export interface CollectWorkdirOptions {
+	/** Called with the path of every file that looks like a secret and stays out. */
+	onSensitiveFile?: (path: string) => void;
+	maxFiles?: number;
+	maxFileBytes?: number;
+	maxTotalBytes?: number;
 }
 
-function safeFileName(raw: string, fallback: string): string {
-	const base = basename(raw || fallback);
-	let clean = "";
-	for (let i = 0; i < base.length; i++) {
-		const code = base.charCodeAt(i);
-		const ch = base[i];
-		clean += code < 32 || ch === "/" || ch === "\\" ? "_" : ch;
-	}
-	return clean && clean !== "." && clean !== ".." ? clean : fallback;
+export interface DownloadOutputsOptions {
+	/** The task had runs before this one, so a listed file may have been deleted on purpose. */
+	continuesTask?: boolean;
+	maxFileBytes?: number;
+	maxTotalBytes?: number;
 }
+
+const IGNORED_WORKDIR_DIRS = new Set([".git", ".ssh", ".aws", ".gnupg", "node_modules", "__pycache__"]);
+
+const SENSITIVE_FILE_EXTENSIONS = new Set([".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ovpn"]);
+const SENSITIVE_EXACT_NAMES = new Set(["kubeconfig", "netrc", "_netrc", "htpasswd", "shadow", "master.key"]);
+
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const DANGEROUS_OUTPUT_NAMES = new Set(["desktop.ini", "autorun.inf"]);
+const UNICODE_BIDI_RE = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 
 function sha256(bytes: Buffer): string {
 	return createHash("sha256").update(bytes).digest("hex");
 }
 
-const MAX_UPLOAD_BYTES = 104_857_600;
+/**
+ * Explicit denylist for sensitive credential, key, and configuration files when
+ * scanning a local directory via `--workdir`.
+ */
+export function isSensitiveWorkdirFile(fileName: string): boolean {
+	const lower = fileName.toLowerCase();
+	if (lower === ".env" || lower.startsWith(".env.")) return true;
+	if (SENSITIVE_EXACT_NAMES.has(lower)) return true;
+	for (const ext of SENSITIVE_FILE_EXTENSIONS) {
+		if (lower.endsWith(ext)) return true;
+	}
+	if (
+		lower.startsWith("id_rsa") ||
+		lower.startsWith("id_ed25519") ||
+		lower.startsWith("id_ecdsa") ||
+		lower.startsWith("id_dsa")
+	) {
+		return true;
+	}
+	if (lower.includes("credential") || lower.includes("secret") || lower.includes("token")) {
+		return true;
+	}
+	if (lower.startsWith("gcloud") && lower.endsWith(".json")) {
+		return true;
+	}
+	if ((lower.startsWith("service-account") || lower.startsWith("service_account")) && lower.endsWith(".json")) {
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Recursively collect regular, non-sensitive files inside `--workdir`.
+ * Rejects symlinked workdir roots, skips internal symlinks/dotfiles/secret files/ignored dirs,
+ * and enforces file-count, per-file byte, and total byte limits.
+ */
+export function collectFilesFromDir(dir: string, opts?: CollectWorkdirOptions): string[] {
+	const maxFiles = opts?.maxFiles ?? MAX_WORKDIR_FILES;
+	const maxFileBytes = opts?.maxFileBytes ?? MAX_UPLOAD_BYTES;
+	const maxTotalBytes = opts?.maxTotalBytes ?? MAX_WORKDIR_TOTAL_BYTES;
+
+	const safeRoot = assertNoSymlinkSegments(dir, { allowMissingLeaf: false, label: "--workdir" });
+	const rootStat = lstatSync(safeRoot);
+	if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+		throw new ValidationError(`--workdir must be a real directory (symlinks are not allowed): '${dir}'.`);
+	}
+	const realRoot = realpathSync(safeRoot);
+	const realRootPrefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`;
+
+	const files: string[] = [];
+	let totalBytes = 0;
+
+	const walk = (cur: string) => {
+		for (const entry of readdirSync(cur, { withFileTypes: true })) {
+			const lowerName = entry.name.toLowerCase();
+			if (entry.name.startsWith(".") || entry.isSymbolicLink() || IGNORED_WORKDIR_DIRS.has(lowerName)) {
+				continue;
+			}
+			const full = join(cur, entry.name);
+			let st: ReturnType<typeof lstatSync>;
+			try {
+				st = lstatSync(full);
+			} catch {
+				continue;
+			}
+			if (st.isSymbolicLink()) continue;
+
+			if (st.isDirectory()) {
+				walk(full);
+			} else if (st.isFile()) {
+				if (isSensitiveWorkdirFile(entry.name)) {
+					opts?.onSensitiveFile?.(relative(realRoot, full));
+					continue;
+				}
+				const realFile = realpathSync(full);
+				if (!realFile.startsWith(realRootPrefix)) continue;
+
+				if (files.length >= maxFiles) {
+					throw new ValidationError(`--workdir exceeds maximum file limit (${maxFiles} files).`);
+				}
+				if (st.size > maxFileBytes) {
+					throw new ValidationError(
+						`File '${entry.name}' in --workdir exceeds the per-file size limit (${st.size} > ${maxFileBytes} bytes).`,
+					);
+				}
+				totalBytes += st.size;
+				if (totalBytes > maxTotalBytes) {
+					throw new ValidationError(
+						`--workdir total size exceeds maximum limit (${totalBytes} > ${maxTotalBytes} bytes).`,
+					);
+				}
+				files.push(full);
+			}
+		}
+	};
+
+	walk(realRoot);
+	return files.sort();
+}
+
+/**
+ * Strictly validate an output filename received from the API before writing inside `--download-outputs`.
+ * Rejects path traversal (`..`), path separators (`/` or `\`), dotfiles (`.bashrc`, `.env`, etc.),
+ * control characters, Unicode bidi overrides, Windows reserved names, and dangerous auto-run filenames.
+ */
+export function validateOutputFileName(raw: string): string {
+	if (typeof raw !== "string" || raw.length === 0) {
+		throw new ValidationError("Output filename is empty.");
+	}
+	if (Buffer.byteLength(raw, "utf-8") > 255) {
+		throw new ValidationError("Output filename exceeds 255 bytes.");
+	}
+	if (raw === "." || raw === ".." || raw.startsWith(".")) {
+		throw new ValidationError(`Refusing unsafe dotfile/hidden output filename: '${sanitizeErrorMessage(raw, 80)}'.`);
+	}
+	if (raw.includes("/") || raw.includes("\\") || raw.includes(":")) {
+		throw new ValidationError(
+			`Refusing output filename containing path separator or drive qualifier: '${sanitizeErrorMessage(raw, 80)}'.`,
+		);
+	}
+	if (raw.includes("..")) {
+		throw new ValidationError(`Refusing output filename containing '..': '${sanitizeErrorMessage(raw, 80)}'.`);
+	}
+	if (raw.endsWith(".") || raw.endsWith(" ") || raw.startsWith(" ")) {
+		throw new ValidationError(
+			`Refusing output filename with leading/trailing space or trailing dot: '${sanitizeErrorMessage(raw, 80)}'.`,
+		);
+	}
+	for (let i = 0; i < raw.length; i++) {
+		const code = raw.charCodeAt(i);
+		if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+			throw new ValidationError("Refusing output filename containing control characters.");
+		}
+	}
+	if (UNICODE_BIDI_RE.test(raw)) {
+		throw new ValidationError("Refusing output filename containing bidirectional control characters.");
+	}
+	if (WINDOWS_RESERVED_NAME_RE.test(raw) || DANGEROUS_OUTPUT_NAMES.has(raw.toLowerCase())) {
+		throw new ValidationError(`Refusing reserved or unsafe output filename: '${sanitizeErrorMessage(raw, 80)}'.`);
+	}
+	return raw;
+}
+
+function sanitizeFallbackId(id: string): string {
+	const cleaned = id.replace(/[^A-Za-z0-9_-]/g, "_").replace(/^\.+/, "");
+	return cleaned.length > 0 ? cleaned.slice(0, 120) : "output";
+}
+
+function resolveCandidateOutputName(rawName: unknown, fallbackId: string): string {
+	if (typeof rawName === "string" && rawName.length > 0) {
+		return validateOutputFileName(rawName);
+	}
+	return validateOutputFileName(`${sanitizeFallbackId(fallbackId)}.dat`);
+}
+
+function uniqueDestName(realOutDir: string, desiredName: string, usedNames: Set<string>): string {
+	const ext = extname(desiredName);
+	const stem = ext ? desiredName.slice(0, -ext.length) : desiredName;
+	let candidate = desiredName;
+	let n = 2;
+	while (true) {
+		const lower = candidate.toLowerCase();
+		let exists = usedNames.has(lower);
+		if (!exists) {
+			try {
+				const st = lstatSync(join(realOutDir, candidate));
+				if (st.isSymbolicLink()) {
+					throw new ValidationError(`Refusing to write output near existing symlink '${candidate}'.`);
+				}
+				exists = true;
+			} catch (err) {
+				if (!isErrnoCode(err, "ENOENT")) throw err;
+			}
+		}
+		if (!exists) break;
+		candidate = `${stem}-${n}${ext}`;
+		n++;
+	}
+	usedNames.add(candidate.toLowerCase());
+	return candidate;
+}
+
+function validateOutputDirUpfront(dirPath: string): void {
+	const resolved = normalizeSystemRootAlias(resolve(dirPath));
+	const parsed = parse(resolved);
+	const segments = resolved.slice(parsed.root.length).split(sep).filter(Boolean);
+	let cur = parsed.root;
+	for (const seg of segments) {
+		cur = join(cur, seg);
+		try {
+			const st = lstatSync(cur);
+			if (st.isSymbolicLink()) {
+				throw new ValidationError(`Refusing --download-outputs directory containing symlink '${cur}'.`);
+			}
+			if (!st.isDirectory()) {
+				throw new ValidationError(`--download-outputs path exists and is not a directory: '${cur}'.`);
+			}
+		} catch (err) {
+			if (isErrnoCode(err, "ENOENT")) {
+				break;
+			}
+			throw err;
+		}
+	}
+}
+
+export function validateTraceOutPathUpfront(tracePath: string): string {
+	const safePath = assertNoSymlinkSegments(tracePath, { allowMissingLeaf: true, label: "--trace-out" });
+	try {
+		const st = lstatSync(safePath);
+		if (st.isSymbolicLink()) {
+			throw new ValidationError(`Refusing to write --trace-out to symlink: '${safePath}'.`);
+		}
+		if (!st.isFile()) {
+			throw new ValidationError(`--trace-out exists and is not a regular file: '${safePath}'.`);
+		}
+	} catch (err) {
+		if (!isErrnoCode(err, "ENOENT")) throw err;
+	}
+	return safePath;
+}
+
+export function writeTraceFileSafely(tracePath: string, trace: Record<string, unknown>): string {
+	const scrubbed = scrubData(trace, { redactEmails: true });
+	return writeFileAtomicNoFollowSync(tracePath, JSON.stringify(scrubbed, null, 2), {
+		mode: 0o600,
+		label: "--trace-out",
+	});
+}
+
+/**
+ * Fetch paginated `/tasks/{id}/model-calls` ledger rows up to `maxPages` and extract
+ * deduplicated `items[].servedModel` strings (excluding tool/search entries in `used`).
+ */
+export async function collectTaskModelCalls(
+	client: Pick<ElnoraApiClient, "get">,
+	taskId: string,
+	maxPages = MAX_MODEL_CALL_PAGES,
+): Promise<CollectedModelCalls | null> {
+	const allItems: Record<string, unknown>[] = [];
+	const servedSet = new Set<string>();
+	const seenCursors = new Set<string>();
+	let used: unknown = null;
+	let cursor: string | undefined;
+	let pagesFetched = 0;
+	let hasMore = false;
+
+	for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+		let page: Record<string, unknown> | unknown[] | null;
+		try {
+			page = await client.get<Record<string, unknown>>("task_model_calls", {
+				pathParams: { id: taskId },
+				queryParams: {
+					used: pageIndex === 0 ? true : undefined,
+					limit: 100,
+					...(cursor ? { cursor } : {}),
+				},
+			});
+		} catch {
+			if (pageIndex === 0) return null;
+			hasMore = true;
+			break;
+		}
+
+		if (!page || typeof page !== "object") break;
+		pagesFetched++;
+
+		const pageObj = Array.isArray(page) ? { items: page } : (page as Record<string, unknown>);
+		if (pageIndex === 0 && "used" in pageObj) {
+			used = pageObj.used;
+		}
+
+		const pageItems = Array.isArray(pageObj.items) ? pageObj.items : [];
+		for (const rawItem of pageItems) {
+			if (!rawItem || typeof rawItem !== "object") continue;
+			const item = rawItem as Record<string, unknown>;
+			allItems.push(item);
+			const served = item.servedModel;
+			if (typeof served === "string") {
+				const trimmed = served.trim();
+				if (trimmed.length > 0) servedSet.add(trimmed);
+			}
+		}
+
+		const nextCursor =
+			typeof pageObj.nextCursor === "string" && pageObj.nextCursor.length > 0 ? pageObj.nextCursor : undefined;
+		const pageHasMore = pageObj.hasMore === true;
+
+		if (!pageHasMore || !nextCursor || seenCursors.has(nextCursor)) {
+			hasMore = false;
+			break;
+		}
+
+		seenCursors.add(nextCursor);
+		cursor = nextCursor;
+		hasMore = pageIndex + 1 >= maxPages;
+	}
+
+	return {
+		items: allItems,
+		used,
+		servedModels: [...servedSet],
+		hasMore,
+		pagesFetched,
+	};
+}
+
+/**
+ * Download what the run produced into a symlink-safe, contained directory with strict filename
+ * validation, streaming byte caps, and fail-closed error tracking: the inputs the agent changed, the
+ * workspace files the agent created (referenceType "output"), and the task attachments.
+ */
+export async function downloadTaskOutputs(
+	client: Pick<ElnoraApiClient, "get" | "getBytes" | "getPresignedBytes">,
+	taskId: string,
+	outDir: string,
+	taskDetail: Record<string, unknown> | null,
+	attachments: unknown,
+	uploaded: Iterable<UploadedArtifact>,
+	opts?: DownloadOutputsOptions,
+): Promise<{ downloaded: DownloadedArtifact[]; errors: FailedDownload[]; outputsMissing: boolean }> {
+	const maxFileBytes = opts?.maxFileBytes ?? MAX_DOWNLOAD_FILE_BYTES;
+	const maxTotalBytes = opts?.maxTotalBytes ?? MAX_DOWNLOAD_TOTAL_BYTES;
+	const realOutDir = prepareSafeOutputDirSync(outDir, "--download-outputs");
+
+	const downloaded: DownloadedArtifact[] = [];
+	const errors: FailedDownload[] = [];
+	const seenIds = new Set<string>();
+	const usedNames = new Set<string>();
+	let totalDownloadedBytes = 0;
+	let outputsMissing = false;
+
+	/** Run one download. An error is listed and does not stop the others. */
+	const attempt = async (fileId: string, name: unknown, download: () => Promise<void>, mayBeGone = false) => {
+		try {
+			await download();
+		} catch (err) {
+			errors.push({ fileId, fileName: String(name ?? fileId), error: sanitizeErrorMessage(err) });
+			if (!(mayBeGone && err instanceof NotFoundError)) outputsMissing = true;
+		}
+	};
+
+	/** Read a file within the byte limits. */
+	const read = async (name: string, get: (maxBytes: number) => Promise<BinaryResponse>): Promise<BinaryResponse> => {
+		const limit = Math.min(maxFileBytes, maxTotalBytes - totalDownloadedBytes);
+		if (limit <= 0) {
+			throw new ValidationError(`Output download total byte limit (${maxTotalBytes} bytes) exceeded.`);
+		}
+		const file = await get(limit);
+		if (file.exceededLimit || file.bytes.byteLength > limit) {
+			throw new ValidationError(
+				`Output '${name}' exceeds download size limit (${file.sizeBytes ?? file.bytes.byteLength} > ${limit} bytes).`,
+			);
+		}
+		return file;
+	};
+	const readWorkspaceFile = (id: string, name: string) =>
+		read(name, (maxBytes) => client.getBytes("file_download", { pathParams: { id }, maxBytes }));
+
+	const save = (fileId: string, cleanName: string, { bytes, contentType }: BinaryResponse) => {
+		const fileName = uniqueDestName(realOutDir, cleanName, usedNames);
+		const localPath = writeContainedFileExclusiveSync(realOutDir, fileName, bytes);
+		totalDownloadedBytes += bytes.byteLength;
+		downloaded.push({
+			fileId,
+			fileName,
+			localPath,
+			sizeBytes: bytes.byteLength,
+			sha256: sha256(bytes),
+			contentType,
+		});
+	};
+
+	// First, because the list below calls an edited input an input and would skip it.
+	for (const input of uploaded) {
+		seenIds.add(input.fileId);
+		await attempt(input.fileId, input.fileName, async () => {
+			const file = await readWorkspaceFile(input.fileId, input.fileName);
+			if (sha256(file.bytes) !== input.sha256) save(input.fileId, validateOutputFileName(input.fileName), file);
+		});
+	}
+
+	const fileRefs = Array.isArray(taskDetail?.fileReferences)
+		? (taskDetail.fileReferences as Record<string, unknown>[])
+		: [];
+	for (const ref of fileRefs) {
+		const refType = String(ref.referenceType ?? "").toLowerCase();
+		if (refType && refType !== "output") continue;
+		const fid = String(ref.fileId ?? ref.id ?? "");
+		if (!fid || seenIds.has(fid)) continue;
+		seenIds.add(fid);
+		const rawName = ref.fileName ?? ref.name;
+		await attempt(
+			fid,
+			rawName,
+			async () => {
+				const cleanName = resolveCandidateOutputName(rawName, fid);
+				save(fid, cleanName, await readWorkspaceFile(fid, cleanName));
+			},
+			opts?.continuesTask,
+		);
+	}
+
+	const attList = Array.isArray(attachments)
+		? attachments
+		: attachments && typeof attachments === "object"
+			? (((attachments as Record<string, unknown>).items as unknown[]) ?? [])
+			: [];
+	for (const item of attList) {
+		const rec = item as Record<string, unknown>;
+		const aid = String(rec.id ?? rec.attachmentId ?? "");
+		const linkedFileId = rec.fileId ? String(rec.fileId) : "";
+		if (!aid || seenIds.has(aid) || (linkedFileId && seenIds.has(linkedFileId))) continue;
+		seenIds.add(aid);
+		const rawName = rec.filename ?? rec.fileName ?? rec.name;
+		await attempt(
+			linkedFileId || aid,
+			rawName,
+			async () => {
+				const cleanName = resolveCandidateOutputName(rawName, aid);
+				const link = (
+					await client.get<{ downloadUrl?: string }>("task_attachment_content", { pathParams: { id: taskId, aid } })
+				)?.downloadUrl;
+				if (typeof link === "string") {
+					save(
+						linkedFileId || aid,
+						cleanName,
+						await read(cleanName, (maxBytes) => client.getPresignedBytes(link, { maxBytes })),
+					);
+				} else if (linkedFileId) {
+					save(linkedFileId, cleanName, await readWorkspaceFile(linkedFileId, cleanName));
+				} else {
+					throw new ElnoraError("The platform gave no download link.");
+				}
+			},
+			opts?.continuesTask,
+		);
+	}
+
+	return { downloaded, errors, outputsMissing };
+}
 
 async function uploadLocalFile(
 	client: ElnoraApiClient,
 	localPath: string,
-	opts: { folderId?: string; taskId?: string },
+	folderId: string | undefined,
 ): Promise<UploadedArtifact> {
-	const fileName = basename(localPath);
+	const safePath = assertNoSymlinkSegments(localPath, { allowMissingLeaf: false, label: "--attach" });
+	const fileName = basename(safePath);
 	if (isHazardFilename(fileName)) {
 		throw new ValidationError(`File '${fileName}' has blocked hazard extension '${extractExtension(fileName)}'.`);
 	}
-	const bytes = readBoundedFileSync(localPath, MAX_UPLOAD_BYTES, {
+	const bytes = readBoundedFileSync(safePath, MAX_UPLOAD_BYTES, {
+		rejectSymlinks: true,
+		label: "--attach",
 		emptyMessage: `Cannot attach empty 0-byte file '${fileName}'.`,
 		tooLargeMessage: (size) => `File '${fileName}' exceeds the 100 MB upload limit (${size} bytes).`,
 	});
 	const mime = guessMimeType(fileName);
-	const endpoint = opts.folderId ? "folder_upload" : "file_upload";
+	const endpoint = folderId ? "folder_upload" : "file_upload";
 	const body: Record<string, unknown> = {
 		fileName,
 		contentType: mime,
 		fileSizeBytes: bytes.byteLength,
-		...(opts.folderId ? { folderId: opts.folderId } : {}),
-		...(opts.taskId ? { taskId: opts.taskId } : {}),
+		...(folderId ? { folderId } : {}),
 	};
 	const init = await client.post<{
 		fileId?: string;
@@ -137,7 +582,7 @@ async function uploadLocalFile(
 		versionId?: string;
 		uploadUrl?: string;
 		url?: string;
-	}>(endpoint, body, opts.folderId ? { pathParams: { id: opts.folderId } } : undefined);
+	}>(endpoint, body, folderId ? { pathParams: { id: folderId } } : undefined);
 	const fileId = init.fileId ?? init.id;
 	const versionId = init.versionId;
 	const uploadUrl = init.uploadUrl ?? init.url;
@@ -153,7 +598,7 @@ async function uploadLocalFile(
 		fileId,
 		versionId,
 		fileName,
-		localPath,
+		localPath: safePath,
 		sizeBytes: bytes.byteLength,
 		sha256: sha256(bytes),
 	};
@@ -187,6 +632,8 @@ export function addRunCommand(program: Command): void {
 			const startedAt = new Date().toISOString();
 			const startMs = Date.now();
 
+			let validatedTraceOutPath: string | undefined;
+
 			const trace: Record<string, unknown> = {
 				cliVersion: VERSION,
 				startedAt,
@@ -198,25 +645,61 @@ export function addRunCommand(program: Command): void {
 			};
 
 			const flushTrace = () => {
-				if (!opts.traceOut) return;
+				if (!validatedTraceOutPath) return;
 				trace.endedAt = new Date().toISOString();
 				trace.durationMs = Date.now() - startMs;
 				try {
-					writeFileSync(opts.traceOut as string, JSON.stringify(scrubData(trace), null, 2), "utf-8");
+					writeTraceFileSafely(validatedTraceOutPath, trace);
 				} catch (err) {
-					process.stderr.write(
-						`Warning: failed to write trace file: ${err instanceof Error ? err.message : String(err)}\n`,
-					);
+					process.stderr.write(`Warning: failed to write trace file: ${sanitizeErrorMessage(err)}\n`);
 				}
 			};
 
+			const printError = (error: Error) => {
+				const text =
+					jsonMode || !process.stderr.isTTY
+						? JSON.stringify(formatErrorPayload(error), null, 2)
+						: formatErrorForHuman(error);
+				process.stderr.write(`${text}\n`);
+			};
+
 			try {
+				// 0. Validate local filesystem targets upfront before creating any remote task.
+				if (opts.traceOut) {
+					validatedTraceOutPath = validateTraceOutPathUpfront(opts.traceOut as string);
+				}
+				if (opts.downloadOutputs) {
+					validateOutputDirUpfront(opts.downloadOutputs as string);
+				}
+
+				const explicitAttachPaths: string[] = [];
+				for (const rawAttach of (opts.attach as string[]) ?? []) {
+					const safePath = assertNoSymlinkSegments(rawAttach, { allowMissingLeaf: false, label: "--attach" });
+					const st = lstatSync(safePath);
+					if (st.isSymbolicLink() || !st.isFile()) {
+						throw new ValidationError(`--attach must be a regular file (symlinks are not allowed): '${rawAttach}'.`);
+					}
+					explicitAttachPaths.push(safePath);
+				}
+				const heldBack: string[] = [];
+				const workdirPaths = opts.workdir
+					? collectFilesFromDir(opts.workdir as string, { onSensitiveFile: (path) => heldBack.push(path) })
+					: [];
+				if (heldBack.length > 0) {
+					process.stderr.write(
+						`Not attached from --workdir, because the name looks like a secret: ${stripControlChars(heldBack.join(", "))}. Use --attach for a file that is safe to send.\n`,
+					);
+				}
+				const attachPaths = [...explicitAttachPaths, ...workdirPaths];
+
 				// 1. Resolve prompt text
 				let prompt = "";
 				if (opts.promptFile) {
 					const pfPath = opts.promptFile as string;
 					prompt = readBoundedFileSync(pfPath, MAX_PROMPT_CHARS * 4, {
 						allowEmpty: true,
+						rejectSymlinks: true,
+						label: "--prompt-file",
 						tooLargeMessage: () => `Prompt file exceeds maximum allowed size (${MAX_PROMPT_CHARS * 4} bytes).`,
 					}).toString("utf-8");
 				} else if (promptArg === "-") {
@@ -270,16 +753,12 @@ export function addRunCommand(program: Command): void {
 				}
 				trace.taskId = taskId;
 
-				// 3. Upload any --attach / --workdir inputs
-				const attachPaths: string[] = [...((opts.attach as string[]) ?? [])];
-				if (opts.workdir) {
-					attachPaths.push(...collectFilesFromDir(opts.workdir as string));
-				}
+				// 3. Upload validated --attach / --workdir inputs
 				const uploaded: UploadedArtifact[] = [];
 				for (const p of attachPaths) {
 					// No task id here: the platform would file the upload as an output of the task. The message below
 					// names the files in referencedFileIds, which links them as inputs.
-					uploaded.push(await uploadLocalFile(client, p, { folderId: opts.folder as string | undefined }));
+					uploaded.push(await uploadLocalFile(client, p, opts.folder as string | undefined));
 				}
 				trace.uploadedFiles = uploaded;
 
@@ -312,25 +791,16 @@ export function addRunCommand(program: Command): void {
 						process.stdout.write(`${stripControlChars(String(finalMessage.content), true)}\n`);
 					}
 				}
-				reportOutcome(outcome);
-
 				trace.finalMessage = finalMessage;
 
-				// 6. Collect benchmark provenance (best-effort so missing optional endpoints never break run)
-				const failedDownloads: FailedDownload[] = [];
-				let outputsMissing = false;
-				const failDownload = (fileId: string, fileName: string, err: unknown, mayBeGone = false) => {
-					const { error } = formatErrorPayload(err instanceof Error ? err : new Error(String(err)));
-					failedDownloads.push({ fileId, fileName, error });
-					process.stderr.write(`Download failed: ${stripControlChars(`${fileName}: ${error}`)}\n`);
-					// A file of an earlier run may have been deleted on purpose.
-					if (!(mayBeGone && err instanceof NotFoundError)) outputsMissing = true;
-				};
+				// 6. Collect benchmark provenance (best-effort so missing optional endpoints never break run).
+				// Only the two lists that --download-outputs needs must be readable.
+				const unreadLists: FailedDownload[] = [];
 				const unknownList = (list: string) => (err: unknown) => {
-					if (opts.downloadOutputs) failDownload("", `(${list} of the task)`, err);
+					unreadLists.push({ fileId: "", fileName: `(${list} of the task)`, error: sanitizeErrorMessage(err) });
 					return null;
 				};
-				const [whoami, taskDetail, modelCalls, usage, workRecord, attachments] = await Promise.all([
+				const [whoami, taskDetail, collectedModelCalls, usage, workRecord, attachments] = await Promise.all([
 					earlyWhoami ?? readWhoami(),
 					client
 						.get<Record<string, unknown>>("task", {
@@ -338,12 +808,7 @@ export function addRunCommand(program: Command): void {
 							queryParams: { includeMessages: false },
 						})
 						.catch(unknownList("file list")),
-					client
-						.get<Record<string, unknown>>("task_model_calls", {
-							pathParams: { id: taskId },
-							queryParams: { used: true, limit: 100 },
-						})
-						.catch(() => null),
+					collectTaskModelCalls(client, taskId),
 					client.get("task_usage", { pathParams: { id: taskId } }).catch(() => null),
 					client.get("task_work_record", { pathParams: { id: taskId } }).catch(() => null),
 					client.get("task_attachments", { pathParams: { id: taskId } }).catch(unknownList("attachment list")),
@@ -357,106 +822,46 @@ export function addRunCommand(program: Command): void {
 							authType: whoami.authType,
 						}
 					: null;
-				trace.modelCalls = modelCalls;
-				trace.servedModels =
-					modelCalls && typeof modelCalls === "object" && "used" in modelCalls ? modelCalls.used : null;
+				const { servedModels = null, ...modelCalls } = collectedModelCalls ?? {};
+				trace.modelCalls = collectedModelCalls ? modelCalls : null;
+				trace.servedModels = servedModels;
 				trace.usage = usage;
 				trace.workRecord = workRecord;
 
-				// 7. Download outputs binary-safely if --download-outputs was specified.
-				// Collects the files uploaded by this run that the agent changed, the agent-created workspace outputs
-				// (task.fileReferences where referenceType === "output"), and the task attachments
-				// (downloaded via task_attachment_content).
-				const downloaded: DownloadedArtifact[] = [];
+				outcome = withTaskStatus(outcome, taskDetail);
+				reportOutcome(outcome);
+				if (outcome.status === "failed" || outcome.status === "cancelled") {
+					const reason = sanitizeErrorMessage(finalMessage.content || "The agent gave no reason.");
+					const error = new ElnoraError(`Task ${taskId} ${outcome.status}: ${reason}`, { code: "TASK_FAILED" });
+					trace.error = formatErrorPayload(error);
+					printError(error);
+				}
+
+				// 7. Download outputs binary-safely if --download-outputs was specified. A missing file never exits 0.
+				let downloaded: DownloadedArtifact[] = [];
+				let failedDownloads: FailedDownload[] = [];
+				let outputsMissing = false;
 				if (opts.downloadOutputs) {
-					const outDir = resolve(opts.downloadOutputs as string);
-					mkdirSync(outDir, { recursive: true });
-					const seenIds = new Set<string>();
-					const usedNames = new Set<string>();
-					const continuesTask = Boolean(opts.task);
-
-					const save = (fileId: string, name: string, bytes: Buffer, contentType: string) => {
-						const { fileName, dest } = uniqueDestPath(outDir, name, usedNames);
-						writeFileSync(dest, bytes, { flag: "wx" });
-						downloaded.push({
-							fileId,
-							fileName,
-							localPath: dest,
-							sizeBytes: bytes.byteLength,
-							sha256: sha256(bytes),
-							contentType,
-						});
-					};
-
-					// First, because the list below calls an edited input an input and would skip it.
-					for (const input of uploaded) {
-						seenIds.add(input.fileId);
-						try {
-							const { bytes, contentType } = await client.getBytes("file_download", {
-								pathParams: { id: input.fileId },
-							});
-							if (sha256(bytes) !== input.sha256) save(input.fileId, input.fileName, bytes, contentType);
-						} catch (err) {
-							failDownload(input.fileId, input.fileName, err);
-						}
-					}
-
-					const fileRefs = Array.isArray(taskDetail?.fileReferences)
-						? (taskDetail.fileReferences as Record<string, unknown>[])
-						: [];
-					for (const ref of fileRefs) {
-						const refType = String(ref.referenceType ?? "").toLowerCase();
-						if (refType && refType !== "output") continue;
-						const fid = String(ref.fileId ?? ref.id ?? "");
-						if (!fid || seenIds.has(fid)) continue;
-						seenIds.add(fid);
-						const rawName = String(ref.fileName ?? ref.name ?? `${fid}.bin`);
-						const cleanName = safeFileName(rawName, `${fid}.bin`);
-						try {
-							const { bytes, contentType } = await client.getBytes("file_download", { pathParams: { id: fid } });
-							save(fid, cleanName, bytes, contentType);
-						} catch (err) {
-							failDownload(fid, cleanName, err, continuesTask);
-						}
-					}
-
-					const attList = Array.isArray(attachments)
-						? attachments
-						: attachments && typeof attachments === "object"
-							? (((attachments as Record<string, unknown>).items as unknown[]) ?? [])
-							: [];
-					for (const item of attList) {
-						const rec = item as Record<string, unknown>;
-						const aid = String(rec.id ?? rec.attachmentId ?? "");
-						const linkedFileId = rec.fileId ? String(rec.fileId) : "";
-						if (!aid || (linkedFileId && seenIds.has(linkedFileId))) continue;
-						if (seenIds.has(aid)) continue;
-						seenIds.add(aid);
-						const rawName = String(rec.filename ?? rec.fileName ?? rec.name ?? `${aid}.bin`);
-						const cleanName = safeFileName(rawName, `${aid}.bin`);
-						try {
-							const contentMeta = await client.get<{ downloadUrl?: string }>("task_attachment_content", {
-								pathParams: { id: taskId, aid },
-							});
-							let bytes: Buffer;
-							let contentType = String(rec.contentType ?? "application/octet-stream");
-							if (contentMeta && typeof contentMeta === "object" && typeof contentMeta.downloadUrl === "string") {
-								const dl = await client.getPresignedBytes(contentMeta.downloadUrl);
-								bytes = dl.bytes;
-								contentType = dl.contentType || contentType;
-							} else if (linkedFileId) {
-								const res = await client.getBytes("file_download", { pathParams: { id: linkedFileId } });
-								bytes = res.bytes;
-								contentType = res.contentType;
-							} else {
-								throw new ElnoraError("The platform gave no download link.");
-							}
-							save(linkedFileId || aid, cleanName, bytes, contentType);
-						} catch (err) {
-							failDownload(linkedFileId || aid, cleanName, err, continuesTask);
-						}
+					const result = await downloadTaskOutputs(
+						client,
+						taskId,
+						opts.downloadOutputs as string,
+						taskDetail,
+						attachments,
+						uploaded,
+						{ continuesTask: Boolean(opts.task) },
+					);
+					downloaded = result.downloaded;
+					failedDownloads = [...unreadLists, ...result.errors];
+					outputsMissing = result.outputsMissing || unreadLists.length > 0;
+					if (failedDownloads.length > 0) {
+						const names = failedDownloads.map((f) => `${f.fileName}: ${f.error}`).join("; ");
+						const summary = stripControlChars(`Failed to download ${failedDownloads.length} output(s): ${names}`);
+						if (outputsMissing) printError(new ElnoraError(summary, { code: "OUTPUT_DOWNLOAD_FAILED" }));
+						else process.stderr.write(`${summary}\n`);
 					}
 				}
+
 				const exitCode = exitCodeOf(outcome) || (outputsMissing ? 1 : 0);
 				const result = { status: outcome.status, partial: outcome.partial, stopReason: outcome.stopReason };
 				trace.downloadedOutputs = downloaded;
@@ -466,36 +871,26 @@ export function addRunCommand(program: Command): void {
 				if (exitCode !== 0) process.exitCode = exitCode;
 
 				if (jsonMode) {
-					console.log(
-						JSON.stringify(
-							{
-								taskId,
-								...result,
-								content: finalMessage.content ?? "",
-								uploadedFiles: uploaded,
-								downloadedOutputs: downloaded,
-								failedDownloads,
-								usage,
-							},
-							null,
-							parentOpts.compact ? 0 : 2,
-						),
-					);
+					const payload = scrubData({
+						taskId,
+						...result,
+						content: finalMessage.content ?? "",
+						uploadedFiles: uploaded,
+						downloadedOutputs: downloaded,
+						failedDownloads,
+						usage,
+					});
+					console.log(JSON.stringify(payload, null, parentOpts.compact ? 0 : 2));
 				}
 			} catch (err) {
 				const error = err instanceof Error ? err : new Error(String(err));
-				const code =
-					error instanceof ElnoraError && error.code === "RESPONSE_TIMEOUT" ? TIMEOUT_EXIT_CODE : getExitCode(error);
-				trace.status = code === TIMEOUT_EXIT_CODE ? "timeout" : "failed";
+				const code = getExitCode(error);
+				trace.status = code === 124 ? "timeout" : "failed";
 				trace.exitCode = code;
 				trace.error = formatErrorPayload(error);
 				flushTrace();
 
-				if (jsonMode || !process.stderr.isTTY) {
-					process.stderr.write(`${JSON.stringify(formatErrorPayload(error), null, 2)}\n`);
-				} else {
-					process.stderr.write(`${formatErrorForHuman(error)}\n`);
-				}
+				printError(error);
 				process.exit(code);
 			}
 		});

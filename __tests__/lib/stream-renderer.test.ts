@@ -141,6 +141,21 @@ describe("StreamRenderer", () => {
 		expect(output).toContain("Pipeline failed");
 	});
 
+	test("scrubs tokens, presigned query strings, and stack traces on error events", () => {
+		const renderer = new StreamRenderer();
+		renderer.renderEvent({
+			type: "error",
+			content:
+				"Failed with Bearer secret_tok_abc123 and https://bucket.s3.amazonaws.com/out.pdf?X-Amz-Signature=sig999\n    at run (/app/stream.ts:1:1)",
+		});
+		const output = stderrWrite.mock.calls.map((c) => String(c[0])).join("");
+		expect(output).not.toContain("secret_tok_abc123");
+		expect(output).not.toContain("sig999");
+		expect(output).not.toContain("at run");
+		expect(output).toContain("Bearer [REDACTED]");
+		expect(output).toContain("https://bucket.s3.amazonaws.com/out.pdf?[REDACTED]");
+	});
+
 	test("writes timeout to stderr", () => {
 		const renderer = new StreamRenderer();
 		renderer.renderEvent({ type: "timeout" });

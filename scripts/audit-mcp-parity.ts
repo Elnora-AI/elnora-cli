@@ -7,7 +7,8 @@
  *   tsx scripts/audit-mcp-parity.ts --sibling-path ../elnora-mcp-server
  *   tsx scripts/audit-mcp-parity.ts --live http://localhost:3160/mcp --header "X-API-Key: $KEY"
  *
- * Exit 0 if parity is clean, exit 1 on drift.
+ * Exit 0 if parity is clean (zero missing tools, zero extra tools, zero unexpected
+ * parameter mismatches), exit 1 on any drift.
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -47,16 +48,13 @@ const ALLOWED_PARAM_DIFFERENCES: Record<string, { cli?: string[]; mcp?: string[]
 	elnora_tasks_attachmentContent: { cli: ["outputFile"] },
 	elnora_orgs_export: { cli: ["outputFile"] },
 	// The CLI can wait for the reply; the MCP server returns at once.
-	// With the CLI, files go along with `run --attach` or `tasks send --file-refs`.
-	elnora_tasks_create: { cli: ["stream", "timeout", "wait"], mcp: ["fileRefs"] },
+	elnora_tasks_create: { cli: ["stream", "timeout", "wait"] },
 	elnora_tasks_send: { cli: ["stream", "timeout", "wait"] },
 	// The CLI reads local files; an MCP client names the file and sends the bytes itself.
-	elnora_files_upload: { cli: ["filePath", "folder", "task"], mcp: ["fileSizeBytes", "folderId", "taskId"] },
-	elnora_files_uploadBatch: { cli: ["concurrency", "filePaths", "folder", "task"], mcp: ["items"] },
+	elnora_files_upload: { cli: ["filePath"], mcp: ["fileSizeBytes"] },
+	elnora_files_uploadBatch: { cli: ["concurrency", "filePaths", "folderId", "taskId"], mcp: ["items"] },
 	elnora_design: { cli: ["filePath"] },
 	// Structured values are JSON text on a command line.
-	elnora_files_edit: { cli: ["opsJson"], mcp: ["ops"] },
-	elnora_folders_uploadBatch: { cli: ["itemsJson"], mcp: ["items"] },
 	elnora_skills: { cli: ["checksJson", "paramsJson"], mcp: ["checks", "params"] },
 	// The same, and the MCP server filters the provider registry to keep answers short.
 	elnora_connections: { cli: ["headersJson"], mcp: ["category", "headers", "q"] },
@@ -67,17 +65,6 @@ const ALLOWED_PARAM_DIFFERENCES: Record<string, { cli?: string[]; mcp?: string[]
 	elnora_bulk: { cli: ["dryRun", "pairs"], mcp: ["unsharePairs", "uploads"] },
 	// CSV to a local file, JSON text, and one `id` in MCP for both kinds of id. The CLI has no `tz` yet.
 	elnora_credits_usage: { cli: ["outputFile", "queryJson", "rowId", "viewId"], mcp: ["id", "querySpec", "tz"] },
-	// `project` is a released flag. The CLI cannot set the rest yet; `files create-version` adds the content.
-	elnora_files_create: { cli: ["project"], mcp: ["content", "contentType", "description", "tags"] },
-	elnora_files_update: { mcp: ["description", "tags"] },
-	// Released project flags. They stay so that scripts keep working.
-	elnora_files_fork: { cli: ["targetProject"] },
-	elnora_files_searchContent: { cli: ["project"] },
-	elnora_folders_create: { cli: ["project"] },
-	elnora_protocols_generate: { cli: ["project"] },
-	elnora_search_fileContent: { cli: ["projectId"] },
-	// A second name for `query`.
-	elnora_orgs_directory: { mcp: ["q"] },
 };
 
 /**
@@ -317,7 +304,7 @@ function parseArgs(argv: string[]): { siblingPath: string; liveUrl?: string; hea
 		headers: {} as Record<string, string>,
 	};
 	for (let i = 0; i < argv.length; i++) {
-		if (argv[i] === "--sibling-path" && argv[i + 1]) {
+		if ((argv[i] === "--sibling-path" || argv[i] === "--mcp-repo") && argv[i + 1]) {
 			args.siblingPath = argv[i + 1];
 			i++;
 		} else if (argv[i] === "--live" && argv[i + 1]) {

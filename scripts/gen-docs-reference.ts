@@ -14,7 +14,9 @@
 
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { Command } from "commander";
 import { z } from "zod";
+import { addRunCommand } from "../src/commands/run.js";
 import { buildRegistry } from "../src/core/build-registry.js";
 import type { ElnoraCommand } from "../src/core/command.js";
 
@@ -242,6 +244,38 @@ for (const group of allGroups) {
 	writeFileSync(join(outDir, `${group}.mdx`), body, "utf-8");
 }
 
+// `elnora run` is not in the registry: its page comes from the command itself.
+const program = new Command();
+addRunCommand(program);
+const [run] = program.commands;
+const runBlurb = "Run one prompt from start to finish: attach files, wait for the answer, download the outputs.";
+writeFileSync(
+	join(outDir, "run.mdx"),
+	`---
+title: "Run"
+description: ${frontmatterValue(runBlurb)}
+---
+
+${runBlurb}
+
+## elnora run
+
+\`\`\`bash
+elnora run ${run.usage()}
+\`\`\`
+
+| Option | Description |
+| --- | --- |
+${[
+	...run.registeredArguments.map((a) => [a.name(), a.description]),
+	...run.options.map((o) => [o.flags, o.description]),
+]
+	.map(([name, text]) => `| \`${name}\` | ${inlineText(text)} |`)
+	.join("\n")}
+`,
+	"utf-8",
+);
+
 // index page
 const indexBody = `---
 title: "CLI reference"
@@ -282,7 +316,7 @@ These apply to every command:
 
 | Command | Description |
 | --- | --- |
-| \`elnora run\` | Run one prompt from start to finish: attach files, wait for the answer, download the outputs. |
+| [\`elnora run\`](/docs/cli/run) | ${runBlurb} |
 | \`elnora setup\` | Configure your AI coding tools to use Elnora. |
 | \`elnora doctor\` | Diagnose your environment and auth. |
 | \`elnora whoami\` | Show the current authenticated identity. |
@@ -308,7 +342,7 @@ writeFileSync(join(outDir, "index.mdx"), indexBody, "utf-8");
 // meta.json controls sidebar order
 const meta = {
 	title: "CLI",
-	pages: ["index", ...renderedGroups],
+	pages: ["index", "run", ...renderedGroups],
 };
 writeFileSync(join(outDir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf-8");
 

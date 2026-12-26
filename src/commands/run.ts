@@ -95,6 +95,8 @@ export interface CollectWorkdirOptions {
 export interface DownloadOutputsOptions {
 	/** The task had runs before this one, so a listed file may have been deleted on purpose. */
 	continuesTask?: boolean;
+	/** The agent's saved reply. Its sources name the files that this run made. */
+	reply?: Record<string, unknown>;
 	maxFileBytes?: number;
 	maxTotalBytes?: number;
 }
@@ -499,7 +501,7 @@ export async function collectTaskModelCalls(
 /**
  * Download what the run produced into a symlink-safe, contained directory with strict filename
  * validation, streaming byte caps, and fail-closed error tracking: the inputs the agent changed, the
- * workspace files the agent created (referenceType "output"), and the task attachments.
+ * workspace files the agent created (named by the reply, or referenceType "output"), and the task attachments.
  */
 export async function downloadTaskOutputs(
 	client: Pick<ElnoraApiClient, "get" | "getBytes" | "getPresignedBytes">,
@@ -571,9 +573,17 @@ export async function downloadTaskOutputs(
 		});
 	}
 
-	const fileRefs = Array.isArray(taskDetail?.fileReferences)
-		? (taskDetail.fileReferences as Record<string, unknown>[])
+	const fileRefs: Record<string, unknown>[] = Array.isArray(taskDetail?.fileReferences)
+		? [...taskDetail.fileReferences]
 		: [];
+	// A file that the agent saved to the workspace is not in the task's own file list, only in its reply's sources.
+	const sources = (opts?.reply?.metadata as { sources?: unknown } | undefined)?.sources;
+	for (const source of (Array.isArray(sources) ? sources : []) as Record<string, unknown>[]) {
+		if (!source?.fileId || seenIds.has(String(source.fileId))) continue;
+		if (source.created === true || (await isWrittenByTask(client, String(source.fileId), taskId))) {
+			fileRefs.push({ fileId: source.fileId, fileName: source.title });
+		}
+	}
 	for (const ref of fileRefs) {
 		const refType = String(ref.referenceType ?? "").toLowerCase();
 		if (refType && refType !== "output") continue;
@@ -629,6 +639,14 @@ export async function downloadTaskOutputs(
 	}
 
 	return { downloaded, errors, outputsMissing };
+}
+
+/** Whether the task wrote the file's current version. The reply does not mark a file that was read before it was rewritten. */
+async function isWrittenByTask(client: Pick<ElnoraApiClient, "get">, id: string, taskId: string): Promise<boolean> {
+	const file = await client
+		.get<{ headVersion?: { sourceTaskId?: string } }>("file", { pathParams: { id } })
+		.catch(() => null);
+	return file?.headVersion?.sourceTaskId === taskId;
 }
 
 export async function uploadLocalFile(
@@ -983,7 +1001,7 @@ export function addRunCommand(program: Command): void {
 						taskDetail,
 						attachments,
 						uploaded,
-						{ continuesTask: Boolean(opts.task) },
+						{ continuesTask: Boolean(opts.task), reply: finalMessage },
 					);
 					downloaded = result.downloaded;
 					failedDownloads = [...unreadLists, ...result.errors];

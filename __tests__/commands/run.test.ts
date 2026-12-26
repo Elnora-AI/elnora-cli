@@ -320,6 +320,33 @@ describe("elnora run", () => {
 			expect(exitCode).toBe(1);
 		});
 
+		test("saves the workspace files that the agent made or rewrote, not those it only read", async () => {
+			const sources = [
+				{ type: "internal", title: "answer.txt", fileId: "f1", created: true },
+				{ type: "internal", title: "table.csv", fileId: "f2" },
+				{ type: "internal", title: "paper.pdf", fileId: "f3" },
+				{ type: "internal", title: "gone.md", fileId: "f4" },
+				{ type: "web", title: "A page", url: "https://example.org" },
+			];
+			fakePlatform({
+				...base,
+				[MESSAGES]: saved("Done.", { status: "completed", sources }),
+				[TASK]: { fileReferences: [] },
+				"GET /files/f1/download": () => new Response("42"),
+				"GET /files/f2": { headVersion: { sourceTaskId: TASK_ID } },
+				"GET /files/f2/download": () => new Response("a,b"),
+				"GET /files/f3": { headVersion: { sourceTaskId: null } },
+				"GET /files/f4": status(404),
+			});
+			const { out, exitCode } = await run(["--json", "--download-outputs", outDir]);
+			expect(JSON.parse(out).downloadedOutputs).toMatchObject([
+				{ fileId: "f1", fileName: "answer.txt" },
+				{ fileId: "f2", fileName: "table.csv" },
+			]);
+			expect(readFileSync(join(outDir, "answer.txt"), "utf8")).toBe("42");
+			expect(exitCode).toBe(0);
+		});
+
 		test.each([
 			["file list", { [TASK]: status(500) }],
 			["attachment list", { [TASK]: { fileReferences: [] }, [ATTACHMENTS]: status(500) }],

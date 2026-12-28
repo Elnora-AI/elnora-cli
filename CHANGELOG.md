@@ -5,6 +5,54 @@ All notable changes to the Elnora CLI will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.0.0](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.15...v3.0.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* run the agent from scripts, and commands for the rest of the platform ([#339](https://github.com/Elnora-AI/elnora-cli/issues/339))
+
+### Features
+
+* **cli:** `api-keys create`, `api-keys revoke`, `api-keys set-policy`, ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **cli:** `orgs create`, `orgs delete`, `orgs list-all`, `orgs ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **cli:** new commands for routines, skills, knowledge sources, ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **cli:** new exit codes. 2 for an unknown command, an unknown option ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **cli:** on the new commands, an option that can be on or off has two ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **cli:** the `projects` and `flags` commands and `folders list` are ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **files:** `files content`, `files version-content` and `tasks ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **files:** `files list` returns { items, page, pageSize, totalCount, ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **files:** `files restore` takes the version as `--version-id` and ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* run the agent from scripts, and commands for the rest of the platform ([#339](https://github.com/Elnora-AI/elnora-cli/issues/339)) ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **run:** `elnora run` sends a prompt with files, waits for the reply ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **tasks:** `--wait` and `--stream` wait up to 30 minutes for the ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **tasks:** `tasks get` includes the messages only with ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **whoami:** shows the user, the role and the scopes, and prints JSON ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+
+
+### Bug Fixes
+
+* **cli:** a command that changes something and shows it afterwards needs ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **cli:** a task title, a feedback title and a library folder name have ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **cli:** in CSV output, a text that a spreadsheet would run as a ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **deps:** bump hono from 4.13.18 to 4.13.28 ([#336](https://github.com/Elnora-AI/elnora-cli/issues/336)) ([7805036](https://github.com/Elnora-AI/elnora-cli/commit/7805036c624f355cebc5d1ff6c440a2591bcf347))
+* **doctor:** a failed check gives exit code 1, a redirect is a failed ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **files:** `files upload-batch` no longer ends with exit code 0 when a ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **files:** downloads keep names with letters outside English, such as ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **files:** key and password files and the settings folder of Google ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **library:** `library create-folder --parent` creates the folder inside ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **mcp:** `mcp serve --http` listens on 127.0.0.1 unless you set ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **mcp:** `mcp serve --stdio` uses the profile that you name with ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **output:** CSV shows a nested value as JSON ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **output:** words and code in an answer that only look like a secret ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **protocols:** `protocols generate` sends the description to the agent. ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **setup:** `setup` without a saved key no longer replaces a working key ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **tasks:** `tasks update --status` refuses a status that does not exist ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **tasks:** a mistyped id in `--file-refs` is refused. Before, the ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **tasks:** when the answer to a send is lost, the error says to look at ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **update:** `update --install` stops when it cannot check the download ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+* **update:** `update --install` works on Linux, and on macOS the updated ([c1184f3](https://github.com/Elnora-AI/elnora-cli/commit/c1184f3cd2c72d8018ba12476989edcda374c213))
+
 ## [2.6.15](https://github.com/Elnora-AI/elnora-cli/compare/v2.6.14...v2.6.15) (2026-12-11)
 
 

@@ -71,7 +71,7 @@ Claude will invoke the `elnora` CLI under the hood using the bundled skills. No 
 | CLI binary (macOS/Linux) | `~/.local/bin/elnora` |
 | CLI binary (Windows) | `%USERPROFILE%\.elnora\bin\elnora.exe` |
 | Auth / profiles | `~/.elnora/profiles.toml` (mode 0600) |
-| Claude Code skills | `~/.claude/plugins/marketplaces/elnora-plugins/elnora/skills/` (auto-updated) |
+| Claude Code skills | `~/.claude/plugins/cache/elnora-plugins/elnora/<version>/skills/` |
 | Claude Code settings | `~/.claude/settings.json` — look for `elnora@elnora-plugins: true` |
 
 ### Manual Plugin Setup

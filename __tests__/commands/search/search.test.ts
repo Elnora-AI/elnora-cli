@@ -6,8 +6,6 @@ import { registerSearchCommands } from "../../../src/commands/search/index.js";
 import { searchTasks } from "../../../src/commands/search/tasks.js";
 import type { CommandContext } from "../../../src/core/command.js";
 
-const PROJECT_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
-
 function mockContext(overrides?: { getResult?: unknown }): CommandContext {
 	return {
 		client: {
@@ -120,25 +118,17 @@ describe("search.fileContent", () => {
 		expect(searchFileContent.annotations?.readOnlyHint).toBe(true);
 	});
 
-	test("project is optional", () => {
+	test("uses default pagination values", () => {
 		const parsed = searchFileContent.inputSchema.parse({ query: "dna" });
-		expect(parsed.projectId).toBeUndefined();
 		expect(parsed.page).toBe(1);
+		expect(parsed.pageSize).toBe(25);
 	});
 
-	test("calls GET /search/file-content without project", async () => {
+	test("calls GET /search/file-content with query and pagination", async () => {
 		const ctx = mockContext({ getResult: { items: [] } });
 		await searchFileContent.execute({ query: "pcr", page: 1, pageSize: 25 }, ctx);
 		expect(ctx.client.get).toHaveBeenCalledWith("search_file_content", {
 			queryParams: { q: "pcr", page: 1, pageSize: 25 },
-		});
-	});
-
-	test("includes project filter when provided", async () => {
-		const ctx = mockContext({ getResult: { items: [] } });
-		await searchFileContent.execute({ query: "pcr", projectId: PROJECT_ID, page: 1, pageSize: 25 }, ctx);
-		expect(ctx.client.get).toHaveBeenCalledWith("search_file_content", {
-			queryParams: { q: "pcr", page: 1, pageSize: 25, project: PROJECT_ID },
 		});
 	});
 });

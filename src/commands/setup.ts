@@ -6,6 +6,7 @@
  */
 
 import type { Command } from "commander";
+import { attachGlobalOptions, resolveGlobalOptions } from "../adapters/cli.js";
 import { resolveApiKey } from "../lib/profiles.js";
 import { setupClaude } from "../lib/setup/claude.js";
 import { setupCodex } from "../lib/setup/codex.js";
@@ -41,6 +42,12 @@ async function runSetup(platforms: PlatformName[], profileName: string): Promise
 
 	let anyFailed = false;
 	for (const platform of platforms) {
+		// Without a key, writing the config would replace a working one with an empty key.
+		if (platform !== "claude" && !apiKey) {
+			console.error(fail(`${platform}: no API key found. Run 'elnora auth login', then 'elnora setup ${platform}'.`));
+			anyFailed = true;
+			continue;
+		}
 		const setupFn = PLATFORM_SETUP[platform];
 		const success = await setupFn(apiKey ?? "");
 		if (!success) anyFailed = true;
@@ -55,49 +62,59 @@ async function runSetup(platforms: PlatformName[], profileName: string): Promise
 export function addSetupCommand(program: Command): void {
 	const setup = program
 		.command("setup")
+		.enablePositionalOptions()
 		.description("Configure AI coding tools to use Elnora")
 		.option("--profile <name>", "API key profile to use", "default");
+	attachGlobalOptions(setup);
 
 	// Subcommands for specific platforms
-	setup
-		.command("claude")
-		.description("Set up Claude Code (skills + MCP server)")
-		.action(async () => {
-			const opts = setup.opts<{ profile: string }>();
-			console.error("");
-			await runSetup(["claude"], opts.profile);
-		});
+	attachGlobalOptions(
+		setup
+			.command("claude")
+			.description("Set up Claude Code (skills + MCP server)")
+			.action(async (_opts, cmd: Command) => {
+				const profile = resolveGlobalOptions(cmd).profile ?? "default";
+				console.error("");
+				await runSetup(["claude"], profile);
+			}),
+	);
 
-	setup
-		.command("cursor")
-		.description("Set up Cursor (MCP server)")
-		.action(async () => {
-			const opts = setup.opts<{ profile: string }>();
-			console.error("");
-			await runSetup(["cursor"], opts.profile);
-		});
+	attachGlobalOptions(
+		setup
+			.command("cursor")
+			.description("Set up Cursor (MCP server)")
+			.action(async (_opts, cmd: Command) => {
+				const profile = resolveGlobalOptions(cmd).profile ?? "default";
+				console.error("");
+				await runSetup(["cursor"], profile);
+			}),
+	);
 
-	setup
-		.command("vscode")
-		.description("Set up VS Code Copilot (MCP server)")
-		.action(async () => {
-			const opts = setup.opts<{ profile: string }>();
-			console.error("");
-			await runSetup(["vscode"], opts.profile);
-		});
+	attachGlobalOptions(
+		setup
+			.command("vscode")
+			.description("Set up VS Code Copilot (MCP server)")
+			.action(async (_opts, cmd: Command) => {
+				const profile = resolveGlobalOptions(cmd).profile ?? "default";
+				console.error("");
+				await runSetup(["vscode"], profile);
+			}),
+	);
 
-	setup
-		.command("codex")
-		.description("Set up OpenAI Codex (MCP server)")
-		.action(async () => {
-			const opts = setup.opts<{ profile: string }>();
-			console.error("");
-			await runSetup(["codex"], opts.profile);
-		});
+	attachGlobalOptions(
+		setup
+			.command("codex")
+			.description("Set up OpenAI Codex (MCP server)")
+			.action(async (_opts, cmd: Command) => {
+				const profile = resolveGlobalOptions(cmd).profile ?? "default";
+				console.error("");
+				await runSetup(["codex"], profile);
+			}),
+	);
 
 	// Default: auto-detect installed platforms
-	setup.action(async () => {
-		const opts = setup.opts<{ profile: string }>();
+	setup.action(async (_opts, cmd: Command) => {
+		const profile = resolveGlobalOptions(cmd).profile ?? "default";
 		console.error("");
 
 		const detected = detectPlatforms();
@@ -119,16 +136,19 @@ export function addSetupCommand(program: Command): void {
 		console.error("");
 
 		const platforms = installed.map((p) => p.name as PlatformName);
-		await runSetup(platforms, opts.profile);
+		await runSetup(platforms, profile);
 	});
 
 	// Top-level alias: `elnora setup-claude` → `elnora setup claude`
-	program
-		.command("setup-claude")
-		.description("Set up Claude Code (alias for 'setup claude')")
-		.option("--profile <name>", "API key profile to use", "default")
-		.action(async (opts: { profile: string }) => {
-			console.error("");
-			await runSetup(["claude"], opts.profile);
-		});
+	attachGlobalOptions(
+		program
+			.command("setup-claude")
+			.description("Set up Claude Code (alias for 'setup claude')")
+			.option("--profile <name>", "API key profile to use", "default")
+			.action(async (_opts, cmd: Command) => {
+				const profile = resolveGlobalOptions(cmd).profile ?? "default";
+				console.error("");
+				await runSetup(["claude"], profile);
+			}),
+	);
 }

@@ -21,6 +21,7 @@ vi.mock("../../../src/lib/profiles.js", async (importOriginal) => {
 			work: { api_key: "elnora_live_work_key_1234567890" },
 		}),
 		saveProfile: vi.fn().mockReturnValue("/home/user/.elnora/profiles.toml"),
+		getApiKey: vi.fn().mockReturnValue("elnora_live_saved_fixture_key"),
 		removeProfile: vi.fn().mockReturnValue(true),
 		listProfileNames: vi.fn().mockReturnValue(["default", "work"]),
 		validateProfileName: actual.validateProfileName,
@@ -93,6 +94,22 @@ describe("auth.login", () => {
 	test("throws ValidationError when no apiKey provided", async () => {
 		const ctx = mockContext();
 		await expect(authLogin.execute({}, ctx)).rejects.toThrow(ValidationError);
+	});
+
+	test("recommends rotating a saved key without passing it as an argument", async () => {
+		const originalTTY = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+		Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		try {
+			const input = authLogin.inputSchema.parse({ profile: "work" });
+			expect(await authLogin.execute(input, mockContext())).toBeNull();
+			const guidance = stderr.mock.calls.map(([chunk]) => String(chunk)).join("");
+			expect(guidance).toContain("elnora auth login --api-key-stdin --profile work");
+		} finally {
+			stderr.mockRestore();
+			if (originalTTY) Object.defineProperty(process.stdout, "isTTY", originalTTY);
+			else Reflect.deleteProperty(process.stdout, "isTTY");
+		}
 	});
 
 	test("defaults apiKeyStdin to false", () => {

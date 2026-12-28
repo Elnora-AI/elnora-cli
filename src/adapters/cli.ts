@@ -5,14 +5,15 @@
  * - z.string() → --flag <value> (required)
  * - z.string().optional() → --flag [value] (optional)
  * - z.number().default(1) → --flag <value> (default: 1)
- * - z.boolean() → --flag (boolean flag)
+ * - z.boolean() → --flag and --no-flag (nothing typed: nothing sent)
+ * - z.boolean().default(false) → --flag only
  * - z.enum([...]) → --flag <value> (choices)
  *
  * Convention: fields ending in "Id" that are required strings are
  * rendered as positional <argument> instead of --flag.
  */
 
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import type { ZodType } from "zod";
 import type { CommandContext } from "../core/command.js";
 import type { CommandRegistry } from "../core/registry.js";
@@ -43,6 +44,9 @@ export interface CommanderOption {
 	defaultValue?: unknown;
 	choices?: string[];
 	isArgument?: boolean;
+	isNumber?: boolean;
+	/** Boolean that also gets a --no-<flag> form, because leaving it out does not mean false. */
+	negatable?: boolean;
 }
 
 /**
@@ -138,7 +142,8 @@ export function zodToCommanderOptions(schema: ZodType): CommanderOption[] {
 				flags: `--${kebabKey}`,
 				description: meta.description,
 				required: false,
-				defaultValue: meta.defaultValue ?? false,
+				defaultValue: meta.defaultValue,
+				negatable: meta.defaultValue !== false,
 			});
 			continue;
 		}
@@ -150,6 +155,7 @@ export function zodToCommanderOptions(schema: ZodType): CommanderOption[] {
 			required: meta.required,
 			defaultValue: meta.defaultValue,
 			choices: meta.choices,
+			isNumber: meta.isNumber,
 		});
 	}
 
@@ -164,9 +170,108 @@ function kebabToCamel(str: string): string {
 	return str.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 }
 
+/** Global CLI options accepted before or after any subcommand. */
+const GLOBAL_OPTIONS = [
+	{ flags: "--compact", key: "compact", description: "Token-efficient minimal output" },
+	{
+		flags: "--output <format>",
+		key: "output",
+		description: "Output format: json, csv, table, markdown (default: table on a terminal, json when piped)",
+	},
+	{ flags: "--md", key: "md", description: "Markdown output (shorthand for --output markdown)" },
+	{ flags: "--fields <fields>", key: "fields", description: "Comma-separated fields to include" },
+	{ flags: "--profile <name>", key: "profile", description: "Named profile to use" },
+	{ flags: "--json", key: "json", description: "Force JSON output (even on a terminal)" },
+	{ flags: "--quiet", key: "quiet", description: "Suppress non-essential output (spinners, update notices)" },
+	{ flags: "--no-color", key: "color", description: "Disable colored output" },
+] as const;
+
+export interface GlobalOptions {
+	compact: boolean;
+	output?: string;
+	md: boolean;
+	fields?: string;
+	profile?: string;
+	json: boolean;
+	quiet: boolean;
+	color: boolean;
+}
+
+/**
+ * Attach hidden global options to a command so users can pass flags like
+ * `--json`, `--compact`, or `--profile` after a subcommand while keeping
+ * root `enablePositionalOptions()` isolation for `--version`.
+ */
+export function attachGlobalOptions(cmd: Command): Command {
+	for (const g of GLOBAL_OPTIONS) {
+		const longFlag = g.flags.split(/\s+/)[0];
+		if (cmd.options.some((o) => o.long === longFlag)) continue;
+		cmd.addOption(new Option(g.flags, g.description).hideHelp());
+	}
+	return cmd;
+}
+
+/**
+ * Resolve global options across the command chain (root -> leaf).
+ * Explicit CLI values on any command take precedence over defaults so
+ * child defaults never clobber parent CLI flags and vice versa.
+ */
+export function resolveGlobalOptions(cmd: Command): GlobalOptions {
+	const chain: Command[] = [];
+	let cur: Command | null = cmd;
+	while (cur) {
+		chain.push(cur);
+		cur = cur.parent;
+	}
+	chain.reverse();
+
+	const resolved: Record<string, unknown> = {
+		compact: false,
+		md: false,
+		json: false,
+		quiet: false,
+		color: true,
+	};
+
+	for (const node of chain) {
+		const opts = node.opts();
+		for (const { key } of GLOBAL_OPTIONS) {
+			const source = node.getOptionValueSource(key);
+			if (source === "cli") {
+				resolved[key] = opts[key];
+			} else if (source !== undefined && resolved[key] === undefined) {
+				resolved[key] = opts[key];
+			}
+		}
+	}
+
+	return resolved as unknown as GlobalOptions;
+}
+
 // ---------------------------------------------------------------------------
 // Program builder
 // ---------------------------------------------------------------------------
+
+/**
+ * Exit code for a bulk summary or a list of per-item rows with failed items;
+ * undefined when nothing failed. When every item failed with the same code
+ * (e.g. 3 for a rejected key), that code is kept; anything else is 1.
+ */
+function failureExitCode(result: unknown): number | undefined {
+	const summary = result as { failedCount?: unknown; results?: unknown };
+	const isList = Array.isArray(result);
+	const source = isList ? result : summary.results;
+	if (!Array.isArray(source)) return undefined;
+
+	const rows = source as ({ success?: unknown; exitCode?: number } | null)[];
+	const anyFailed = isList
+		? rows.some((row) => row?.success === false)
+		: typeof summary.failedCount === "number" && summary.failedCount > 0;
+	if (!anyFailed) return undefined;
+
+	const code = rows[0]?.exitCode;
+	return code !== undefined && rows.every((row) => row?.success === false && row.exitCode === code) ? code : 1;
+}
 
 /**
  * Build a Commander.js program from a CommandRegistry.
@@ -176,6 +281,7 @@ export function buildProgram(registry: CommandRegistry): Command {
 		.name("elnora")
 		.description("Elnora AI Platform CLI")
 		.version(VERSION)
+		.enablePositionalOptions()
 		.option("--compact", "Token-efficient minimal output", false)
 		.option(
 			"--output <format>",
@@ -189,7 +295,8 @@ export function buildProgram(registry: CommandRegistry): Command {
 		.option("--no-color", "Disable colored output");
 
 	for (const group of registry.groups()) {
-		const groupCmd = new Command(group).description(`Manage ${group}`);
+		const groupCmd = new Command(group).description(`Manage ${group}`).enablePositionalOptions();
+		attachGlobalOptions(groupCmd);
 		const commands = registry.byGroup(group);
 
 		for (const cmd of commands) {
@@ -222,19 +329,28 @@ export function buildProgram(registry: CommandRegistry): Command {
 				} else {
 					sub.option(opt.flags, describeOpt(opt), opt.defaultValue as string | boolean | undefined);
 				}
+				if (opt.negatable) sub.option(opt.flags.replace(/^--/, "--no-"), "Turn this off");
 			}
+			attachGlobalOptions(sub);
+
+			const commandFieldNames = new Set(opts.map((o) => fieldForFlags(o.flags)));
 
 			sub.action(async (...actionArgs: unknown[]) => {
 				try {
-					const parentOpts = program.opts();
+					const globalOpts = resolveGlobalOptions(sub);
 
 					// Collect arguments + options into a single input object
 					// Commander passes positional args first, then options object, then the Command
 					const commanderOpts = actionArgs[actionArgs.length - 2] as Record<string, unknown>;
 					const positionalArgs = actionArgs.slice(0, -2) as string[];
 
-					// Map positional args back to field names
-					const input: Record<string, unknown> = { ...commanderOpts };
+					// Keep only fields belonging to this command's schema (exclude injected global options)
+					const input: Record<string, unknown> = {};
+					for (const [key, value] of Object.entries(commanderOpts)) {
+						if (commandFieldNames.has(key)) {
+							input[key] = value;
+						}
+					}
 					const argDefs = opts.filter((o) => o.isArgument);
 					for (let i = 0; i < argDefs.length; i++) {
 						const fieldName = kebabToCamel(argDefs[i].flags.replace(/[<>]/g, ""));
@@ -248,18 +364,21 @@ export function buildProgram(registry: CommandRegistry): Command {
 						if (opt.isArgument) continue;
 						const fieldName = kebabToCamel(opt.flags.replace(/--/, "").replace(/ .+/, ""));
 						if (fieldName in input && typeof input[fieldName] === "string") {
-							const numVal = Number(input[fieldName]);
-							if (!Number.isNaN(numVal) && opt.defaultValue !== undefined && typeof opt.defaultValue === "number") {
-								input[fieldName] = numVal;
+							const expectsNum = opt.isNumber || typeof opt.defaultValue === "number";
+							if (expectsNum && input[fieldName] !== "") {
+								const numVal = Number(input[fieldName]);
+								if (!Number.isNaN(numVal)) {
+									input[fieldName] = numVal;
+								}
 							}
 						}
 					}
 
-					const profileName = (parentOpts.profile as string) ?? "default";
+					const profileName = globalOpts.profile ?? "default";
 
-					// Pass the parent --profile value into the input for commands that use it
-					if (parentOpts.profile && !("profile" in input && input.profile !== "default")) {
-						input.profile = parentOpts.profile;
+					// Pass the resolved --profile value into the input for commands that declare it
+					if (globalOpts.profile && commandFieldNames.has("profile") && sub.getOptionValueSource("profile") !== "cli") {
+						input.profile = globalOpts.profile;
 					}
 
 					// Auth commands that manage profiles don't need an existing API key
@@ -273,12 +392,8 @@ export function buildProgram(registry: CommandRegistry): Command {
 					// --compact (implies json) > (terminal ? table : json). Non-TTY
 					// defaults to json so pipes and agents are unaffected by the
 					// interactive table default.
-					const compact = Boolean(parentOpts.compact);
-					const explicitFormat = parentOpts.json
-						? "json"
-						: parentOpts.md
-							? "markdown"
-							: (parentOpts.output as string | undefined);
+					const compact = globalOpts.compact;
+					const explicitFormat = globalOpts.json ? "json" : globalOpts.md ? "markdown" : globalOpts.output;
 					if (explicitFormat && !ALLOWED_FORMATS.has(explicitFormat)) {
 						throw new ValidationError(
 							`Unknown output format: ${explicitFormat}`,
@@ -297,10 +412,9 @@ export function buildProgram(registry: CommandRegistry): Command {
 						output: {
 							format: resolvedFormat,
 							compact,
-							fields: parentOpts.fields
-								? (parentOpts.fields as string).split(",").map((f: string) => f.trim())
-								: undefined,
-							quiet: Boolean(parentOpts.quiet),
+							fields: globalOpts.fields ? globalOpts.fields.split(",").map((f: string) => f.trim()) : undefined,
+							explicit: Boolean(explicitFormat || compact || globalOpts.fields),
+							quiet: globalOpts.quiet,
 						},
 					};
 
@@ -352,16 +466,21 @@ export function buildProgram(registry: CommandRegistry): Command {
 									format: ctx.output.format,
 									compact: ctx.output.compact,
 									fields: ctx.output.fields,
+									rawFields: cmd.rawFields,
 								});
 							}
 							if (formatted) {
 								process.stdout.write(`${formatted}\n`);
 							}
 						}
+						const failureCode = failureExitCode(result);
+						if (failureCode !== undefined) process.exitCode = failureCode;
 					}
 				} catch (err) {
 					const error = err instanceof Error ? err : new Error(String(err));
-					if (process.stderr.isTTY) {
+					const globalOpts = resolveGlobalOptions(sub);
+					const forceJson = globalOpts.json || globalOpts.output === "json";
+					if (process.stderr.isTTY && !forceJson) {
 						process.stderr.write(`${formatErrorForHuman(error)}\n`);
 					} else {
 						const payload = formatErrorPayload(error);
@@ -376,6 +495,34 @@ export function buildProgram(registry: CommandRegistry): Command {
 
 		program.addCommand(groupCmd);
 	}
+
+	// Emit structured JSON VALIDATION_ERROR (exit 2) for Commander parse errors under --json / non-TTY.
+	const configureJsonParseErrors = (cmd: Command) => {
+		cmd.configureOutput({
+			writeErr(str: string) {
+				const wantsJson = process.argv.includes("--json") || !process.stderr.isTTY;
+				if (wantsJson && str.trim().startsWith("error:")) {
+					const msg = str.trim().replace(/^error:\s*/i, "");
+					process.stderr.write(
+						`${JSON.stringify({ error: msg, code: "VALIDATION_ERROR", suggestion: "Run with --help to see valid flags and arguments." }, null, 2)}\n`,
+					);
+					return;
+				}
+				process.stderr.write(str);
+			},
+		});
+		cmd.exitOverride((err) => {
+			if (err.code === "commander.helpDisplayed" || err.code === "commander.version") {
+				process.exit(0);
+			}
+			// Commander defaults to exit 1; use exit 2 for CLI argument/option validation errors.
+			process.exit(err.exitCode === 1 ? 2 : err.exitCode);
+		});
+		for (const child of cmd.commands) {
+			configureJsonParseErrors(child);
+		}
+	};
+	configureJsonParseErrors(program);
 
 	return program;
 }

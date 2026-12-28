@@ -1,15 +1,23 @@
-import { readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { validateUploadUrl } from "../../lib/client.js";
+import { ValidationError } from "../../lib/errors.js";
+import { contentTypeFor, extensionOf, isHazardFilename } from "../../lib/formats.js";
+import { readBoundedFileSync } from "../../lib/fs-safe.js";
 import type { OutputFormat } from "../../lib/output.js";
+import { confirmUpload, sendUpload } from "../_shared/upload.js";
 
 const inputSchema = z.object({
-	project: z.string().uuid().optional().describe("Project ID (optional; defaults to your workspace)"),
 	filePath: z.string().min(1).describe("Local file path to upload"),
-	fileName: z.string().optional().describe("Override file name"),
-	contentType: z.string().optional().describe("MIME content type"),
+	fileName: z.string().max(255).optional().describe("Override filename"),
+	contentType: z
+		.string()
+		.max(100)
+		.optional()
+		.describe("MIME content type (auto-detected from 449-format catalog if omitted)"),
+	folderId: z.string().uuid().optional().describe("Destination Knowledge Base folder UUID"),
+	taskId: z.string().uuid().optional().describe("Optional task UUID to attach this upload to"),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -17,42 +25,48 @@ type Input = z.infer<typeof inputSchema>;
 export const filesUpload: ElnoraCommand<Input> = {
 	name: "files.upload",
 	group: "files",
-	description: "Upload a file to a project (three-stage: presign, PUT, confirm)",
+	description:
+		"Upload any supported file format (three-stage: initiate, verified presigned PUT, confirm with versionId)",
 	inputSchema,
-	outputSchema: z.any(),
+	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {
-		const fileBuffer = readFileSync(input.filePath);
 		const fileName = input.fileName ?? basename(input.filePath);
-		const contentType = input.contentType ?? "application/octet-stream";
-		const fileSize = statSync(input.filePath).size;
+		if (isHazardFilename(fileName)) {
+			throw new ValidationError(
+				`File extension '${extensionOf(fileName)}' is blocked by the platform hazard policy.`,
+				"Archive or convert the file to a safe format before uploading.",
+			);
+		}
 
-		// Step 1: Get presigned URL (projectId optional — omitted → caller's default workspace)
-		const uploadInfo = await ctx.client.post<Record<string, unknown>>("file_upload", {
-			...(input.project ? { projectId: input.project } : {}),
+		const fileBuffer = readBoundedFileSync(input.filePath, 104_857_600, {
+			emptyMessage: "Cannot upload an empty 0-byte file.",
+			tooLargeMessage: (size) => `File exceeds 100 MB upload limit (${size} bytes).`,
+		});
+		const contentType = input.contentType ?? contentTypeFor(fileName);
+
+		const { fileId, versionId } = await sendUpload(ctx.client, {
+			fileName,
+			bytes: fileBuffer,
+			contentType,
+			folderId: input.folderId,
+			taskId: input.taskId,
+		});
+		const confirmed = await confirmUpload(ctx, fileId, versionId);
+
+		return {
+			fileId,
+			versionId,
 			fileName,
 			contentType,
-			fileSizeBytes: fileSize,
-		});
-		const presignedUrl = (uploadInfo.uploadUrl ?? uploadInfo.url) as string;
-		const fileId = (uploadInfo.fileId ?? uploadInfo.id) as string;
-		validateUploadUrl(presignedUrl);
-
-		// Step 2: PUT to storage (file→HTTP is intentional — URL is validated above)
-		await fetch(presignedUrl, {
-			method: "PUT",
-			body: fileBuffer,
-			headers: { "Content-Type": contentType, "Content-Length": String(fileSize) },
-		});
-
-		// Step 3: Confirm
-		return ctx.client.post("file_upload_confirm", undefined, {
-			pathParams: { id: fileId },
-		});
+			sizeBytes: fileBuffer.byteLength,
+			sha256: createHash("sha256").update(fileBuffer).digest("hex"),
+			confirmed,
+		};
 	},
 
 	formatOutput(output: unknown, format: OutputFormat): string {
-		if (format === "compact") return (output as { id?: string }).id ?? JSON.stringify(output);
+		if (format === "compact") return (output as { fileId?: string; id?: string }).fileId ?? JSON.stringify(output);
 		return JSON.stringify(output, null, 2);
 	},
 };

@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
+import { zodToCommanderOptions } from "../../../src/adapters/cli.js";
 import { libraryCreateFolder } from "../../../src/commands/library/create-folder.js";
 import { libraryDeleteFolder } from "../../../src/commands/library/delete-folder.js";
 import { libraryFiles } from "../../../src/commands/library/files.js";
@@ -124,12 +125,12 @@ describe("library.createFolder", () => {
 		);
 	});
 
-	test("includes parentId when parent is provided", async () => {
+	test("creates the folder inside its parent", async () => {
 		const ctx = mockContext({ postResult: { id: FOLDER_ID } });
 		await libraryCreateFolder.execute({ orgId: ORG_ID, name: "Sub", parent: FOLDER_ID }, ctx);
 		expect(ctx.client.post).toHaveBeenCalledWith(
 			"library_folders",
-			{ name: "Sub", parentId: FOLDER_ID },
+			{ name: "Sub", parentFolderId: FOLDER_ID },
 			{ pathParams: { orgId: ORG_ID } },
 		);
 	});
@@ -157,6 +158,17 @@ describe("library.renameFolder", () => {
 		);
 	});
 });
+
+test.each([libraryCreateFolder, libraryRenameFolder])(
+	"$name takes a folder name of up to 100 characters",
+	(command) => {
+		const parse = (name: string) => command.inputSchema.parse({ orgId: ORG_ID, folderId: FOLDER_ID, name });
+		expect(parse("x".repeat(100))).toMatchObject({ name: "x".repeat(100) });
+		expect(() => parse("x".repeat(101))).toThrow("100");
+		const option = zodToCommanderOptions(command.inputSchema).find((o) => o.flags.startsWith("--name"));
+		expect(option?.description).toContain("100 characters");
+	},
+);
 
 // ---------------------------------------------------------------------------
 // library.deleteFolder

@@ -17,6 +17,12 @@ export interface CommandContext {
 	/** Authenticated API client */
 	client: ElnoraApiClient;
 
+	/** API key authenticated for this MCP request, if available. */
+	mcpApiKey?: string;
+
+	/** Optional abort signal cancelled when an HTTP MCP client disconnects. */
+	signal?: AbortSignal;
+
 	/** Active profile name */
 	profileName: string;
 
@@ -28,6 +34,8 @@ export interface CommandContext {
 		format: OutputFormat;
 		compact: boolean;
 		fields?: string[];
+		/** True when the user typed a format flag (--json, --md, --output, --compact or --fields). */
+		explicit?: boolean;
 		/** Suppress non-essential chrome (spinners, progress) on stderr. */
 		quiet?: boolean;
 	};
@@ -46,14 +54,20 @@ export interface ElnoraCommand<I = unknown, O = unknown> {
 	/** Zod schema for input — auto-generates CLI flags + MCP JSON Schema */
 	inputSchema: ZodType<I>;
 
-	/** Zod schema for output — used for type safety + output formatting */
-	outputSchema: ZodType<O>;
+	/** Zod schema for output, for a command whose answer has a fixed shape */
+	outputSchema?: ZodType<O>;
 
 	/**
 	 * Optional: the input field whose value of "-" means "read this from stdin"
 	 * (CLI only). Enables e.g. `cat protocol.md | elnora tasks send <id> --message -`.
 	 */
 	stdinField?: string;
+
+	/**
+	 * Optional: output fields that are never scrubbed, because the user asked for exactly this value:
+	 * the content of a file, or the signed address of an upload.
+	 */
+	rawFields?: readonly string[];
 
 	/** Execute the command */
 	execute(input: I, ctx: CommandContext): Promise<O>;
@@ -68,6 +82,8 @@ export interface ElnoraCommand<I = unknown, O = unknown> {
 		idempotentHint?: boolean;
 		/** If false, command is not exposed as an MCP tool (CLI-only). Default: true. */
 		exposeInMcp?: boolean;
+		/** Command accesses the local filesystem, so it cannot run over HTTP MCP. */
+		usesLocalFilesystem?: boolean;
 		/** Required OAuth scopes when this command is invoked via MCP. Empty array = public. */
 		mcpScopes?: string[];
 		/**

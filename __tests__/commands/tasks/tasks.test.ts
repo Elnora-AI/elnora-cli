@@ -1,6 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
 import { tasksArchive } from "../../../src/commands/tasks/archive.js";
-import { tasksAttachmentContent } from "../../../src/commands/tasks/attachment-content.js";
 import { tasksAttachments } from "../../../src/commands/tasks/attachments.js";
 import { tasksCreate } from "../../../src/commands/tasks/create.js";
 import { tasksGet } from "../../../src/commands/tasks/get.js";
@@ -14,7 +13,6 @@ import type { CommandContext } from "../../../src/core/command.js";
 import { ValidationError } from "../../../src/lib/errors.js";
 
 const TASK_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
-const PROJECT_ID = "d5c4b3a2-f6e5-4b7a-9d8c-1f0e2a3b4c5d";
 const FILE_ID_1 = "11111111-2222-3333-4444-555555555555";
 const FILE_ID_2 = "66666666-7777-8888-9999-aaaaaaaaaaaa";
 
@@ -53,7 +51,7 @@ describe("tasks.list", () => {
 		expect(tasksList.annotations?.readOnlyHint).toBe(true);
 	});
 
-	test("calls GET /tasks with pagination when no project", async () => {
+	test("calls GET /tasks with pagination", async () => {
 		const ctx = mockContext({ getResult: { items: [], total: 0 } });
 		const result = await tasksList.execute({ page: 2, pageSize: 10 }, ctx);
 		expect(ctx.client.get).toHaveBeenCalledWith("tasks", {
@@ -62,23 +60,10 @@ describe("tasks.list", () => {
 		expect(result).toEqual({ items: [], total: 0 });
 	});
 
-	test("returns the deprecation no-op when project provided (ELN-880/881)", async () => {
-		const ctx = mockContext({ getResult: { items: [] } });
-		const result = await tasksList.execute({ project: PROJECT_ID, page: 1, pageSize: 25 }, ctx);
-		// The /projects/{id}/tasks route was retired and now 404s — never call it.
-		expect(ctx.client.get).not.toHaveBeenCalled();
-		expect(result).toMatchObject({ deprecated: true });
-	});
-
 	test("uses default pagination values", () => {
 		const parsed = tasksList.inputSchema.parse({});
 		expect(parsed.page).toBe(1);
 		expect(parsed.pageSize).toBe(25);
-		expect(parsed.project).toBeUndefined();
-	});
-
-	test("rejects invalid project UUID", () => {
-		expect(() => tasksList.inputSchema.parse({ project: "not-uuid" })).toThrow();
 	});
 
 	test("includes status in queryParams when provided", async () => {
@@ -117,14 +102,15 @@ describe("tasks.get", () => {
 	test("requires a valid UUID taskId", () => {
 		expect(() => tasksGet.inputSchema.parse({})).toThrow();
 		expect(() => tasksGet.inputSchema.parse({ taskId: "not-uuid" })).toThrow();
-		expect(tasksGet.inputSchema.parse({ taskId: TASK_ID })).toEqual({ taskId: TASK_ID });
+		expect(tasksGet.inputSchema.parse({ taskId: TASK_ID })).toEqual({ taskId: TASK_ID, includeMessages: false });
 	});
 
-	test("calls GET /tasks/{id}", async () => {
+	test("calls GET /tasks/{id} with includeMessages query", async () => {
 		const ctx = mockContext({ getResult: { id: TASK_ID, title: "Test Task" } });
-		const result = await tasksGet.execute({ taskId: TASK_ID }, ctx);
+		const result = await tasksGet.execute({ taskId: TASK_ID, includeMessages: false }, ctx);
 		expect(ctx.client.get).toHaveBeenCalledWith("task", {
 			pathParams: { id: TASK_ID },
+			queryParams: { includeMessages: false },
 		});
 		expect(result).toEqual({ id: TASK_ID, title: "Test Task" });
 	});
@@ -140,32 +126,33 @@ describe("tasks.create", () => {
 		expect(tasksCreate.group).toBe("tasks");
 	});
 
-	test("project is optional and rejects a malformed UUID", () => {
-		// ELN-880: projectId is optional — the backend creates the task in the caller's default workspace.
-		expect(tasksCreate.inputSchema.parse({})).toMatchObject({ wait: false, stream: false });
-		expect(() => tasksCreate.inputSchema.parse({ project: "not-uuid" })).toThrow();
+	test("defaults wait=false, stream=false, timeout=1800", () => {
+		expect(tasksCreate.inputSchema.parse({})).toEqual({ wait: false, stream: false, timeout: 1800 });
 	});
 
-	test("accepts project with optional title and message", () => {
-		const parsed = tasksCreate.inputSchema.parse({ project: PROJECT_ID });
-		expect(parsed).toEqual({ project: PROJECT_ID, stream: false, wait: false });
-
+	test("accepts optional title, message, and clientTimeZone", () => {
 		const full = tasksCreate.inputSchema.parse({
-			project: PROJECT_ID,
 			title: "My Task",
 			message: "Hello",
+			clientTimeZone: "UTC",
 		});
-		expect(full).toEqual({ project: PROJECT_ID, title: "My Task", message: "Hello", stream: false, wait: false });
+		expect(full).toEqual({
+			title: "My Task",
+			message: "Hello",
+			clientTimeZone: "UTC",
+			stream: false,
+			wait: false,
+			timeout: 1800,
+		});
 	});
 
 	test("calls POST /tasks with mapped body", async () => {
 		const ctx = mockContext({ postResult: { id: TASK_ID } });
 		const result = await tasksCreate.execute(
-			{ project: PROJECT_ID, title: "My Task", message: "Hello", stream: false, wait: false },
+			{ title: "My Task", message: "Hello", stream: false, wait: false, timeout: 1800 },
 			ctx,
 		);
 		expect(ctx.client.post).toHaveBeenCalledWith("tasks", {
-			projectId: PROJECT_ID,
 			title: "My Task",
 			initialMessage: "Hello",
 		});
@@ -174,21 +161,103 @@ describe("tasks.create", () => {
 
 	test("calls POST /tasks without optional fields", async () => {
 		const ctx = mockContext({ postResult: { id: TASK_ID } });
-		await tasksCreate.execute({ project: PROJECT_ID, stream: false, wait: false }, ctx);
+		await tasksCreate.execute({ stream: false, wait: false, timeout: 1800 }, ctx);
 		expect(ctx.client.post).toHaveBeenCalledWith("tasks", {
-			projectId: PROJECT_ID,
 			title: undefined,
 			initialMessage: undefined,
 		});
 	});
 
-	test("omits projectId from the body when no project is supplied (ELN-880)", async () => {
+	test("forwards fileRefs as referencedFileIds on POST /tasks", async () => {
 		const ctx = mockContext({ postResult: { id: TASK_ID } });
-		await tasksCreate.execute({ stream: false, wait: false }, ctx);
+		await tasksCreate.execute(
+			{
+				title: "With refs",
+				message: "Analyze",
+				fileRefs: [FILE_ID_1, FILE_ID_2],
+				stream: false,
+				wait: false,
+				timeout: 1800,
+			},
+			ctx,
+		);
 		expect(ctx.client.post).toHaveBeenCalledWith("tasks", {
-			title: undefined,
-			initialMessage: undefined,
+			title: "With refs",
+			initialMessage: "Analyze",
+			referencedFileIds: [FILE_ID_1, FILE_ID_2],
 		});
+	});
+
+	test("scrubs SSE error tokens and presigned URLs on stderr in MCP mode and never corrupts stdout", async () => {
+		const originalFetch = globalThis.fetch;
+		const stderrSpy = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		const stdoutSpy = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+		const leakedSse = `data: ${JSON.stringify({
+			type: "error",
+			content:
+				"Failed Bearer create_secret_tok_12345 https://storage.googleapis.com/b/out.zip?X-Goog-Signature=gcs_sig_999\n    at CreateStream (/app/stream.ts:10:2)",
+		})}\n\n`;
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode(leakedSse));
+				controller.close();
+			},
+		});
+		globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+			if (typeof url === "string" && url.includes("stream-token")) {
+				return Promise.resolve({
+					ok: true,
+					status: 200,
+					json: () => Promise.resolve({ token: "mock-jwt" }),
+				});
+			}
+			return Promise.resolve({ ok: true, status: 200, body });
+		});
+
+		try {
+			const ctx: CommandContext = {
+				client: {
+					baseUrl: "http://localhost:3000/api/v1",
+					post: vi.fn().mockResolvedValue({ id: TASK_ID, sequence: 1 }),
+					get: vi.fn().mockImplementation(async (endpoint: string) => {
+						if (endpoint === "task") return { id: TASK_ID, isRunning: false, status: "active" };
+						return {
+							items: [
+								{
+									role: "assistant",
+									sequence: 2,
+									content: "Completed response",
+									metadata: { status: "completed" },
+								},
+							],
+						};
+					}),
+				} as unknown as CommandContext["client"],
+				mcpApiKey: "elnora_live_orgA_createkey123456",
+				profileName: "mcp",
+				mode: "mcp",
+				output: { format: "json", compact: true },
+			};
+
+			const result = (await tasksCreate.execute(
+				{ title: "Test", message: "hello", stream: true, wait: false, timeout: 10 },
+				ctx,
+			)) as Record<string, unknown>;
+
+			expect(result.content).toBe("Completed response");
+			expect(stdoutSpy).not.toHaveBeenCalled();
+			const stderrText = stderrSpy.mock.calls.map((c) => String(c[0])).join("");
+			expect(stderrText).not.toContain("create_secret_tok_12345");
+			expect(stderrText).not.toContain("gcs_sig_999");
+			expect(stderrText).not.toContain("at CreateStream");
+			expect(stderrText).toContain("Bearer [REDACTED]");
+			expect(stderrText).toContain("https://storage.googleapis.com/b/out.zip?[REDACTED]");
+		} finally {
+			globalThis.fetch = originalFetch;
+			stderrSpy.mockRestore();
+			stdoutSpy.mockRestore();
+		}
 	});
 });
 
@@ -229,12 +298,17 @@ describe("tasks.send", () => {
 		);
 	});
 
-	test("filters out non-UUID strings from fileRefs", async () => {
+	test("refuses a file id that is not a UUID before anything is sent", async () => {
 		const ctx = mockContext({ postResult: {} });
-		await tasksSend.execute(
-			{ taskId: TASK_ID, message: "test", fileRefs: `${FILE_ID_1}, not-a-uuid, , ${FILE_ID_2}` },
-			ctx,
-		);
+		const fileRefs = `${FILE_ID_1}, not-a-uuid`;
+		await expect(tasksSend.execute({ taskId: TASK_ID, message: "test", fileRefs }, ctx)).rejects.toThrow("not-a-uuid");
+		await expect(tasksCreate.execute({ message: "test", fileRefs }, ctx)).rejects.toThrow("not-a-uuid");
+		expect(ctx.client.post).not.toHaveBeenCalled();
+	});
+
+	test("ignores empty parts of fileRefs", async () => {
+		const ctx = mockContext({ postResult: {} });
+		await tasksSend.execute({ taskId: TASK_ID, message: "test", fileRefs: `${FILE_ID_1}, , ${FILE_ID_2}` }, ctx);
 		expect(ctx.client.post).toHaveBeenCalledWith(
 			"task_messages",
 			{ content: "test", referencedFileIds: [FILE_ID_1, FILE_ID_2] },
@@ -276,6 +350,83 @@ describe("tasks.send", () => {
 		const ctx = mockContext({ postResult: { id: "msg-1", sequence: 1 } });
 		const result = await tasksSend.execute({ taskId: TASK_ID, message: "hello", wait: false, stream: false }, ctx);
 		expect(result).toEqual({ id: "msg-1", sequence: 1 });
+	});
+
+	test("scrubs SSE error tokens and presigned URLs before writing fallback warning to stderr in MCP mode without touching stdout", async () => {
+		const originalFetch = globalThis.fetch;
+		const stderrSpy = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		const stdoutSpy = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+		const leakedSse = `data: ${JSON.stringify({
+			type: "error",
+			content:
+				"Upstream error Bearer secret_mcp_tok_99999 key=elnora_live_orgA_secretkey123456 url=https://bucket.s3.amazonaws.com/doc.pdf?X-Amz-Signature=sig12345&X-Amz-Security-Token=stoken999\n    at StreamLoop (/app/stream.ts:88:3)",
+		})}\n\n`;
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode(leakedSse));
+				controller.close();
+			},
+		});
+		globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+			if (typeof url === "string" && url.includes("stream-token")) {
+				return Promise.resolve({
+					ok: true,
+					status: 200,
+					json: () => Promise.resolve({ token: "mock-jwt" }),
+				});
+			}
+			return Promise.resolve({ ok: true, status: 200, body });
+		});
+
+		try {
+			const ctx: CommandContext = {
+				client: {
+					baseUrl: "http://localhost:3000/api/v1",
+					post: vi.fn().mockResolvedValue({ id: "msg-1", sequence: 1 }),
+					get: vi.fn().mockImplementation(async (endpoint: string) => {
+						if (endpoint === "task") return { id: TASK_ID, isRunning: false, status: "active" };
+						return {
+							items: [
+								{
+									role: "assistant",
+									sequence: 2,
+									content: "Recovered via polling",
+									metadata: { status: "completed" },
+								},
+							],
+						};
+					}),
+				} as unknown as CommandContext["client"],
+				mcpApiKey: "elnora_live_orgA_secretkey123456",
+				profileName: "mcp",
+				mode: "mcp",
+				output: { format: "json", compact: true },
+			};
+
+			const result = (await tasksSend.execute(
+				{ taskId: TASK_ID, message: "hello", wait: false, stream: true, timeout: 10 },
+				ctx,
+			)) as Record<string, unknown>;
+
+			expect(result.content).toBe("Recovered via polling");
+			// Stdout must NEVER be touched in MCP mode (preserves stdio JSON-RPC framing).
+			expect(stdoutSpy).not.toHaveBeenCalled();
+			const stderrText = stderrSpy.mock.calls.map((c) => String(c[0])).join("");
+			expect(stderrText).toContain("Stream failed (");
+			expect(stderrText).toContain("polling fallback");
+			expect(stderrText).not.toContain("secret_mcp_tok_99999");
+			expect(stderrText).not.toContain("elnora_live_orgA_secretkey123456");
+			expect(stderrText).not.toContain("sig12345");
+			expect(stderrText).not.toContain("stoken999");
+			expect(stderrText).not.toContain("at StreamLoop");
+			expect(stderrText).toContain("Bearer [REDACTED]");
+			expect(stderrText).toContain("https://bucket.s3.amazonaws.com/doc.pdf?[REDACTED]");
+		} finally {
+			globalThis.fetch = originalFetch;
+			stderrSpy.mockRestore();
+			stdoutSpy.mockRestore();
+		}
 	});
 });
 
@@ -337,6 +488,13 @@ describe("tasks.update", () => {
 	test("throws ValidationError when no fields provided", async () => {
 		const ctx = mockContext();
 		await expect(tasksUpdate.execute({ taskId: TASK_ID }, ctx)).rejects.toThrow(ValidationError);
+	});
+
+	test("refuses a status the platform would ignore, and says that archived stops the run", () => {
+		const accepts = (status: string) => tasksUpdate.inputSchema.safeParse({ taskId: TASK_ID, status }).success;
+		expect(["active", "completed", "archived", "done"].map(accepts)).toEqual([true, true, true, false]);
+		expect(tasksUpdate.description).toContain("archived stops the task's running agent");
+		expect(tasksUpdate.annotations?.destructiveHint).toBe(true);
 	});
 
 	test("calls PUT /tasks/{id} with title", async () => {
@@ -410,6 +568,10 @@ describe("tasks.unarchive", () => {
 });
 
 describe("tasks.attachments", () => {
+	test("says where a task's current files are", () => {
+		expect(tasksAttachments.description).toContain("tasks get, field fileReferences");
+	});
+
 	test("is read-only and GETs the attachments list", async () => {
 		expect(tasksAttachments.annotations?.readOnlyHint).toBe(true);
 		const ctx = mockContext({ getResult: [] });
@@ -418,24 +580,18 @@ describe("tasks.attachments", () => {
 	});
 });
 
-describe("tasks.attachmentContent", () => {
-	test("GETs the attachment content with both path params", async () => {
-		const ctx = mockContext({ getResult: { content: "hi" } });
-		await tasksAttachmentContent.execute({ taskId: TASK_ID, attachmentId: FILE_ID_1 }, ctx);
-		expect(ctx.client.get).toHaveBeenCalledWith("task_attachment_content", {
-			pathParams: { id: TASK_ID, aid: FILE_ID_1 },
-		});
-	});
-});
-
 // ---------------------------------------------------------------------------
 // registerTaskCommands
 // ---------------------------------------------------------------------------
 
 describe("registerTaskCommands", () => {
-	test("returns all 10 task commands", () => {
+	test("returns all 22 task commands", () => {
 		const commands = registerTaskCommands();
-		expect(commands).toHaveLength(10);
+		expect(commands).toHaveLength(22);
+	});
+
+	test("there is no withdrawQueued command", () => {
+		expect(registerTaskCommands().map((c) => c.name)).not.toContain("tasks.withdrawQueued");
 	});
 
 	test("all commands belong to tasks group", () => {

@@ -1,32 +1,30 @@
-import { readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { z } from "zod";
 import type { ElnoraCommand } from "../../core/command.js";
-import { validateUploadUrl } from "../../lib/client.js";
 import { ValidationError } from "../../lib/errors.js";
+import { contentTypeFor, extensionOf, isHazardFilename } from "../../lib/formats.js";
+import { readBoundedFileSync } from "../../lib/fs-safe.js";
 import type { OutputFormat } from "../../lib/output.js";
+import { confirmUpload, sendUpload } from "../_shared/upload.js";
+import { runBulk } from "../bulk/_shared.js";
 
 const inputSchema = z.object({
-	project: z.string().uuid().optional().describe("Project ID (optional; defaults to your workspace)"),
-	filePaths: z.string().min(1).describe("Comma-separated local file paths to upload"),
-	folder: z.string().uuid().optional().describe("Folder ID"),
+	filePaths: z.string().min(1).describe("Comma-separated local file paths to upload (max 50)"),
+	folderId: z.string().uuid().optional().describe("Destination KB folder UUID"),
+	taskId: z.string().uuid().optional().describe("Optional task UUID to link uploads to"),
+	concurrency: z.number().int().min(1).max(10).default(5).describe("Parallel upload workers (1-10)"),
 });
 
 type Input = z.infer<typeof inputSchema>;
 
-interface FileResult {
-	fileName: string;
-	success: boolean;
-	fileId?: string;
-	error?: string;
-}
-
 export const filesUploadBatch: ElnoraCommand<Input> = {
 	name: "files.uploadBatch",
 	group: "files",
-	description: "Upload multiple files to a project (max 50)",
+	description:
+		"Upload up to 50 files in parallel with 449-format MIME detection, hazard checks, and versionId confirmation",
 	inputSchema,
-	outputSchema: z.any(),
+	annotations: { usesLocalFilesystem: true, mcpScopes: ["files:write"] },
 
 	async execute(input, ctx) {
 		const paths = input.filePaths
@@ -39,59 +37,47 @@ export const filesUploadBatch: ElnoraCommand<Input> = {
 		if (paths.length > 50) {
 			throw new ValidationError(
 				`Too many files (${paths.length}). Maximum is 50.`,
-				"Split the upload into batches of 50 or fewer.",
+				"Split into batches of 50 or fewer.",
 			);
 		}
 
-		const results: FileResult[] = [];
-
-		for (const filePath of paths) {
-			const fileName = basename(filePath);
-			try {
-				const fileBuffer = readFileSync(filePath);
-				const contentType = "application/octet-stream";
-				const fileSize = statSync(filePath).size;
-
-				// Step 1: Get presigned URL (projectId optional — omitted → caller's default workspace)
-				const uploadInfo = await ctx.client.post<Record<string, unknown>>("file_upload", {
-					...(input.project ? { projectId: input.project } : {}),
+		const { results } = await runBulk({
+			action: "files.uploadBatch",
+			items: paths,
+			concurrency: input.concurrency,
+			dryRun: false,
+			itemLabel: (filePath) => basename(filePath),
+			operation: async (filePath) => {
+				const fileName = basename(filePath);
+				if (isHazardFilename(fileName)) {
+					throw new ValidationError(`Blocked hazard extension '${extensionOf(fileName)}'`);
+				}
+				const bytes = readBoundedFileSync(filePath, 104_857_600, {
+					emptyMessage: "File is empty (0 bytes)",
+					tooLargeMessage: () => "File exceeds 100 MB upload limit",
+				});
+				const { fileId, versionId } = await sendUpload(ctx.client, {
 					fileName,
-					contentType,
-					fileSizeBytes: fileSize,
-					folderId: input.folder,
+					bytes,
+					contentType: contentTypeFor(fileName),
+					folderId: input.folderId,
+					taskId: input.taskId,
 				});
-				const presignedUrl = (uploadInfo.uploadUrl ?? uploadInfo.url) as string;
-				const fileId = (uploadInfo.fileId ?? uploadInfo.id) as string;
-				validateUploadUrl(presignedUrl);
-
-				// Step 2: PUT to storage (file→HTTP is intentional — URL is validated above)
-				await fetch(presignedUrl, {
-					method: "PUT",
-					body: fileBuffer,
-					headers: { "Content-Type": contentType, "Content-Length": String(fileSize) },
-				});
-
-				// Step 3: Confirm
-				await ctx.client.post("file_upload_confirm", undefined, {
-					pathParams: { id: fileId },
-				});
-
-				results.push({ fileName, success: true, fileId });
-			} catch (err) {
-				results.push({
-					fileName,
-					success: false,
-					error: err instanceof Error ? err.message : String(err),
-				});
-			}
-		}
-
-		return results;
+				await confirmUpload(ctx, fileId, versionId);
+				return {
+					fileId,
+					versionId,
+					sizeBytes: bytes.byteLength,
+					sha256: createHash("sha256").update(bytes).digest("hex"),
+				};
+			},
+		});
+		return results.map(({ item, ...result }) => ({ fileName: item, ...result }));
 	},
 
 	formatOutput(output: unknown, format: OutputFormat): string {
 		if (format === "compact") {
-			const results = output as FileResult[];
+			const results = output as { fileName: string; success: boolean }[];
 			return results.map((r) => `${r.fileName}: ${r.success ? "ok" : "FAILED"}`).join(", ");
 		}
 		return JSON.stringify(output, null, 2);

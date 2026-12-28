@@ -1,10 +1,11 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { Command } from "commander";
 import pc from "picocolors";
+import { attachGlobalOptions, resolveGlobalOptions } from "../adapters/cli.js";
 import { ElnoraApiClient } from "../lib/client.js";
-import { AI_SERVER_URL, MCP_URL, VERSION } from "../lib/config.js";
+import { AI_SERVER_URL, BASE_URL, MCP_URL, VERSION } from "../lib/config.js";
 import { detectAllInstalls, uninstallCommandFor } from "../lib/install-discovery.js";
 import { PROFILES_FILE, resolveApiKey } from "../lib/profiles.js";
 import { CLAUDE_DIR, CLAUDE_SETTINGS_FILE, MARKETPLACE_NAME, PLUGIN_ID } from "../lib/setup/common.js";
@@ -17,19 +18,6 @@ interface CheckResult {
 	status: CheckStatus;
 	msg: string;
 }
-
-const EXPECTED_SKILLS = [
-	"elnora-admin",
-	"elnora-agent",
-	"elnora-files",
-	"elnora-folders",
-	"elnora-orgs",
-	"elnora-platform",
-	"elnora-projects",
-	"elnora-review",
-	"elnora-search",
-	"elnora-tasks",
-];
 
 /**
  * Run a check function, catching any thrown errors and reporting them as fail.
@@ -48,19 +36,21 @@ async function runCheck(fn: () => Promise<CheckResult> | CheckResult): Promise<C
 
 async function checkApiReachable(): Promise<CheckResult> {
 	const start = Date.now();
-	const res = await fetch("https://platform.elnora.ai/health", { signal: AbortSignal.timeout(5000) });
+	const { origin, hostname } = new URL(BASE_URL);
+	const res = await fetch(`${origin}/health`, { redirect: "manual", signal: AbortSignal.timeout(5000) });
 	const ms = Date.now() - start;
-	if (res.ok) return { status: "pass", msg: `API reachable         platform.elnora.ai (${res.status} OK, ${ms}ms)` };
-	return { status: "fail", msg: `API unreachable       platform.elnora.ai (HTTP ${res.status})` };
+	if (res.ok) return { status: "pass", msg: `API reachable         ${hostname} (${res.status} OK, ${ms}ms)` };
+	return { status: "fail", msg: `API unreachable       ${hostname} (HTTP ${res.status})` };
 }
 
-async function checkAuthenticated(): Promise<CheckResult> {
-	const key = resolveApiKey();
+async function checkAuthenticated(profile: string): Promise<CheckResult> {
+	const key = resolveApiKey(profile);
 	const client = new ElnoraApiClient(key);
 	const count = await probeOrganizationCount(client);
+	const envName = ["ELNORA_API_KEY", "ELNORA_MCP_API_KEY"].find((name) => process.env[name] === key);
 	return {
 		status: "pass",
-		msg: `Authenticated         profile: default (${count} organization${count === 1 ? "" : "s"} accessible)`,
+		msg: `Authenticated         ${envName ? `key: ${envName}` : `profile: ${profile}`} (${count} organization${count === 1 ? "" : "s"} accessible)`,
 	};
 }
 
@@ -97,7 +87,7 @@ function checkConfigPermissions(): CheckResult {
 
 async function checkAiServerReachable(): Promise<CheckResult> {
 	const start = Date.now();
-	const res = await fetch(`${AI_SERVER_URL}/health`, { signal: AbortSignal.timeout(5000) });
+	const res = await fetch(`${AI_SERVER_URL}/health`, { redirect: "manual", signal: AbortSignal.timeout(5000) });
 	const ms = Date.now() - start;
 	const host = new URL(AI_SERVER_URL).hostname;
 	if (res.ok) return { status: "pass", msg: `AI Server reachable   ${host} (${res.status} OK, ${ms}ms)` };
@@ -249,11 +239,26 @@ function isMarketplaceRegistered(): boolean {
 	return false;
 }
 
+/** The plugin folder that Claude Code loads here, or the marketplace checkout when it has not installed one. */
+function pluginDir(): string {
+	try {
+		const installed = JSON.parse(readFileSync(join(CLAUDE_DIR, "plugins", "installed_plugins.json"), "utf-8")) as {
+			plugins?: Record<string, { projectPath?: string; installPath?: string }[]>;
+		};
+		const copies = installed.plugins?.[PLUGIN_ID] ?? [];
+		const copy = copies.find((c) => c.projectPath === process.cwd()) ?? copies.find((c) => !c.projectPath);
+		if (copy?.installPath && existsSync(copy.installPath)) return copy.installPath;
+	} catch {
+		/* no plugin installed yet, or a file that this version cannot read */
+	}
+	return join(CLAUDE_DIR, "plugins", "marketplaces", MARKETPLACE_NAME, "elnora");
+}
+
 function checkSkillsInstalled(): CheckResult {
 	if (!existsSync(CLAUDE_DIR)) {
 		return { status: "skip", msg: "Skills installed       (Claude Code not installed)" };
 	}
-	const skillsDir = join(CLAUDE_DIR, "plugins", "marketplaces", MARKETPLACE_NAME, "elnora", "skills");
+	const skillsDir = join(pluginDir(), "skills");
 	if (!existsSync(skillsDir)) {
 		// Distinguish "registered but pre-first-launch" (expected, self-resolving)
 		// from "never set up" (actionable) so customers stop chasing a non-problem.
@@ -268,14 +273,16 @@ function checkSkillsInstalled(): CheckResult {
 			msg: "Skills installed       marketplace not registered — run 'elnora setup claude'",
 		};
 	}
-	const found = EXPECTED_SKILLS.filter((s) => existsSync(join(skillsDir, s, "SKILL.md")));
-	if (found.length === EXPECTED_SKILLS.length) {
-		return { status: "pass", msg: `Skills installed       ${found.length} skills` };
+	// The plugin has its own releases, so its folders say which skills belong to it.
+	const skills = readdirSync(skillsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+	const isSkill = (name: string) => statSync(join(skillsDir, name, "SKILL.md"), { throwIfNoEntry: false })?.isFile();
+	const broken = skills.filter(({ name }) => !isSkill(name)).map(({ name }) => name);
+	if (skills.length > 0 && broken.length === 0) {
+		return { status: "pass", msg: `Skills installed       ${skills.length} skills` };
 	}
-	const missing = EXPECTED_SKILLS.filter((s) => !found.includes(s));
 	return {
 		status: "fail",
-		msg: `Skills installed       ${found.length}/${EXPECTED_SKILLS.length} — missing: ${missing.join(", ")}`,
+		msg: `Skills installed       ${broken.length > 0 ? `without SKILL.md: ${broken.join(", ")}` : "none"} — update the plugin`,
 	};
 }
 
@@ -283,15 +290,7 @@ function checkPluginVersion(): CheckResult {
 	if (!existsSync(CLAUDE_DIR)) {
 		return { status: "skip", msg: "Plugin version         (Claude Code not installed)" };
 	}
-	const pluginJsonPath = join(
-		CLAUDE_DIR,
-		"plugins",
-		"marketplaces",
-		MARKETPLACE_NAME,
-		"elnora",
-		".claude-plugin",
-		"plugin.json",
-	);
+	const pluginJsonPath = join(pluginDir(), ".claude-plugin", "plugin.json");
 	if (!existsSync(pluginJsonPath)) {
 		return { status: "skip", msg: "Plugin version         (plugin not cloned yet)" };
 	}
@@ -303,7 +302,7 @@ function checkPluginVersion(): CheckResult {
 		}
 		return {
 			status: "warn",
-			msg: `Plugin version         v${pluginVersion} (CLI is v${VERSION}) — restart Claude Code to refresh`,
+			msg: `Plugin version         v${pluginVersion} (CLI is v${VERSION}) — update the plugin, then restart Claude Code`,
 		};
 	} catch (e) {
 		return {
@@ -319,11 +318,12 @@ async function checkMcpReachable(): Promise<CheckResult> {
 	try {
 		const res = await fetch(MCP_URL, {
 			method: "HEAD",
+			redirect: "manual",
 			signal: AbortSignal.timeout(5000),
 		});
 		const ms = Date.now() - start;
-		// 401 is expected (not authenticated) — means server is up. Any 2xx-4xx is "server up".
-		if (res.status < 500) {
+		// 401 is expected (not authenticated) — means server is up. A redirect leads to another page, such as a login.
+		if (res.status < 500 && !(res.status >= 300 && res.status < 400)) {
 			return { status: "pass", msg: `Server reachable       ${mcpHost} (${res.status}, ${ms}ms)` };
 		}
 		return { status: "fail", msg: `Server unreachable     ${mcpHost} (HTTP ${res.status})` };
@@ -340,10 +340,11 @@ async function checkMcpReachable(): Promise<CheckResult> {
 // -----------------------------------------------------------------------------
 
 export function addDoctorCommand(program: Command): void {
-	program
+	const doctorCmd = program
 		.command("doctor")
 		.description("Check Elnora CLI configuration and connectivity")
-		.action(async () => {
+		.action(async (_opts, cmd: Command) => {
+			const profile = resolveGlobalOptions(cmd).profile ?? "default";
 			const color = isColorEnabled();
 			const ok = (msg: string) => (color ? `  ${pc.green("✓")} ${msg}` : `  ✓ ${msg}`);
 			const fail = (msg: string) => (color ? `  ${pc.red("✗")} ${msg}` : `  ✗ ${msg}`);
@@ -397,7 +398,7 @@ export function addDoctorCommand(program: Command): void {
 			console.error(section("CLI"));
 			const cliChecks = [
 				await runCheck(() => checkApiReachable()),
-				await runCheck(() => checkAuthenticated()),
+				await runCheck(() => checkAuthenticated(profile)),
 				await runCheck(() => checkVersionCurrent()),
 				await runCheck(() => checkConfigPermissions()),
 				await runCheck(() => checkAiServerReachable()),
@@ -433,6 +434,7 @@ export function addDoctorCommand(program: Command): void {
 			console.error("");
 
 			// ------ Summary ------
+			if (failed > 0) process.exitCode = 1;
 			// Report passed / skipped / warnings / failed separately so the score
 			// reflects what was actually verified and stays consistent across
 			// platforms (skips no longer masquerade as passes).
@@ -447,4 +449,5 @@ export function addDoctorCommand(program: Command): void {
 				if (failed > 0 && !existsSync(PROFILES_FILE)) console.error("\nRun: elnora auth login");
 			}
 		});
+	attachGlobalOptions(doctorCmd);
 }

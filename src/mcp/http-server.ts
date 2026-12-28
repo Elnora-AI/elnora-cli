@@ -1,14 +1,13 @@
 /**
- * HTTP MCP server — Streamable HTTP transport for production deployment.
- *
- * Deployed to AWS ECS at mcp.elnora.ai/mcp. Ported from elnora-mcp-server
- * with API key auth (OAuth 2.1 deferred to separate effort).
+ * Built-in MCP server with Streamable HTTP transport, real platform scope enforcement,
+ * two-layer rate limiting, and JSON-RPC batch rejection.
  */
 
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import express from "express";
+import express, { type RequestHandler } from "express";
 import rateLimit from "express-rate-limit";
 import type { CommandRegistry } from "../core/registry.js";
+import { sanitizeErrorMessage } from "../lib/errors.js";
 import { createElnoraServer } from "./server.js";
 
 export interface McpHttpConfig {
@@ -18,9 +17,13 @@ export interface McpHttpConfig {
 	mcpServiceKey: string;
 }
 
-export async function startHttpServer(registry: CommandRegistry, config: McpHttpConfig): Promise<void> {
+interface ValidatedKeyInfo {
+	userId: string;
+	scopes: string[];
+}
+
+export function createHttpApp(registry: CommandRegistry, config: McpHttpConfig): express.Application {
 	const app = express();
-	app.set("trust proxy", 1);
 
 	// Security headers (CoSAI MCP-T7)
 	app.use((_req, res, next) => {
@@ -32,61 +35,73 @@ export async function startHttpServer(registry: CommandRegistry, config: McpHttp
 		next();
 	});
 
-	app.use(express.json({ limit: "1mb" }));
-
-	// Health check
 	app.get("/health", (_req, res) => {
 		res.json({ status: "ok", service: "elnora-mcp" });
 	});
 
-	// Rate limiting on /mcp — 150 req/min per authenticated client
-	app.use(
-		"/mcp",
-		rateLimit({
-			windowMs: 60_000,
-			limit: 150,
-			standardHeaders: "draft-7",
-			legacyHeaders: false,
-			keyGenerator: (req) => {
-				const apiKey = req.headers["x-api-key"];
-				if (apiKey) return `key:${fnvHash(String(apiKey))}`;
-				return `ip:${req.ip ?? "unknown"}`;
-			},
-			message: { error: "rate_limit_exceeded", error_description: "Too many requests. Please retry later." },
-		}),
-	);
+	const limitOptions = {
+		windowMs: 60_000,
+		standardHeaders: "draft-7",
+		legacyHeaders: false,
+		message: { error: "rate_limit_exceeded", error_description: "Too many requests. Please retry later." },
+	} as const;
+	const preAuthLimit = rateLimit({
+		...limitOptions,
+		limit: 175,
+		validate: { xForwardedForHeader: false, forwardedHeader: false },
+	});
+	const authenticatedLimit = rateLimit({
+		...limitOptions,
+		limit: 150,
+		keyGenerator: (_req, res) => res.locals.auth.userId,
+	});
 
-	// MCP endpoint — API key auth + Streamable HTTP transport
-	app.post("/mcp", async (req, res) => {
-		const apiKey = req.headers["x-api-key"] as string | undefined;
-		if (!apiKey) {
+	const authenticate: RequestHandler = async (req, res, next) => {
+		const apiKey = req.headers["x-api-key"];
+		if (typeof apiKey !== "string" || !apiKey) {
 			res.status(401).json({ error: "missing_api_key", error_description: "X-API-Key header required" });
 			return;
 		}
 
-		// Validate API key against platform
-		const userId = await validateApiKeyWithPlatform(apiKey, config);
-		if (!userId) {
+		const validated = await validateApiKeyWithPlatform(apiKey, config);
+		if (!validated) {
 			res.status(401).json({ error: "invalid_api_key", error_description: "API key rejected by platform" });
 			return;
 		}
+		res.locals.auth = { apiKey, userId: validated.userId, scopes: validated.scopes };
+		next();
+	};
 
-		// Create per-request MCP server + transport
+	app.post("/mcp", preAuthLimit, authenticate, authenticatedLimit, express.json({ limit: "1mb" }), async (req, res) => {
+		// Reject JSON-RPC batch arrays to prevent rate-limit multiplication.
+		if (Array.isArray(req.body)) {
+			res.status(400).json({
+				jsonrpc: "2.0",
+				error: { code: -32600, message: "JSON-RPC batch requests are not supported" },
+				id: null,
+			});
+			return;
+		}
+
+		const { apiKey, userId, scopes } = res.locals.auth as { apiKey: string; userId: string; scopes: string[] };
+		const abortController = new AbortController();
 		let server: ReturnType<typeof createElnoraServer> | undefined;
 		let transport: StreamableHTTPServerTransport | undefined;
 		try {
 			const getContext = () => ({
 				apiKey,
 				clientId: `apikey:${userId}`,
-				scopes: ["*"],
+				scopes,
+				signal: abortController.signal,
 			});
-			server = createElnoraServer(registry, getContext);
+			server = createElnoraServer(registry, getContext, "http");
 			transport = new StreamableHTTPServerTransport({
 				sessionIdGenerator: undefined,
 				enableJsonResponse: true,
 			});
 
 			res.on("close", () => {
+				abortController.abort();
 				transport?.close().catch(() => {});
 				server?.close().catch(() => {});
 			});
@@ -96,14 +111,13 @@ export async function startHttpServer(registry: CommandRegistry, config: McpHttp
 		} catch (error) {
 			transport?.close().catch(() => {});
 			server?.close().catch(() => {});
-			console.error("MCP request error:", error);
+			console.error(`MCP request error: ${sanitizeErrorMessage(error)}`);
 			if (!res.headersSent) {
 				res.status(500).json({ error: "internal_error", error_description: "MCP request failed" });
 			}
 		}
 	});
 
-	// GET and DELETE on /mcp return 405 per MCP Streamable HTTP spec
 	app.get("/mcp", (_req, res) => {
 		res.status(405).json({ error: "method_not_allowed", error_description: "Stateless server — use POST" });
 	});
@@ -111,60 +125,61 @@ export async function startHttpServer(registry: CommandRegistry, config: McpHttp
 		res.status(405).json({ error: "method_not_allowed", error_description: "Sessions not supported" });
 	});
 
-	// Start server
+	return app;
+}
+
+export async function startHttpServer(registry: CommandRegistry, config: McpHttpConfig): Promise<void> {
+	const app = createHttpApp(registry, config);
 	const httpServer = app.listen(config.port, config.host, () => {
 		console.error(`Elnora MCP server running on http://${config.host}:${config.port}/mcp`);
-		console.error(`Health check: http://localhost:${config.port}/health`);
+		console.error(`Health check: http://${config.host}:${config.port}/health`);
 		console.error("API Key auth: Send X-API-Key header");
 	});
 
-	// Graceful shutdown — let in-flight requests drain before ECS kills the process
 	const shutdown = (signal: string) => {
 		console.error(`${signal} received — shutting down gracefully`);
 		httpServer.close(() => process.exit(0));
-		// Force-exit after 25s if connections haven't drained
 		setTimeout(() => process.exit(1), 25_000).unref();
 	};
 	process.on("SIGTERM", () => shutdown("SIGTERM"));
 	process.on("SIGINT", () => shutdown("SIGINT"));
 
-	// Handle server-level errors
 	httpServer.on("error", (err: NodeJS.ErrnoException) => {
 		if (err.code === "EADDRINUSE") {
 			console.error(`Port ${config.port} is already in use`);
 		} else {
-			console.error("HTTP server error:", err);
+			console.error(`HTTP server error: ${sanitizeErrorMessage(err)}`);
 		}
 		process.exit(1);
 	});
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/** FNV-1a hash for rate limiter bucket keys (non-crypto, consistent mapping). */
-function fnvHash(value: string): string {
-	let h = 0x811c9dc5;
-	for (let i = 0; i < value.length; i++) {
-		h ^= value.charCodeAt(i);
-		h = Math.imul(h, 0x01000193) >>> 0;
-	}
-	return h.toString(16).padStart(8, "0");
-}
-
-/** Validate API key against the Elnora platform's token validation endpoint. */
-async function validateApiKeyWithPlatform(apiKey: string, config: McpHttpConfig): Promise<string | null> {
+async function validateApiKeyWithPlatform(apiKey: string, config: McpHttpConfig): Promise<ValidatedKeyInfo | null> {
+	if (!apiKey.startsWith("elnora_live_")) return null;
 	try {
 		const response = await fetch(config.tokenValidationUrl, {
 			method: "POST",
 			headers: { "Content-Type": "application/json", "X-Service-Key": config.mcpServiceKey },
 			body: JSON.stringify({ token: apiKey }),
+			redirect: "manual",
 			signal: AbortSignal.timeout(10_000),
 		});
-		const data = (await response.json()) as { valid?: boolean; user_id?: string | number };
-		if (data.valid && data.user_id) return String(data.user_id);
-		return null;
+		if (!response.ok) return null;
+		const data = (await response.json()) as {
+			valid?: boolean;
+			userId?: string | number;
+			user_id?: string | number;
+			scopes?: string | string[];
+		};
+		const uid = data.userId ?? data.user_id;
+		if (!data.valid || uid === undefined || uid === null || String(uid).length === 0) return null;
+		let scopes: string[] = [];
+		if (Array.isArray(data.scopes)) {
+			scopes = data.scopes.filter((s): s is string => typeof s === "string" && s.length > 0);
+		} else if (typeof data.scopes === "string" && data.scopes.trim().length > 0) {
+			scopes = data.scopes.trim().split(/\s+/);
+		}
+		return { userId: String(uid), scopes };
 	} catch {
 		return null;
 	}

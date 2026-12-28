@@ -61,15 +61,20 @@ describe("config show", () => {
 		cap.restore();
 	});
 
-	test("--json emits the same fields as JSON", async () => {
-		const cap = captureStdout();
-		await buildTestProgram().parseAsync(["node", "elnora", "--json", "config", "show"]);
-		const parsed = JSON.parse(cap.get());
-		expect(parsed.base_url).toBe(BASE_URL);
-		expect(parsed.mcp_url).toBe(MCP_URL);
-		expect(parsed.active_profile).toBe("default");
-		expect(parsed.key_source).toBe("none");
-		cap.restore();
+	test("--json emits the same fields as JSON (before or after subcommand)", async () => {
+		for (const args of [
+			["--json", "config", "show"],
+			["config", "show", "--json"],
+		]) {
+			const cap = captureStdout();
+			await buildTestProgram().parseAsync(["node", "elnora", ...args]);
+			const parsed = JSON.parse(cap.get());
+			expect(parsed.base_url).toBe(BASE_URL);
+			expect(parsed.mcp_url).toBe(MCP_URL);
+			expect(parsed.active_profile).toBe("default");
+			expect(parsed.key_source).toBe("none");
+			cap.restore();
+		}
 	});
 
 	test("key_source: env wins over profile", async () => {

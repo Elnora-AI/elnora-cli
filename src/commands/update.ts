@@ -5,6 +5,7 @@ import {
 	copyFileSync,
 	createWriteStream,
 	mkdirSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
@@ -16,10 +17,11 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { Command } from "commander";
 import pc from "picocolors";
+import { attachGlobalOptions } from "../adapters/cli.js";
 import { VERSION } from "../lib/config.js";
 import { detectInstallMethod, getUpdateInstruction } from "../lib/install-method.js";
 import { isColorEnabled } from "../lib/tty.js";
-import { isNewerVersion } from "../lib/update-check.js";
+import { isNewerVersion, sanitizeVersion } from "../lib/update-check.js";
 
 const NPM_REGISTRY_URL = "https://registry.npmjs.org/@elnora-ai/cli/latest";
 const GITHUB_REPO = "Elnora-AI/elnora-cli";
@@ -38,11 +40,11 @@ function getPlatformTarget(): { target: string; ext: string } | null {
 	}
 }
 
-async function fetchLatestVersion(): Promise<string> {
+async function fetchLatestVersion(): Promise<string | null> {
 	const res = await fetch(NPM_REGISTRY_URL, { signal: AbortSignal.timeout(5000) });
 	if (!res.ok) throw new Error(`Registry returned HTTP ${res.status}`);
-	const data = (await res.json()) as { version?: string };
-	return data.version ?? "unknown";
+	const data = (await res.json()) as { version?: unknown } | null;
+	return typeof data?.version === "string" ? sanitizeVersion(data.version) : null;
 }
 
 async function downloadToFile(url: string, dest: string): Promise<void> {
@@ -103,36 +105,24 @@ async function installBinaryUpdate(latest: string): Promise<void> {
 	const binaryUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${latest}/${target}.${ext}`;
 	const checksumUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${latest}/${target}.sha256`;
 
-	const tmp = join(tmpdir(), `elnora-update-${Date.now()}`);
-	mkdirSync(tmp, { recursive: true });
+	const tmp = mkdtempSync(join(tmpdir(), "elnora-update-"));
 	const archivePath = join(tmp, `${target}.${ext}`);
 
 	try {
 		console.error("Downloading...");
 		await downloadToFile(binaryUrl, archivePath);
 
-		// Verify checksum
-		let checksumVerified = false;
-		try {
-			const checksumRes = await fetch(checksumUrl, { signal: AbortSignal.timeout(15_000) });
-			if (checksumRes.ok) {
-				const checksumText = await checksumRes.text();
-				const expected = checksumText.split(/\s/)[0].trim();
-				if (expected.length === 64) {
-					const actual = createHash("sha256").update(readFileSync(archivePath)).digest("hex");
-					if (actual.toLowerCase() !== expected.toLowerCase()) {
-						console.error("Checksum verification failed. The download may be corrupted.");
-						process.exitCode = 1;
-						return;
-					}
-					checksumVerified = true;
-				}
-			}
-		} catch {
-			/* continue without verification */
+		const checksumRes = await fetch(checksumUrl, { signal: AbortSignal.timeout(15_000) });
+		if (!checksumRes.ok) {
+			throw new Error(`Checksum download failed (HTTP ${checksumRes.status}).`);
 		}
-		if (!checksumVerified) {
-			console.error("Warning: Could not verify download checksum. Proceeding anyway.");
+		const expected = (await checksumRes.text()).trim().split(/\s+/, 1)[0];
+		if (!/^[0-9a-f]{64}$/i.test(expected)) {
+			throw new Error("Invalid download checksum.");
+		}
+		const actual = createHash("sha256").update(readFileSync(archivePath)).digest("hex");
+		if (actual !== expected.toLowerCase()) {
+			throw new Error("Checksum verification failed. The download may be corrupted.");
 		}
 
 		// Extract and install
@@ -150,8 +140,16 @@ async function installBinaryUpdate(latest: string): Promise<void> {
 			const installDir = process.env.ELNORA_INSTALL_DIR ?? join(process.env.HOME ?? "", ".local", "bin");
 			mkdirSync(installDir, { recursive: true });
 			const dest = join(installDir, "elnora");
-			copyFileSync(join(tmp, target), dest);
-			chmodSync(dest, 0o755);
+			// Put the new file in place of the old one. Writing into the program that runs fails on Linux, and
+			// macOS then kills every later start.
+			const next = `${dest}.new-${process.pid}`;
+			try {
+				copyFileSync(join(tmp, target), next);
+				chmodSync(next, 0o755);
+				renameSync(next, dest);
+			} finally {
+				rmSync(next, { force: true });
+			}
 		}
 
 		const done = color ? `${pc.green("✓")} Updated to v${latest}` : `✓ Updated to v${latest}`;
@@ -166,7 +164,7 @@ async function installBinaryUpdate(latest: string): Promise<void> {
 }
 
 export function addUpdateCommand(program: Command): void {
-	program
+	const updateCmd = program
 		.command("update")
 		.description("Check for updates (use --install to apply)")
 		.option("--install", "Download and install the update")
@@ -175,7 +173,7 @@ export function addUpdateCommand(program: Command): void {
 			const method = detectInstallMethod();
 
 			// Check latest version
-			let latest: string;
+			let latest: string | null;
 			try {
 				latest = await fetchLatestVersion();
 			} catch {
@@ -184,7 +182,7 @@ export function addUpdateCommand(program: Command): void {
 				return;
 			}
 
-			if (latest === "unknown") {
+			if (latest === null) {
 				console.error("Could not determine latest version.");
 				process.exitCode = 1;
 				return;
@@ -248,4 +246,5 @@ export function addUpdateCommand(program: Command): void {
 				process.exitCode = 1;
 			}
 		});
+	attachGlobalOptions(updateCmd);
 }

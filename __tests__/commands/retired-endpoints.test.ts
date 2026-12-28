@@ -34,19 +34,16 @@ function collectTsFiles(dir: string, acc: string[] = []): string[] {
 }
 
 describe("retired /projects endpoints", () => {
-	it("still knows which endpoint keys are retired", () => {
-		// Sanity check: if the map is ever cleaned up, the scan below must not
-		// silently degrade into asserting nothing.
-		expect(RETIRED_ENDPOINT_KEYS).toContain("projects");
-		expect(RETIRED_ENDPOINT_KEYS.length).toBeGreaterThanOrEqual(5);
+	it("removed all retired /projects keys from ENDPOINTS", () => {
+		expect(RETIRED_ENDPOINT_KEYS).toEqual([]);
 	});
 
 	it("is not called by any command", () => {
+		const retiredNames = ["projects", "project", "project_tasks", "project_files", "project_members"];
 		const offenders: string[] = [];
 		for (const file of collectTsFiles(SRC_DIR)) {
 			const source = readFileSync(file, "utf-8");
-			for (const key of RETIRED_ENDPOINT_KEYS) {
-				// Matches client.get("projects", …) / .post(…) / .del(…) etc.
+			for (const key of retiredNames) {
 				const called = new RegExp(`\\.(get|post|put|patch|del)(<[^>]*>)?\\(\\s*["'\`]${key}["'\`]`);
 				if (called.test(source)) offenders.push(`${file.slice(SRC_DIR.length + 1)} -> ${key}`);
 			}

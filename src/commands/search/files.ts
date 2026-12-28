@@ -16,8 +16,7 @@ export const searchFiles: ElnoraCommand<Input> = {
 	description: "Search files by query",
 	stdinField: "query",
 	inputSchema,
-	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: { readOnlyHint: true, mcpScopes: ["files:read"] },
 
 	async execute(input, ctx) {
 		return ctx.client.get("search_files", {

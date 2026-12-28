@@ -1,0 +1,298 @@
+{
+	"cases": [
+		{
+			"name": "sem-image.tif",
+			"contentType": null,
+			"binary": true,
+			"why": "catalogued binary"
+		},
+		{
+			"name": "scan.ome.tif",
+			"contentType": "image/tiff",
+			"storedExtension": ".ome.tif",
+			"binary": true,
+			"why": "compound extension"
+		},
+		{
+			"name": "Gel.PNG",
+			"contentType": null,
+			"binary": true,
+			"why": "case-insensitive"
+		},
+		{
+			"name": "report.pdf",
+			"contentType": "application/pdf",
+			"storedExtension": ".pdf",
+			"binary": true,
+			"why": "catalogued binary"
+		},
+		{
+			"name": "reads.fastq.gz",
+			"contentType": null,
+			"binary": true,
+			"why": "bare gzip"
+		},
+		{
+			"name": "trace.ab1",
+			"contentType": "chemical/x-abi-trace",
+			"binary": true,
+			"why": "sequence override"
+		},
+		{
+			"name": "events.fcs",
+			"contentType": "application/octet-stream",
+			"binary": true,
+			"why": "cytometry family: binary on disk"
+		},
+		{
+			"name": "events",
+			"contentType": "application/vnd.isac.fcs",
+			"storedExtension": "",
+			"binary": true,
+			"why": "no extension anywhere, the FCS type"
+		},
+		{
+			"name": "cd4.flow.json",
+			"contentType": "application/json",
+			"storedExtension": ".flow.json",
+			"binary": false,
+			"why": "a flow gating document is text: Elnora and the preview write it"
+		},
+		{
+			"name": "gel.md",
+			"contentType": "image/png",
+			"storedExtension": ".png",
+			"binary": true,
+			"why": "renamed binary: the stored object keeps its extension"
+		},
+		{
+			"name": "scan.md",
+			"contentType": "application/octet-stream",
+			"storedExtension": ".czi",
+			"binary": true,
+			"why": "renamed untyped binary"
+		},
+		{
+			"name": "scan.czi (working copy)",
+			"contentType": "application/octet-stream",
+			"storedExtension": ".czi",
+			"binary": true,
+			"why": "working copy: the suffix hides the extension"
+		},
+		{
+			"name": "gel.png (fork)",
+			"contentType": "image/png",
+			"storedExtension": ".png",
+			"binary": true,
+			"why": "fork: the suffix hides the extension"
+		},
+		{
+			"name": "photo",
+			"contentType": "image/jpeg",
+			"storedExtension": "",
+			"binary": true,
+			"why": "no extension anywhere, binary type"
+		},
+		{
+			"name": "photo (working copy)",
+			"contentType": "image/jpeg",
+			"storedExtension": "",
+			"binary": true,
+			"why": "no extension anywhere, binary type"
+		},
+		{
+			"name": "photo.jxl",
+			"contentType": "image/jxl",
+			"storedExtension": ".jxl",
+			"binary": true,
+			"why": "uncatalogued extension, image type"
+		},
+		{
+			"name": "clip.mkv",
+			"contentType": null,
+			"binary": true,
+			"why": "binary media"
+		},
+		{
+			"name": "voice",
+			"contentType": "audio/ogg; codecs=opus",
+			"binary": true,
+			"why": "parameters stripped"
+		},
+		{
+			"name": "file.",
+			"contentType": "image/png",
+			"binary": true,
+			"why": "a trailing dot is no extension"
+		},
+		{
+			"name": "app.ts",
+			"contentType": "video/mp2t",
+			"storedExtension": ".ts",
+			"binary": true,
+			"why": "documented residual: an uncatalogued extension's declared media type is trusted"
+		},
+		{
+			"name": "plate-export.csv",
+			"contentType": "application/vnd.ms-excel",
+			"storedExtension": ".csv",
+			"binary": false,
+			"why": "pre-2026-09-08 Windows upload: a browser-declared type is not evidence"
+		},
+		{
+			"name": "results.tsv",
+			"contentType": "application/vnd.ms-excel",
+			"binary": false,
+			"why": "a catalogued text name outranks the stored type"
+		},
+		{
+			"name": "notes.md",
+			"contentType": "image/png",
+			"binary": false,
+			"why": "a catalogued text name outranks the stored type"
+		},
+		{
+			"name": "plate.csv (working copy)",
+			"contentType": "application/vnd.ms-excel",
+			"storedExtension": ".csv",
+			"binary": false,
+			"why": "working copy of an older CSV: the stored extension is text"
+		},
+		{
+			"name": "notes",
+			"contentType": "application/vnd.ms-excel",
+			"storedExtension": ".md",
+			"binary": false,
+			"why": "stored under a text extension"
+		},
+		{
+			"name": "plasmid.gb",
+			"contentType": "chemical/x-genbank",
+			"storedExtension": ".gb",
+			"binary": false,
+			"why": "text; MIME shared with binary .dna"
+		},
+		{
+			"name": "figure.svg",
+			"contentType": "image/svg+xml",
+			"binary": false,
+			"why": "text image"
+		},
+		{
+			"name": "icon.xbm",
+			"contentType": "image/x-xbitmap",
+			"binary": false,
+			"why": "catalogued text image"
+		},
+		{
+			"name": "hairpin.ct",
+			"contentType": null,
+			"binary": false,
+			"why": "RNA connectivity table (opaque override)"
+		},
+		{
+			"name": "plate-export.csv",
+			"contentType": "text/csv",
+			"binary": false,
+			"why": "text"
+		},
+		{
+			"name": "notes.md",
+			"contentType": null,
+			"binary": false,
+			"why": "agent-created file"
+		},
+		{
+			"name": "notes.md",
+			"contentType": "text/markdown; charset=utf-8",
+			"binary": false,
+			"why": "parameters stripped"
+		},
+		{
+			"name": "structure.pdb",
+			"contentType": "chemical/x-pdb",
+			"binary": false,
+			"why": "text"
+		},
+		{
+			"name": "alignment.sam",
+			"contentType": "application/x-sam",
+			"binary": false,
+			"why": "alignment-binary override"
+		},
+		{
+			"name": "doc.rtf",
+			"contentType": "application/rtf",
+			"binary": false,
+			"why": "wordprocessing override"
+		},
+		{
+			"name": "script.py",
+			"contentType": "application/octet-stream",
+			"binary": false,
+			"why": "octet-stream is not evidence"
+		},
+		{
+			"name": "script.R",
+			"contentType": "text/x-r",
+			"binary": false,
+			"why": "uncatalogued text type"
+		},
+		{
+			"name": "README",
+			"contentType": null,
+			"binary": false,
+			"why": "no extension, no type"
+		},
+		{
+			"name": "data",
+			"contentType": "application/octet-stream",
+			"storedExtension": "",
+			"binary": false,
+			"why": "documented residual: fail open"
+		},
+		{
+			"name": "file.",
+			"contentType": null,
+			"binary": false,
+			"why": "trailing dot, no type"
+		},
+		{
+			"name": "",
+			"contentType": null,
+			"binary": false,
+			"why": "empty name"
+		},
+		{
+			"name": "rack.usd",
+			"contentType": null,
+			"binary": true,
+			"why": "OpenUSD: a bare .usd is a crate by default, so the family's binary default holds"
+		},
+		{
+			"name": "rack.usdc",
+			"contentType": null,
+			"binary": true,
+			"why": "the USD crate is binary"
+		},
+		{
+			"name": "rack.usdz",
+			"contentType": null,
+			"binary": true,
+			"why": "a USDZ package is a zip"
+		},
+		{
+			"name": "rack.usda",
+			"contentType": null,
+			"binary": false,
+			"why": "ASCII USD is text, so an edit may write it"
+		},
+		{
+			"name": "rack.usda",
+			"contentType": null,
+			"storedExtension": ".usdc",
+			"binary": true,
+			"why": "stored as a crate: a rename to .usda must not let a text body over the bytes"
+		}
+	]
+}

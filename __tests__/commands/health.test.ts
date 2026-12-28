@@ -22,6 +22,16 @@ describe("health.check command", () => {
 		expect(healthCheck.annotations?.readOnlyHint).toBe(true);
 	});
 
+	test("asks the platform that ELNORA_API_URL names", async () => {
+		vi.stubEnv("ELNORA_API_URL", "http://localhost:5265/api/v1");
+		vi.resetModules();
+		globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, text: () => Promise.resolve("ok") });
+		const { healthCheck: local } = await import("../../src/commands/health.js");
+		await local.execute({}, {} as Parameters<typeof local.execute>[1]);
+		vi.unstubAllEnvs();
+		expect(globalThis.fetch).toHaveBeenCalledWith("http://localhost:5265/health", expect.anything());
+	});
+
 	test("calls /health and returns status from JSON", async () => {
 		globalThis.fetch = vi.fn().mockResolvedValue({
 			ok: true,
@@ -47,6 +57,20 @@ describe("health.check command", () => {
 		const ctx = {} as Parameters<typeof healthCheck.execute>[1];
 		const result = await healthCheck.execute({}, ctx);
 		expect(result.status).toBe("ok");
+	});
+
+	test("does not follow a redirect", async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValue(
+				new Response(null, { status: 302, headers: { location: "https://login.example.com/start?next=1" } }),
+			);
+		globalThis.fetch = fetchMock;
+		await expect(healthCheck.execute({}, {} as Parameters<typeof healthCheck.execute>[1])).rejects.toMatchObject({
+			code: "UNEXPECTED_REDIRECT",
+			message: "Unexpected redirect to login.example.com (blocked for security)",
+		});
+		expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: "manual" });
 	});
 
 	test("formatOutput compact returns just status", () => {

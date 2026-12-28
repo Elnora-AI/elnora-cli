@@ -16,14 +16,13 @@ export const accountUpdate: ElnoraCommand<Input> = {
 	group: "account",
 	description: "Update account details for a user",
 	inputSchema,
-	outputSchema: z.any(),
 
 	async execute(input, ctx) {
 		const body: Record<string, string> = {};
 		if (input.firstName !== undefined) body.firstName = input.firstName;
 		if (input.lastName !== undefined) body.lastName = input.lastName;
 		if (Object.keys(body).length === 0) {
-			throw new ValidationError("At least one of --firstName or --lastName is required");
+			throw new ValidationError("At least one of --first-name or --last-name is required");
 		}
 		// Backend exposes PUT /account/user/{id} (no PATCH) — using PATCH here 405'd.
 		return ctx.client.put("account_user", body, {

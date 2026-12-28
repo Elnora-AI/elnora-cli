@@ -2,16 +2,36 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { buildProgram, zodToCommanderOptions } from "../../src/adapters/cli.js";
+import { addConfigCommand } from "../../src/commands/config.js";
+import { addWhoamiCommand } from "../../src/commands/whoami.js";
 import type { ElnoraCommand } from "../../src/core/command.js";
 import type { CommandRegistry } from "../../src/core/registry.js";
+import { VERSION } from "../../src/lib/config.js";
 
 // The adapter builds a client via ElnoraApiClient.fromEnv for non-auth commands;
 // stub it so these tests don't need a real profile/network.
 vi.mock("../../src/lib/client.js", () => {
-	const Client = vi.fn();
-	(Client as unknown as { fromEnv: () => unknown }).fromEnv = vi.fn(() => ({}));
-	return { ElnoraApiClient: Client };
+	class MockClient {
+		static fromEnv() {
+			return new MockClient();
+		}
+		async get() {
+			return {
+				userId: 7,
+				email: "user@example.com",
+				authType: "api_key",
+				scopes: ["tasks:read"],
+			};
+		}
+	}
+	return { ElnoraApiClient: MockClient };
 });
+
+vi.mock("../../src/lib/profiles.js", () => ({
+	loadProfiles: () => ({}),
+	resolveApiKey: () => "elnora_live_test_key",
+	resolveCredentialHint: () => "env:ELNORA_API_KEY",
+}));
 
 describe("zodToCommanderOptions", () => {
 	test("converts required string to --flag <value>", () => {
@@ -175,8 +195,8 @@ describe("buildProgram output formatting", () => {
 		process.exitCode = origExit;
 	});
 
-	async function run(args: string[]) {
-		const program = buildProgram(makeRegistry(demoCmd));
+	async function run(args: string[], cmd = demoCmd) {
+		const program = buildProgram(makeRegistry(cmd));
 		await program.parseAsync(["node", "elnora", ...args]);
 	}
 
@@ -266,6 +286,171 @@ describe("buildProgram output formatting", () => {
 		const parsed = JSON.parse(out);
 		expect(parsed.items[0]).toHaveProperty("id");
 		expect(parsed.items[0]).not.toHaveProperty("name");
+	});
+
+	test("ctx.output.explicit is true only when a format flag was typed", async () => {
+		const seen: unknown[] = [];
+		const cmd: ElnoraCommand = {
+			...demoCmd,
+			async execute(_input, ctx) {
+				seen.push(ctx.output.explicit);
+				return null;
+			},
+		};
+		for (const tty of [false, true]) {
+			setTTY(tty);
+			await run(["demo", "list"], cmd);
+			await run(["demo", "list", "--quiet"], cmd);
+		}
+		expect(seen).toEqual([false, false, false, false]);
+
+		seen.length = 0;
+		for (const flags of [["--json"], ["--md"], ["--output", "table"], ["--compact"], ["--fields", "id"]]) {
+			await run(["demo", "list", ...flags], cmd);
+		}
+		expect(seen).toEqual([true, true, true, true, true]);
+	});
+
+	/** Run a command that returns `result`; returns its stdout and the exit code it left. */
+	async function runReturning(result: unknown) {
+		setTTY(false);
+		process.exitCode = undefined;
+		const cap = spyStreams();
+		await run(["demo", "list"], { ...demoCmd, execute: async () => result });
+		const out = cap.out();
+		cap.restore();
+		return { out, exitCode: process.exitCode };
+	}
+
+	const ok = { item: "a", success: true };
+	const failed = (exitCode?: number) => ({ item: "b", success: false, error: "no", ...(exitCode ? { exitCode } : {}) });
+	const summary = (...results: { success: boolean }[]) => ({
+		action: "demo",
+		total: results.length,
+		failedCount: results.filter((r) => !r.success).length,
+		results,
+	});
+
+	test("a bulk result with one failed item exits 1 and still prints the summary", async () => {
+		const result = summary(ok, failed(3));
+		const { out, exitCode } = await runReturning(result);
+		expect(JSON.parse(out)).toEqual(result);
+		expect(exitCode).toBe(1);
+	});
+
+	test("a bulk result where every item failed with exit code 3 exits 3", async () => {
+		expect((await runReturning(summary(failed(3), failed(3)))).exitCode).toBe(3);
+	});
+
+	test.each([
+		["different exit codes", summary(failed(3), failed(4))],
+		["no exit codes", summary(failed(), failed())],
+	])("a bulk result where every item failed with %s exits 1", async (_name, result) => {
+		expect((await runReturning(result)).exitCode).toBe(1);
+	});
+
+	test("a list of rows follows the same rule", async () => {
+		expect((await runReturning([ok, failed(3)])).exitCode).toBe(1);
+		expect((await runReturning([failed(3), failed(3)])).exitCode).toBe(3);
+	});
+
+	test.each([
+		["a bulk result without failures", summary(ok, ok)],
+		["a list without failures", [ok, ok]],
+		["a list without a success field", [{ id: "1" }, "text", null]],
+		["an empty list", []],
+	])("%s does not change the exit code", async (_name, result) => {
+		expect((await runReturning(result)).exitCode).toBeUndefined();
+	});
+
+	test("an API answer that only has a failedCount field does not change the exit code", async () => {
+		expect((await runReturning({ id: "1", failedCount: 2 })).exitCode).toBeUndefined();
+	});
+});
+
+// ---------------------------------------------------------------------------
+// buildProgram — boolean flags: only what the user typed is sent
+// ---------------------------------------------------------------------------
+
+describe("buildProgram boolean flags", () => {
+	let origOutTTY: boolean | undefined;
+	let origErrTTY: boolean | undefined;
+	let origExit: number | string | undefined;
+
+	beforeEach(() => {
+		origOutTTY = process.stdout.isTTY;
+		origErrTTY = process.stderr.isTTY;
+		origExit = process.exitCode;
+		process.exitCode = undefined;
+		setTTY(false);
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		Object.defineProperty(process.stdout, "isTTY", { value: origOutTTY, configurable: true });
+		Object.defineProperty(process.stderr, "isTTY", { value: origErrTTY, configurable: true });
+		process.exitCode = origExit;
+	});
+
+	/** Run `demo set` with one boolean field; returns the inputs that reached execute, and stderr. */
+	async function runSet(shape: z.ZodRawShape, args: string[]) {
+		const received: unknown[] = [];
+		const cmd: ElnoraCommand = {
+			...demoCmd,
+			name: "demo.set",
+			inputSchema: z.object(shape),
+			async execute(input) {
+				received.push(input);
+				return { ok: true };
+			},
+		};
+		const cap = spyStreams();
+		await buildProgram(makeRegistry(cmd)).parseAsync(["node", "elnora", "demo", "set", ...args]);
+		const err = cap.err();
+		cap.restore();
+		return { received, err };
+	}
+
+	test("an optional boolean that was not typed is left out of the input", async () => {
+		const { received } = await runSet({ shared: z.boolean().optional() }, []);
+		expect(received).toHaveLength(1);
+		expect(received[0]).not.toHaveProperty("shared");
+	});
+
+	test("a required boolean that was not typed stops with exit 2 and does not run", async () => {
+		const { received, err } = await runSet({ enabled: z.boolean() }, []);
+		expect(received).toEqual([]);
+		expect(JSON.parse(err)).toMatchObject({ code: "VALIDATION_ERROR", error: expect.stringContaining("enabled") });
+		expect(process.exitCode).toBe(2);
+	});
+
+	test.each([
+		["optional", z.boolean().optional()],
+		["required", z.boolean()],
+		["default true", z.boolean().default(true)],
+	])("--no-shared sends false and --shared sends true (%s)", async (_kind, shared) => {
+		expect((await runSet({ shared }, ["--no-shared"])).received).toEqual([{ shared: false }]);
+		expect((await runSet({ shared }, ["--shared"])).received).toEqual([{ shared: true }]);
+	});
+
+	test("a camelCase boolean has a --no- form too", async () => {
+		const { received } = await runSet({ ownDrive: z.boolean().optional() }, ["--no-own-drive"]);
+		expect(received).toEqual([{ ownDrive: false }]);
+	});
+
+	test("a boolean with .default(true) stays true when it was not typed", async () => {
+		const { received } = await runSet({ live: z.boolean().default(true) }, []);
+		expect(received).toEqual([{ live: true }]);
+	});
+
+	test("a boolean with .default(false) is unchanged", async () => {
+		const shape = { dryRun: z.boolean().default(false) };
+		expect((await runSet(shape, [])).received).toEqual([{ dryRun: false }]);
+		expect((await runSet(shape, ["--dry-run"])).received).toEqual([{ dryRun: true }]);
+
+		const cmd: ElnoraCommand = { ...demoCmd, inputSchema: z.object(shape) };
+		const sub = buildProgram(makeRegistry(cmd)).commands[0].commands[0];
+		expect(sub.options.map((o) => o.long)).not.toContain("--no-dry-run");
 	});
 });
 
@@ -390,6 +575,170 @@ describe("stdinField validity", () => {
 					.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 			});
 			expect(fields).toContain(cmd.stdinField);
+		}
+	});
+});
+
+// ---------------------------------------------------------------------------
+// buildProgram — positional --version & global option placement
+// ---------------------------------------------------------------------------
+
+describe("buildProgram positional --version and global options", () => {
+	let origOutTTY: boolean | undefined;
+	let origErrTTY: boolean | undefined;
+	let origExit: number | string | undefined;
+
+	beforeEach(() => {
+		origOutTTY = process.stdout.isTTY;
+		origErrTTY = process.stderr.isTTY;
+		origExit = process.exitCode;
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		Object.defineProperty(process.stdout, "isTTY", { value: origOutTTY, configurable: true });
+		Object.defineProperty(process.stderr, "isTTY", { value: origErrTTY, configurable: true });
+		process.exitCode = origExit;
+	});
+
+	function makeRestoreCmd(onExecute: (input: Record<string, unknown>) => void): ElnoraCommand {
+		return {
+			name: "skills.restore",
+			group: "skills",
+			description: "Restore an earlier version of a skill",
+			inputSchema: z.object({
+				scope: z.enum(["user", "org"]),
+				slug: z.string().min(1),
+				version: z.coerce.number().int().min(1),
+			}),
+			outputSchema: z.any(),
+			async execute(input: unknown) {
+				const rec = input as Record<string, unknown>;
+				onExecute(rec);
+				return { restored: true, ...rec };
+			},
+			formatOutput(output: unknown) {
+				return JSON.stringify(output, null, 2);
+			},
+		};
+	}
+
+	test.each(["--version", "-V"])("root %s prints CLI VERSION and exits 0", async (flag) => {
+		const cap = spyStreams();
+		const exitSpy = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+			throw new Error(`EXIT:${code}`);
+		}) as never);
+		const program = buildProgram(makeRegistry(demoCmd));
+		await expect(program.parseAsync(["node", "elnora", flag])).rejects.toThrow("EXIT:0");
+		expect(exitSpy).toHaveBeenCalledWith(0);
+		expect(cap.out().trim()).toBe(VERSION);
+		cap.restore();
+	});
+
+	test("subcommand --help shows the command's description", async () => {
+		const cap = spyStreams();
+		vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
+			throw new Error(`EXIT:${code}`);
+		}) as never);
+		const program = buildProgram(makeRegistry(demoCmd));
+		await expect(program.parseAsync(["node", "elnora", "demo", "list", "--help"])).rejects.toThrow("EXIT:0");
+		const out = cap.out();
+		cap.restore();
+		expect(out).toContain(demoCmd.description);
+	});
+
+	test("subcommand --version reaches handler with parsed number instead of printing CLI version", async () => {
+		setTTY(false);
+		const received: Record<string, unknown>[] = [];
+		const cap = spyStreams();
+		const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {
+			throw new Error("UNEXPECTED_EXIT");
+		}) as never);
+		const program = buildProgram(makeRegistry(makeRestoreCmd((inp) => received.push(inp))));
+
+		await program.parseAsync([
+			"node",
+			"elnora",
+			"skills",
+			"restore",
+			"--scope",
+			"user",
+			"--slug",
+			"s",
+			"--version",
+			"1",
+		]);
+
+		const out = cap.out();
+		cap.restore();
+		expect(exitSpy).not.toHaveBeenCalled();
+		expect(received).toEqual([{ scope: "user", slug: "s", version: 1 }]);
+		expect(JSON.parse(out)).toEqual({ restored: true, scope: "user", slug: "s", version: 1 });
+	});
+
+	test("--json works both before and after a subcommand with --version", async () => {
+		setTTY(true);
+		for (const args of [
+			["--json", "skills", "restore", "--scope", "user", "--slug", "s", "--version", "1"],
+			["skills", "restore", "--scope", "user", "--slug", "s", "--version", "1", "--json"],
+		]) {
+			const received: Record<string, unknown>[] = [];
+			const cap = spyStreams();
+			const program = buildProgram(makeRegistry(makeRestoreCmd((inp) => received.push(inp))));
+			await program.parseAsync(["node", "elnora", ...args]);
+			const out = cap.out();
+			cap.restore();
+			expect(received).toEqual([{ scope: "user", slug: "s", version: 1 }]);
+			expect(JSON.parse(out)).toEqual({ restored: true, scope: "user", slug: "s", version: 1 });
+		}
+	});
+
+	test("--compact works both before and after a subcommand", async () => {
+		setTTY(true);
+		for (const args of [
+			["--compact", "demo", "list"],
+			["demo", "list", "--compact"],
+		]) {
+			const cap = spyStreams();
+			const program = buildProgram(makeRegistry(demoCmd));
+			await program.parseAsync(["node", "elnora", ...args]);
+			const out = cap.out().trim();
+			cap.restore();
+			expect(out).not.toContain("\n");
+			expect(JSON.parse(out).totalCount).toBe(1);
+		}
+	});
+
+	test("standalone whoami and config show accept --json before or after the command", async () => {
+		setTTY(true);
+		for (const args of [
+			["--json", "whoami"],
+			["whoami", "--json"],
+		]) {
+			const lines: string[] = [];
+			const logSpy = vi.spyOn(console, "log").mockImplementation((msg?: unknown) => {
+				lines.push(String(msg));
+			});
+			const program = buildProgram(makeRegistry(demoCmd));
+			addWhoamiCommand(program);
+			await program.parseAsync(["node", "elnora", ...args]);
+			logSpy.mockRestore();
+			expect(JSON.parse(lines.join("\n"))).toMatchObject({ email: "user@example.com", profile: "default" });
+		}
+
+		for (const args of [
+			["--json", "config", "show"],
+			["config", "show", "--json"],
+		]) {
+			const lines: string[] = [];
+			const logSpy = vi.spyOn(console, "log").mockImplementation((msg?: unknown) => {
+				lines.push(String(msg));
+			});
+			const program = buildProgram(makeRegistry(demoCmd));
+			addConfigCommand(program);
+			await program.parseAsync(["node", "elnora", ...args]);
+			logSpy.mockRestore();
+			expect(JSON.parse(lines.join("\n"))).toMatchObject({ active_profile: "default" });
 		}
 	});
 });

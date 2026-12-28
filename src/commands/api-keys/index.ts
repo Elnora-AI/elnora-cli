@@ -1,12 +1,13 @@
 import type { ElnoraCommand } from "../../core/command.js";
-import { keysCreate } from "./create.js";
 import { keysGetPolicy } from "./get-policy.js";
 import { keysList } from "./list.js";
-import { keysRevoke } from "./revoke.js";
-import { keysSetPolicy } from "./set-policy.js";
 
+/**
+ * Read-only API Key inspection commands.
+ * Key creation, revocation, and policy changes require an interactive session.
+ */
 export function registerApiKeyCommands(): ElnoraCommand[] {
-	return [keysCreate, keysList, keysRevoke, keysGetPolicy, keysSetPolicy];
+	return [keysList, keysGetPolicy];
 }
 
-export { keysCreate, keysGetPolicy, keysList, keysRevoke, keysSetPolicy };
+export { keysGetPolicy, keysList };

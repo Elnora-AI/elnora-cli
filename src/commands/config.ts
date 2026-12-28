@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { attachGlobalOptions, resolveGlobalOptions } from "../adapters/cli.js";
 import { AI_SERVER_URL, BASE_URL, MCP_URL } from "../lib/config.js";
 import { loadProfiles } from "../lib/profiles.js";
 
@@ -24,13 +25,14 @@ function resolveKeySource(profileName: string): string {
  * an API key and is never exposed as an MCP tool.
  */
 export function addConfigCommand(program: Command): void {
-	const config = program.command("config").description("Inspect Elnora CLI configuration");
-	config
+	const config = program.command("config").enablePositionalOptions().description("Inspect Elnora CLI configuration");
+	attachGlobalOptions(config);
+	const showCmd = config
 		.command("show")
 		.description("Show resolved CLI configuration (endpoints, active profile, key source)")
-		.action(() => {
-			const parentOpts = program.opts();
-			const profileName = (parentOpts.profile as string) ?? "default";
+		.action((_opts, cmd: Command) => {
+			const parentOpts = resolveGlobalOptions(cmd);
+			const profileName = parentOpts.profile ?? "default";
 			const data = {
 				base_url: BASE_URL,
 				ai_server_url: AI_SERVER_URL,
@@ -52,4 +54,5 @@ export function addConfigCommand(program: Command): void {
 			console.log(`active_profile=${data.active_profile}`);
 			console.log(`key_source=${data.key_source}`);
 		});
+	attachGlobalOptions(showCmd);
 }

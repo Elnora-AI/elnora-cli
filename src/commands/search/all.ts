@@ -16,8 +16,7 @@ export const searchAll: ElnoraCommand<Input> = {
 	description: "Search across all entities",
 	stdinField: "query",
 	inputSchema,
-	outputSchema: z.any(),
-	annotations: { readOnlyHint: true },
+	annotations: { readOnlyHint: true, mcpScopes: ["tasks:read", "files:read", "messages:read"] },
 
 	async execute(input, ctx) {
 		return ctx.client.get("search_all", {

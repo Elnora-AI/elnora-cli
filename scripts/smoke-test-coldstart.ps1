@@ -171,11 +171,11 @@ if ($env:SMOKE_TEST_API_KEY) {
         Test-Fail "elnora doctor failed"
     }
 
-    $projectsResult = & elnora projects list --compact 2>$null
+    $whoamiResult = & elnora whoami --json 2>$null
     if ($LASTEXITCODE -eq 0) {
-        Test-Pass "elnora projects list succeeds"
+        Test-Pass "elnora whoami succeeds"
     } else {
-        Test-Fail "elnora projects list failed"
+        Test-Fail "elnora whoami failed"
     }
 } else {
     Write-Host "  SKIP: SMOKE_TEST_API_KEY not set -- skipping API tests"

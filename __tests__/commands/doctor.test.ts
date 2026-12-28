@@ -97,6 +97,48 @@ describe("elnora doctor", () => {
 		}
 	});
 
+	test("checks the profile that the user names, and exits 1 when a check fails", async () => {
+		const exitCodeBefore = process.exitCode;
+		vi.stubEnv("ELNORA_API_KEY", undefined);
+		vi.stubEnv("ELNORA_MCP_API_KEY", undefined);
+		const capture = captureStderr();
+		const program = new Command();
+		addDoctorCommand(program);
+		try {
+			await program.parseAsync(["node", "elnora", "doctor", "--profile", "uni"]);
+			expect(capture.getOutput()).toContain("Profile 'uni' not found");
+			expect(process.exitCode).toBe(1);
+		} finally {
+			capture.restore();
+			vi.unstubAllEnvs();
+			process.exitCode = exitCodeBefore;
+		}
+	});
+
+	test.each([
+		["the profile", undefined, "profile: uni ("],
+		["the variable that has the key, because it wins over the profile", "test-key", "key: ELNORA_API_KEY ("],
+	])("names %s when the sign-in works", async (_name, envKey, expected) => {
+		mkdirSync(join(TEST_HOME, ".elnora"), { recursive: true });
+		writeFileSync(join(TEST_HOME, ".elnora", "profiles.toml"), '[profiles.uni]\napi_key = "elnora_live_test"\n', {
+			mode: 0o600,
+		});
+		vi.stubEnv("ELNORA_API_KEY", envKey);
+		vi.stubEnv("ELNORA_MCP_API_KEY", undefined);
+		const exitCodeBefore = process.exitCode;
+		const capture = captureStderr();
+		const program = new Command();
+		addDoctorCommand(program);
+		try {
+			await program.parseAsync(["node", "elnora", "doctor", "--profile", "uni"]);
+			expect(capture.getOutput()).toContain(`Authenticated         ${expected}`);
+		} finally {
+			capture.restore();
+			vi.unstubAllEnvs();
+			process.exitCode = exitCodeBefore;
+		}
+	});
+
 	test("renders three sections (CLI, Claude Code, MCP)", async () => {
 		const capture = captureStderr();
 		const program = new Command();
@@ -134,7 +176,6 @@ describe("elnora doctor", () => {
 			"elnora-folders",
 			"elnora-orgs",
 			"elnora-platform",
-			"elnora-projects",
 			"elnora-review",
 			"elnora-search",
 			"elnora-tasks",
@@ -157,13 +198,102 @@ describe("elnora doctor", () => {
 		const output = capture.getOutput();
 		// Verify the Claude Code section reports clean results
 		expect(output).toMatch(/✓[^\n]*Plugin enabled.*elnora@elnora-plugins/);
-		expect(output).toMatch(/✓[^\n]*Skills installed.*10 skills/);
+		expect(output).toMatch(/✓[^\n]*Skills installed.*9 skills/);
 		// Split the Plugin version check into a structure match + a literal
 		// substring check so we don't have to build a regex from VERSION
 		// (avoids regex-escaping pitfalls flagged by CodeQL).
 		expect(output).toMatch(/✓[^\n]*Plugin version/);
 		expect(output).toContain(`v${VERSION} (matches CLI)`);
 		capture.restore();
+	});
+
+	test.each([
+		[
+			"passes with skills that this CLI does not know",
+			["elnora-bulk", "elnora-tasks"],
+			[],
+			/✓[^\n]*Skills installed.*2 skills/,
+		],
+		["fails for a skill without its file", ["elnora-tasks"], ["elnora-bulk"], /✗[^\n]*Skills installed.*elnora-bulk/],
+		["fails for a plugin without skills", [], [], /✗[^\n]*Skills installed.*none/],
+	])("skills check %s", async (_what, whole, broken, expected) => {
+		const root = join(TEST_HOME, ".claude", "plugins", "marketplaces", "elnora-plugins", "elnora", "skills");
+		for (const name of ["", ...whole, ...broken]) mkdirSync(join(root, name), { recursive: true });
+		for (const name of whole) writeFileSync(join(root, name, "SKILL.md"), "---\nname: x\n---\n");
+
+		const capture = captureStderr();
+		const program = new Command();
+		addDoctorCommand(program);
+		await program.parseAsync(["node", "elnora", "doctor"]);
+		expect(capture.getOutput()).toMatch(expected);
+		capture.restore();
+	});
+
+	describe("with a plugin that Claude Code installed", () => {
+		const plugins = join(TEST_HOME, ".claude", "plugins");
+		const checkout = join(plugins, "marketplaces", "elnora-plugins", "elnora");
+
+		/** A plugin folder with one whole skill for each name. */
+		function writePlugin(root: string, version: string, skills: string[]) {
+			mkdirSync(join(root, ".claude-plugin"), { recursive: true });
+			writeFileSync(join(root, ".claude-plugin", "plugin.json"), JSON.stringify({ version }));
+			for (const name of skills) {
+				mkdirSync(join(root, "skills", name), { recursive: true });
+				writeFileSync(join(root, "skills", name, "SKILL.md"), "---\nname: x\n---\n");
+			}
+		}
+
+		async function doctor(installs: Record<string, unknown>[]) {
+			mkdirSync(plugins, { recursive: true });
+			writeFileSync(
+				join(plugins, "installed_plugins.json"),
+				JSON.stringify({ version: 2, plugins: { "elnora@elnora-plugins": installs } }),
+			);
+			const capture = captureStderr();
+			const program = new Command();
+			addDoctorCommand(program);
+			await program.parseAsync(["node", "elnora", "doctor"]);
+			capture.restore();
+			return capture.getOutput();
+		}
+
+		test("checks that copy, not the marketplace checkout", async () => {
+			const installed = join(plugins, "cache", "elnora-plugins", "elnora", "1.0.0");
+			writePlugin(installed, "1.0.0", ["elnora-tasks"]);
+			writePlugin(checkout, VERSION, ["elnora-tasks", "elnora-files"]);
+
+			const output = await doctor([{ scope: "user", installPath: installed }]);
+			expect(output).toMatch(/✓[^\n]*Skills installed.*1 skills/);
+			expect(output).toMatch(/![^\n]*Plugin version.*v1\.0\.0 \(CLI is/);
+		});
+
+		test("prefers the copy of this project", async () => {
+			const cache = join(plugins, "cache", "elnora-plugins", "elnora");
+			writePlugin(join(cache, "1.0.0"), "1.0.0", ["elnora-tasks"]);
+			writePlugin(join(cache, "2.0.0"), "2.0.0", ["elnora-tasks", "elnora-files"]);
+
+			const output = await doctor([
+				{ scope: "project", projectPath: "/another/project", installPath: join(cache, "0.0.1") },
+				{ scope: "user", installPath: join(cache, "1.0.0") },
+				{ scope: "project", projectPath: TEST_PROJECT, installPath: join(cache, "2.0.0") },
+			]);
+			expect(output).toMatch(/✓[^\n]*Skills installed.*2 skills/);
+		});
+
+		test("falls back to the marketplace checkout when that copy is gone", async () => {
+			writePlugin(checkout, VERSION, ["elnora-tasks", "elnora-files"]);
+			const output = await doctor([{ scope: "user", installPath: join(plugins, "cache", "gone") }]);
+			expect(output).toMatch(/✓[^\n]*Skills installed.*2 skills/);
+		});
+
+		test("fails for a SKILL.md that is a folder", async () => {
+			const installed = join(plugins, "cache", "elnora-plugins", "elnora", "1.0.0");
+			writePlugin(installed, "1.0.0", ["elnora-tasks"]);
+			mkdirSync(join(installed, "skills", "elnora-files", "SKILL.md"), { recursive: true });
+
+			const output = await doctor([{ scope: "user", installPath: installed }]);
+			expect(output).toMatch(/✗[^\n]*Skills installed.*without SKILL\.md: elnora-files/);
+		});
 	});
 
 	test("fails plugin check when settings.json has legacy entry only", async () => {
@@ -195,7 +325,6 @@ describe("elnora doctor", () => {
 			"elnora-folders",
 			"elnora-orgs",
 			"elnora-platform",
-			"elnora-projects",
 			"elnora-review",
 			"elnora-search",
 			"elnora-tasks",
@@ -214,7 +343,7 @@ describe("elnora doctor", () => {
 		addDoctorCommand(program);
 		await program.parseAsync(["node", "elnora", "doctor"]);
 		const output = capture.getOutput();
-		expect(output).toMatch(/![^\n]*Plugin version.*v1\.2\.0.*restart Claude Code/);
+		expect(output).toMatch(/![^\n]*Plugin version.*v1\.2\.0.*update the plugin, then restart Claude Code/);
 		capture.restore();
 	});
 
@@ -244,15 +373,50 @@ describe("elnora doctor", () => {
 		capture.restore();
 	});
 
-	test("fails MCP check on 500", async () => {
-		installFetchMock({ "mcp.elnora.ai": { status: 503 } });
+	test.each([302, 503])("fails MCP check on %i", async (status) => {
+		installFetchMock({ "mcp.elnora.ai": { status } });
 		const capture = captureStderr();
 		const program = new Command();
 		addDoctorCommand(program);
 		await program.parseAsync(["node", "elnora", "doctor"]);
 		const output = capture.getOutput();
-		expect(output).toMatch(/✗[^\n]*Server unreachable.*503/);
+		expect(output).toMatch(new RegExp(`✗[^\\n]*Server unreachable.*${status}`));
 		capture.restore();
+	});
+
+	test("fails the platform and AI server checks when they send the check to another page", async () => {
+		// A redirect that fetch follows ends on a page that answers 200, such as a login.
+		globalThis.fetch = vi.fn(async (_url, init) =>
+			init?.redirect === "manual" ? new Response("", { status: 302 }) : new Response("{}"),
+		) as typeof fetch;
+		const capture = captureStderr();
+		const program = new Command();
+		addDoctorCommand(program);
+		await program.parseAsync(["node", "elnora", "doctor"]);
+		const output = capture.getOutput();
+		capture.restore();
+		expect(output).toMatch(/✗[^\n]*API unreachable.*302/);
+		expect(output).toMatch(/✗[^\n]*AI Server unreachable.*302/);
+	});
+
+	test("checks the platform that ELNORA_API_URL names, not production", async () => {
+		installFetchMock();
+		vi.stubEnv("ELNORA_API_URL", "http://localhost:5325/api/v1");
+		vi.resetModules();
+		const { addDoctorCommand: addLocalDoctorCommand } = await import("../../src/commands/doctor.js");
+		const capture = captureStderr();
+		const program = new Command();
+		addLocalDoctorCommand(program);
+		await program.parseAsync(["node", "elnora", "doctor"]);
+		const output = capture.getOutput();
+		capture.restore();
+		vi.unstubAllEnvs();
+		vi.resetModules();
+
+		expect(output).toMatch(/✓[^\n]*API reachable.*localhost \(200/);
+		const urls = vi.mocked(globalThis.fetch).mock.calls.map(([url]) => String(url));
+		expect(urls).toContain("http://localhost:5325/health");
+		expect(urls.filter((url) => new URL(url).hostname === "platform.elnora.ai")).toEqual([]);
 	});
 
 	test("PATH check warns when neither install dir in PATH", async () => {

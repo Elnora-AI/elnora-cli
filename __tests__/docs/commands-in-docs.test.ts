@@ -13,8 +13,12 @@ import { buildRegistry } from "../../src/core/build-registry.js";
 
 const ROOT = new URL("../../", import.meta.url);
 
+function readDoc(file: string) {
+	return { file, text: readFileSync(new URL(file, ROOT), "utf-8").replace(/\r\n/g, "\n") };
+}
+
 const DOCS = [
-	...readdirSync(new URL("skills/", ROOT)).map((skill) => `skills/${skill}/SKILL.md`),
+	...readdirSync(new URL("plugin/skills/", ROOT)).map((skill) => `plugin/skills/${skill}/SKILL.md`),
 	"README.md",
 	"INSTALL_FOR_AGENTS.md",
 	"scripts/smoke-test-coldstart.sh",
@@ -22,7 +26,10 @@ const DOCS = [
 	".github/ISSUE_TEMPLATE/bug_report.yml",
 ]
 	.filter((file) => existsSync(new URL(file, ROOT)))
-	.map((file) => ({ file, text: readFileSync(new URL(file, ROOT), "utf-8").replace(/\r\n/g, "\n") }));
+	.map(readDoc);
+
+/** The plugin's other texts name MCP tools, but no commands. */
+const TOOL_DOCS = [...DOCS, ...["plugin/README.md", "plugin/commands/protocol.md"].map(readDoc)];
 
 const lineAt = (text: string, index: number) => text.slice(0, index).split("\n").length;
 
@@ -254,6 +261,6 @@ describe("commands in the docs", () => {
 	});
 
 	it("every MCP tool name in the docs exists", () => {
-		expect(DOCS.flatMap(({ file, text }) => toolProblems(file, text))).toEqual([]);
+		expect(TOOL_DOCS.flatMap(({ file, text }) => toolProblems(file, text))).toEqual([]);
 	});
 });

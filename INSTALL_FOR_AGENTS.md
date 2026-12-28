@@ -162,11 +162,12 @@ What each does:
 
 Gates:
 - `elnora setup <tool>` exits 0. For Claude Code, the skills land under
-  `~/.claude/plugins/marketplaces/elnora-plugins/elnora/skills/` and appear in
+  `~/.claude/plugins/cache/elnora-plugins/elnora/<version>/skills/` and appear in
   `~/.claude/settings.json` as `"elnora@elnora-plugins": true`. The plugin
   clones on the next Claude Code launch — if `doctor` (Step 5) reports "Skills
   installed: registered but not cloned yet", that's expected; it self-resolves
-  when the user opens the folder in Claude Code once.
+  when the user opens the folder in Claude Code once. If it stays, the CLI is
+  older than 3.0.0: run `elnora update --install`.
 
 ## Step 5 — Full health check
 

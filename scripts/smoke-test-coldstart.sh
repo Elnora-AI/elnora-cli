@@ -116,7 +116,7 @@ fi
 # ---------------------------------------------------------------------------
 
 SKILLS_DIR=""
-for d in "$HOME/.claude/plugins/marketplaces/elnora-plugins/elnora/skills" \
+for d in "$HOME"/.claude/plugins/cache/elnora-plugins/elnora/*/skills \
          "$HOME/.elnora/skills"; do
   if [ -d "$d" ]; then
     SKILLS_DIR="$d"
@@ -126,7 +126,7 @@ done
 
 # Also check repo-local skills if running from the repo
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_SKILLS="$(dirname "$SCRIPT_DIR")/skills"
+REPO_SKILLS="$(dirname "$SCRIPT_DIR")/plugin/skills"
 if [ -d "$REPO_SKILLS" ]; then
   SKILLS_DIR="$REPO_SKILLS"
 fi

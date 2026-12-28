@@ -112,12 +112,12 @@ if (Test-Path $claudeDir) {
 
 $skillsDir = $null
 $candidates = @(
-    "$claudeDir\plugins\marketplaces\elnora-plugins\elnora\skills",
+    "$claudeDir\plugins\cache\elnora-plugins\elnora\*\skills",
     "$env:USERPROFILE\.elnora\skills"
 )
 # Also check repo-local skills
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$repoSkills = Join-Path (Split-Path -Parent $scriptDir) "skills"
+$repoSkills = Join-Path (Split-Path -Parent $scriptDir) "plugin\skills"
 if (Test-Path $repoSkills) { $candidates = @($repoSkills) + $candidates }
 
 foreach ($d in $candidates) {

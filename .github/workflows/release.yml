@@ -14,8 +14,8 @@ jobs:
       contents: write
     strategy:
       # Don't cancel the rest of the matrix if one arch fails. A single
-      # cross-compile blip should not block npm publish, homebrew update,
-      # or skill sync for the other 5 working artifacts.
+      # cross-compile blip should not block npm publish or the homebrew
+      # update for the other 5 working artifacts.
       fail-fast: false
       matrix:
         include:
@@ -59,7 +59,7 @@ jobs:
         shell: bash
         run: |
           # Copy skills into dist/ for bundling
-          cp -r skills dist/skills
+          cp -r plugin/skills dist/skills
           cd dist
           if [[ "${{ matrix.target }}" == win-* ]]; then
             7z a ${{ matrix.binary }}.zip ${{ matrix.binary }} skills
@@ -133,7 +133,7 @@ jobs:
       - name: Extract version from tag
         id: ver
         shell: bash
-        # Non-greedy strip of leading "v" — matches the sync-skills job pattern.
+        # Non-greedy strip of leading "v" — matches the update-homebrew job.
         # The greedy form (##*-v) would silently break pre-release tags like v1.0.0-beta.1.
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
@@ -229,72 +229,3 @@ jobs:
           git add Formula/elnora.rb
           git commit -m "Update elnora to $VERSION"
           git push
-
-  sync-skills:
-    name: Sync Skills to elnora-plugins
-    needs: build-binaries
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout CLI repo (source of truth for skills)
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-      - name: Checkout plugins repo
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          repository: Elnora-AI/elnora-plugins
-          ref: main
-          token: ${{ secrets.RELEASE_BOT_PAT }}
-          path: elnora-plugins
-
-      - name: Sync skills and update versions
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "Syncing skills and updating version to $VERSION"
-
-          # Remove skills that this repo no longer has.
-          for dir in elnora-plugins/elnora/skills/elnora-*/; do
-            [ -d "skills/$(basename "$dir")" ] || rm -rf "$dir"
-          done
-
-          # Copy every skill (this repo's skills/ is the source of truth), creating
-          # the destination dir so newly-added skills sync automatically instead of
-          # being silently dropped by a hard-coded list.
-          for dir in skills/*/; do
-            skill="$(basename "$dir")"
-            mkdir -p "elnora-plugins/elnora/skills/$skill"
-            cp "$dir/SKILL.md" "elnora-plugins/elnora/skills/$skill/SKILL.md"
-          done
-
-          # Update plugin.json version
-          cd elnora-plugins
-          jq --arg v "$VERSION" '.version = $v' \
-            elnora/.claude-plugin/plugin.json > tmp.json && mv tmp.json elnora/.claude-plugin/plugin.json
-          jq --arg v "$VERSION" '.metadata.version = $v' \
-            .claude-plugin/marketplace.json > tmp.json && mv tmp.json .claude-plugin/marketplace.json
-
-      - name: Open plugin sync pull request
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_BOT_PAT }}
-        run: |
-          cd elnora-plugins
-          git config user.name "elnora-bot"
-          git config user.email "bot@elnora.ai"
-          git add elnora/skills/ elnora/.claude-plugin/plugin.json .claude-plugin/marketplace.json
-          if git diff --cached --quiet; then
-            echo "No changes to sync"
-          else
-            # One fixed branch, written only by this job, so releases update one pull request.
-            BRANCH="automation/elnora-cli-sync"
-            TITLE="chore: sync skills and version from elnora-cli $GITHUB_REF_NAME"
-            BODY="Sync plugin skills and metadata for CLI release $GITHUB_REF_NAME."
-            git commit -m "$TITLE"
-            git push --force origin "HEAD:refs/heads/$BRANCH"
-            # --head also finds forks that use the same branch name: skip those.
-            PR="$(gh pr list --repo Elnora-AI/elnora-plugins --head "$BRANCH" --state open \
-              --json number,isCrossRepository --jq 'map(select(.isCrossRepository | not)) | .[0].number // empty')"
-            if [ -n "$PR" ]; then
-              gh pr edit "$PR" --repo Elnora-AI/elnora-plugins --title "$TITLE" --body "$BODY"
-            else
-              gh pr create --repo Elnora-AI/elnora-plugins --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
-            fi
-          fi

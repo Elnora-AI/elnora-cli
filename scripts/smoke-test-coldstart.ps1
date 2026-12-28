@@ -189,3 +189,7 @@ Write-Host ""
 Write-Host "=== Results: $Pass passed, $Fail failed ==="
 
 if ($Fail -gt 0) { exit 1 }
+
+# Without this, the runner reports the exit code of the last command: `elnora doctor`
+# ends with 1 when no API key is set, although every check above passed.
+exit 0

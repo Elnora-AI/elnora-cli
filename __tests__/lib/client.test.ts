@@ -524,6 +524,39 @@ describe("Transfers against a real server", () => {
 		expect(calls).toBe(1);
 	});
 
+	test("parallel requests past the platform's rate limit slow down instead of failing", async () => {
+		vi.useFakeTimers();
+		try {
+			// A server that allows a burst, and then a steady rate.
+			const burst = 100;
+			let tokens = burst;
+			let refilledAt = Date.now();
+			vi.stubGlobal("fetch", async () => {
+				const refill = Math.floor((Date.now() - refilledAt) / 200);
+				tokens = Math.min(burst, tokens + refill);
+				refilledAt += refill * 200;
+				if (tokens < 1) return new Response("{}", { status: 429, headers: { "Retry-After": "1" } });
+				tokens--;
+				await new Promise((resolve) => setTimeout(resolve, 150));
+				return new Response("{}");
+			});
+			const client = new ElnoraApiClient(API_KEY, { baseUrl: "http://127.0.0.1:1" });
+			let left = 700;
+			const worker = async () => {
+				while (left-- > 0) await client.post("/files/upload", {});
+			};
+			let outcome: unknown;
+			void Promise.all(Array.from({ length: 10 }, worker)).then(
+				() => (outcome = "done"),
+				(e) => (outcome = e),
+			);
+			await vi.advanceTimersByTimeAsync(200_000);
+			expect(outcome).toBe("done");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	test("429 is retried and then succeeds", async () => {
 		let calls = 0;
 		const base = await serve((_req, res) => {

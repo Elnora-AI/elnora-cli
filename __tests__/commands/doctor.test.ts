@@ -384,6 +384,21 @@ describe("elnora doctor", () => {
 		capture.restore();
 	});
 
+	test("fails the platform and AI server checks when they send the check to another page", async () => {
+		// A redirect that fetch follows ends on a page that answers 200, such as a login.
+		globalThis.fetch = vi.fn(async (_url, init) =>
+			init?.redirect === "manual" ? new Response("", { status: 302 }) : new Response("{}"),
+		) as typeof fetch;
+		const capture = captureStderr();
+		const program = new Command();
+		addDoctorCommand(program);
+		await program.parseAsync(["node", "elnora", "doctor"]);
+		const output = capture.getOutput();
+		capture.restore();
+		expect(output).toMatch(/✗[^\n]*API unreachable.*302/);
+		expect(output).toMatch(/✗[^\n]*AI Server unreachable.*302/);
+	});
+
 	test("checks the platform that ELNORA_API_URL names, not production", async () => {
 		installFetchMock();
 		vi.stubEnv("ELNORA_API_URL", "http://localhost:5325/api/v1");

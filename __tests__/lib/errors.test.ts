@@ -822,6 +822,31 @@ describe("Credential scrubbing", () => {
 		expect(scrub("Intro\n-----BEGIN RSA PRIVATE KEY-----\n")).toBe("Intro\n[REDACTED]");
 	});
 
+	test("a quoted value that ends in a backslash does not swallow the next secret on the line", () => {
+		const cases: [string, string][] = [
+			['$password="Lab9secret\\"; $apiKey="N3xtKey42abcQ"', '$password="[REDACTED]"; $apiKey="[REDACTED]"'],
+			['secret="C:\\keys\\v1\\" password="Hunter2Horse9"', 'secret="[REDACTED]" password="[REDACTED]"'],
+			['token="Zq8kT2mW5xR7vB3nL9pD\\" note="see below"', 'token="[REDACTED]" note="see below"'],
+			['{"password":"a\\"b, cdefgh1234","user":"x"}', '{"password":"[REDACTED]","user":"x"}'],
+		];
+		for (const [text, expected] of cases) {
+			expect(scrub(text, { isContent: true })).toBe(expected);
+			expect(scrub(text)).not.toMatch(/Lab9|N3xt|keys|Hunter|Zq8k|cdefgh/);
+		}
+	});
+
+	test("words after a private key header stay, a key that is cut off does not", () => {
+		for (const text of [
+			"A PKCS#8 key begins with -----BEGIN PRIVATE KEY----- in PEM form.",
+			"The line -----BEGIN PRIVATE KEY----- marks it. Then comes the key.",
+		]) {
+			expect(scrub(text)).toBe(text);
+		}
+		expect(scrub("-----BEGIN PRIVATE KEY-----\nMIIE...")).toBe("[REDACTED]...");
+		expect(scrub("-----BEGIN PRIVATE KEY----- MIIEvQIB")).toBe("[REDACTED]");
+		expect(scrub("-----BEGIN PRIVATE KEY----- MIIBVwIBADANBgkqhkiG9w0BAQEF.")).toBe("[REDACTED].");
+	});
+
 	test("scrubs 100,000-char pathological inputs in linear time (< 50 ms, no JWT/URL/email/PEM ReDoS)", () => {
 		const inputs = [
 			"-eyJ".repeat(25_000),
@@ -835,6 +860,8 @@ describe("Credential scrubbing", () => {
 			`https://example.com?${"a".repeat(100_000)}`,
 			`\\"password\\":\\"${"\\".repeat(100_000)}`,
 			`password="${"\\".repeat(100_000)}`,
+			`password="${'\\" '.repeat(33_000)}`,
+			`password="${'\\";='.repeat(25_000)}`,
 			"-----BEGIN PRIVATE KEY-----".repeat(4_000),
 		];
 		for (const payload of inputs) {

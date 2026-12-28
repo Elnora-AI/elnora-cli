@@ -179,7 +179,8 @@ describe("createElnoraServer", () => {
 	// The platform asks for both scopes on the routes of these commands.
 	test.each([
 		["files", ["files.update", "files.edit", "files.move", "files.restore", "files.restoreVersion"]],
-		["files", ["files.promote", "files.fork", "files.copy", "review.approve", "review.reject"]],
+		["files", ["files.promote", "files.fork", "files.copy", "files.workingCopy", "files.commit"]],
+		["files", ["review.approve", "review.reject"]],
 		["files", ["folders.rename", "folders.move", "folders.copy", "folders.restore", "library.renameFolder"]],
 		["files", ["bulk.filesMove", "bulk.filesRestore", "bulk.filesCopy", "bulk.reviewApprove", "bulk.reviewReject"]],
 		["tasks", ["tasks.update"]],

@@ -281,4 +281,38 @@ describe("StreamRenderer", () => {
 		expect(kvEofOut).not.toContain("MidStreamSecret42");
 		expect(kvEofOut).toContain("[REDACTED]");
 	});
+
+	test.each([
+		["a sentence", "Check that the first line is `-----BEGIN PRIVATE KEY-----`.\n"],
+		[
+			"a key on one line",
+			'{ "private_key": "-----BEGIN PRIVATE KEY-----\\nYOUR_KEY\\n-----END PRIVATE KEY-----\\n",\n"client_id": "113284720194857362910" }\n',
+		],
+	])("%s that names a private key header does not hold back the lines after it", (_what, mention) => {
+		process.stdout.isTTY = true;
+		const renderer = new StreamRenderer({ scrubLineBuffered: true });
+		renderer.renderEvent({ type: "token", content: mention });
+		renderer.renderEvent({ type: "token", content: "1. Heat the plate to 95 C.\n" });
+		expect(written(stdoutWrite)).toContain("1. Heat the plate to 95 C.\n");
+	});
+
+	test("a key with header fields, indentation or line numbers is held until its end", () => {
+		process.stdout.isTTY = true;
+		const body = "MIIEowIBAAKCAQEA7bq0/8+Zk3v1xT9sYpLmN4cD6eF2gH5jK8nQ0rS1tU3vW5xY".slice(0, 64);
+		const renderer = new StreamRenderer({ scrubLineBuffered: true });
+		for (const line of [
+			"-----BEGIN RSA PRIVATE KEY-----",
+			"Proc-Type: 4,ENCRYPTED",
+			"DEK-Info: AES-256-CBC,0F1E2D3C",
+			"",
+			`    "${body}\\n" +`,
+			`12  ${body}`,
+			"13  aB3xT9sYpLmN4c==",
+		]) {
+			renderer.renderEvent({ type: "token", content: `${line}\n` });
+			expect(written(stdoutWrite)).toBe("");
+		}
+		renderer.renderEvent({ type: "token", content: "-----END RSA PRIVATE KEY-----\nDone.\n" });
+		expect(written(stdoutWrite)).toBe("[REDACTED]\nDone.\n");
+	});
 });

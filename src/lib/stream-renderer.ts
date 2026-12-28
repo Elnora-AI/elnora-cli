@@ -19,6 +19,9 @@ const SPINNER_INTERVAL_MS = 80;
 
 const PEM_BEGIN_LINE_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
 const PEM_END_LINE_RE = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+const PEM_BODY_LINE_RE = /[A-Za-z0-9+/]{20}|\b(?:Proc-Type|DEK-Info):/;
+/** Two words, numbers or names on one line. In a key only the lines above can be like this. */
+const PROSE_LINE_RE = /[A-Za-z0-9][^A-Za-z0-9+/=\\]+[A-Za-z0-9]/;
 /** Complete line ending in a secret key label whose value may arrive on the next line. */
 const MULTILINE_SECRET_KEY_LINE_RE =
 	/(?<![A-Za-z0-9_.-])["']?(?:[A-Za-z0-9_.-]{0,64}(?:api[_-]?key|apikey|service[_-]?key|secret[_-]?(?:access[_-]?)?key(?:[_-]?base)?|access[_-]?key[_-]?id|(?:private|signing|encryption)[_-]?key|password|passwd|passphrase|secret|token)|authorization|set-cookie|cookie|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential|signature)["']?\s*[:=]\s*(?:(?:Bearer|Basic)\s*)?$/i;
@@ -27,12 +30,14 @@ const MULTILINE_SECRET_KEY_LINE_RE =
  * Return the largest complete-line prefix of `pending` that is safe to scrub and flush now.
  * Holds back an unclosed PEM private key block or a trailing secret key label (`password:\n`)
  * so header/key context stays attached when the following lines arrive or on mid-secret EOF.
+ * A header that is followed by prose, and not by a key, is only a mention and holds back nothing.
  */
 function safeFlushCutoff(pending: string): number {
 	const lastNewline = pending.lastIndexOf("\n") + 1;
 	if (lastNewline === 0) return 0;
 
 	let openPemStart: number | null = null;
+	let pemHasBody = false;
 	let lastNonEmptyStart = -1;
 	let lastNonEmptyLine = "";
 	let pos = 0;
@@ -44,9 +49,15 @@ function safeFlushCutoff(pending: string): number {
 
 		if (openPemStart === null) {
 			if (line.includes("PRIVATE KEY") && PEM_BEGIN_LINE_RE.test(line)) {
-				openPemStart = pos;
+				const closed = PEM_END_LINE_RE.test(line.slice(line.lastIndexOf("-----BEGIN ")));
+				openPemStart = closed ? null : pos;
+				pemHasBody = false;
 			}
 		} else if (line.includes("PRIVATE KEY") && PEM_END_LINE_RE.test(line)) {
+			openPemStart = null;
+		} else if (PEM_BODY_LINE_RE.test(line)) {
+			pemHasBody = true;
+		} else if (!pemHasBody && PROSE_LINE_RE.test(line)) {
 			openPemStart = null;
 		}
 

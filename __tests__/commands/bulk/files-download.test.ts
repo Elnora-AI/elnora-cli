@@ -1,9 +1,14 @@
-import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { bulkFilesDownload } from "../../../src/commands/bulk/files-download.js";
 import type { CommandContext } from "../../../src/core/command.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+	const fs = await importOriginal<typeof import("node:fs")>();
+	return { ...fs, existsSync: vi.fn(fs.existsSync) };
+});
 
 describe("bulk.filesDownload", () => {
 	const dirs: string[] = [];
@@ -38,6 +43,32 @@ describe("bulk.filesDownload", () => {
 			expect(statSync(item.savedTo).size).toBe(5);
 		}
 		expect(res.results[0].fileName).not.toBe(res.results[1].fileName);
+	});
+
+	test.each([
+		["is there before the command", "before"],
+		["appears after the name was chosen", "after"],
+	])("never replaces a local file that %s", async (_name, when) => {
+		const outDir = mkdtempSync(join(tmpdir(), "elnora-bulk-dl-"));
+		dirs.push(outDir);
+		const local = join(outDir, "plate.csv");
+		writeFileSync(local, "mine");
+		// The file system does not show it yet when the command looks for a free name.
+		if (when === "after") vi.mocked(existsSync).mockReturnValueOnce(false).mockReturnValueOnce(false);
+		const id = "11111111-1111-4111-8111-111111111111";
+		const getBytes = vi.fn().mockResolvedValue({
+			bytes: Buffer.from("theirs"),
+			contentType: "text/csv",
+			contentDisposition: 'attachment; filename="plate.csv"',
+		});
+		const ctx = { client: { getBytes }, mode: "cli" } as unknown as CommandContext;
+
+		const res = await bulkFilesDownload.execute(bulkFilesDownload.inputSchema.parse({ fileIds: id, outDir }), ctx);
+
+		expect(readFileSync(local, "utf8")).toBe("mine");
+		expect(res).toMatchObject(
+			when === "after" ? { failedCount: 1 } : { succeededCount: 1, results: [{ fileName: `plate-${id}.csv` }] },
+		);
 	});
 
 	test.each([

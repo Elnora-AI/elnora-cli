@@ -159,6 +159,8 @@ const MAX_RETRIES = 5;
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 const MAX_RETRY_AFTER_MS = 30_000;
 const JITTER_FACTOR = 0.25;
+/** How far apart requests start once the platform has asked the client to slow down. */
+const PACED_INTERVAL_MS = 200;
 
 export interface ClientOptions {
 	baseUrl?: string;
@@ -308,6 +310,8 @@ export class ElnoraApiClient {
 	private readonly timeout: number;
 	private readonly idleTimeout: number;
 	private lastRequestTime = 0;
+	/** Start of the next request, once the platform has refused one because of its rate limit. */
+	private nextSlot: number | undefined;
 
 	constructor(apiKey: string, options?: ClientOptions) {
 		this.apiKey = apiKey;
@@ -382,6 +386,7 @@ export class ElnoraApiClient {
 		}
 
 		for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+			await this.waitForSlot(options?.signal);
 			if (options?.signal?.aborted) throw abortedError();
 			const deadline = startDeadline(this.timeout);
 			try {
@@ -411,6 +416,7 @@ export class ElnoraApiClient {
 				}
 
 				if (response.status === 429 && attempt < MAX_RETRIES) {
+					this.nextSlot ??= Date.now();
 					const baseDelay = parseRetryAfterMs(response.headers.get("retry-after"), RETRY_DELAYS_MS[attempt] ?? 4000);
 					const jitter = baseDelay * JITTER_FACTOR * (2 * Math.random() - 1);
 					await sleep(Math.max(100, baseDelay + jitter), options?.signal);
@@ -427,6 +433,14 @@ export class ElnoraApiClient {
 		}
 
 		throw new RateLimitError("Rate limit exceeded after retries");
+	}
+
+	/** Parallel requests that all try again at the same time would refuse each other until some give up. */
+	private async waitForSlot(signal?: AbortSignal): Promise<void> {
+		if (this.nextSlot === undefined) return;
+		const wait = Math.max(0, this.nextSlot - Date.now());
+		this.nextSlot = Date.now() + wait + PACED_INTERVAL_MS;
+		if (wait > 0) await sleep(wait, signal);
 	}
 
 	private async throwHttpError(response: Response, method: string): Promise<never> {

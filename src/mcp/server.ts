@@ -36,7 +36,7 @@ const COMMAND_SCOPES: Record<string, readonly string[]> = {
 	"files.versionContent": ["files:read"],
 	"files.createVersion": ["files:write"],
 	"files.promote": ["files:read", "files:write"],
-	"files.commit": ["files:write"],
+	"files.commit": ["files:read", "files:write"],
 	"files.move": ["files:read", "files:write"],
 	"files.share": ["files:write"],
 	"files.unshare": ["files:write"],

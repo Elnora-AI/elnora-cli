@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { bulkFilesUpload } from "../../../src/commands/bulk/files-upload.js";
 import type { CommandContext } from "../../../src/core/command.js";
 
@@ -12,8 +12,10 @@ describe("bulk files-upload --dir leaves secret files out", () => {
 	let dir: string;
 	const post = vi.fn();
 	const putPresignedBytes = vi.fn();
+	const stderr = vi.spyOn(process.stderr, "write");
 
 	beforeEach(() => {
+		stderr.mockReset().mockReturnValue(true);
 		dir = realpathSync(mkdtempSync(join(tmpdir(), "elnora-bulk-dir-")));
 		post.mockReset().mockResolvedValue({
 			fileId: FILE,
@@ -24,6 +26,7 @@ describe("bulk files-upload --dir leaves secret files out", () => {
 	});
 
 	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+	afterAll(() => stderr.mockRestore());
 
 	function run(input: Record<string, unknown>) {
 		const client = { post, putPresignedBytes } as unknown as CommandContext["client"];
@@ -49,6 +52,57 @@ describe("bulk files-upload --dir leaves secret files out", () => {
 		});
 		const uploaded = post.mock.calls.map(([, body]) => body?.fileName).filter(Boolean);
 		expect(uploaded).toEqual(dryRun ? [] : ["plate.csv"]);
+	});
+
+	test.each([true, false])("and an empty file or a blocked type fails, with its path (dry run: %s)", async (dryRun) => {
+		for (const folder of ["p1", "p2"]) {
+			mkdirSync(join(dir, folder));
+			writeFileSync(join(dir, folder, "data.csv"), folder === "p1" ? "x" : "");
+		}
+		writeFileSync(join(dir, "tool.exe"), "x");
+
+		const summary = await run({ dir, dryRun });
+		expect(summary).toMatchObject({
+			total: 3,
+			succeededCount: 1,
+			failedCount: 2,
+			results: [
+				{ item: join("p1", "data.csv"), success: true },
+				{ item: join("p2", "data.csv"), success: false, error: expect.stringContaining("empty"), exitCode: 2 },
+				{ item: "tool.exe", success: false, error: expect.stringContaining("'.exe' files are not accepted") },
+			],
+		});
+		expect(summary).not.toHaveProperty("skipped");
+	});
+
+	test("and says on stderr which files are left out, but not the hidden ones", async () => {
+		for (const name of ["plate.csv", ".DS_Store", "api_key.txt", "secrets.yaml"]) writeFileSync(join(dir, name), "x");
+		symlinkSync(join(dir, "plate.csv"), join(dir, "link.csv"));
+		await run({ dir });
+		const text = stderr.mock.calls.join("");
+		expect(text).toContain("because the name looks like a secret: api_key.txt, secrets.yaml.");
+		expect(text).toContain("because it is a symbolic link: link.csv.");
+		expect(text).not.toContain("DS_Store");
+	});
+
+	test("and a file that becomes a link after the scan", async () => {
+		const outside = `${dir}-outside`;
+		writeFileSync(outside, "private");
+		for (const name of ["a.csv", "b.csv"]) writeFileSync(join(dir, name), "x");
+		post.mockImplementationOnce(async () => {
+			rmSync(join(dir, "b.csv"));
+			symlinkSync(outside, join(dir, "b.csv"));
+			return { fileId: FILE, versionId: VERSION, uploadUrl: "https://bucket.s3.amazonaws.com/up" };
+		});
+		try {
+			expect(await run({ dir, concurrency: 1 })).toMatchObject({
+				succeededCount: 1,
+				results: [{ success: true }, { item: "b.csv", success: false }],
+			});
+		} finally {
+			rmSync(outside);
+		}
+		expect(putPresignedBytes.mock.calls.map(([, bytes]) => String(bytes))).toEqual(["x"]);
 	});
 
 	test("and sends more than 50 files in one command", async () => {

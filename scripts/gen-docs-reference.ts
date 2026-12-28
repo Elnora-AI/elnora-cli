@@ -264,11 +264,14 @@ ${runBlurb}
 elnora run ${run.usage()}
 \`\`\`
 
+The answer is plain text. Use \`--json\` for one JSON object. The global flags \`--output\`, \`--compact\`, \`--md\`
+and \`--fields\` do not change it.
+
 | Option | Description |
 | --- | --- |
 ${[
 	...run.registeredArguments.map((a) => [a.name(), a.description]),
-	...run.options.map((o) => [o.flags, o.description]),
+	...run.options.filter((o) => !o.hidden).map((o) => [o.flags, o.description]),
 ]
 	.map(([name, text]) => `| \`${name}\` | ${inlineText(text)} |`)
 	.join("\n")}

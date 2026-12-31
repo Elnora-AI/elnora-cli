@@ -50,13 +50,13 @@ function inlineText(s: string | undefined): string {
 	// Safe for prose / table cells: neutralise MDX-significant chars and pipes.
 	// Escape & first so existing entities aren't double-encoded; encode the pipe
 	// as an HTML entity (no backslash escaping) so table cells stay valid.
-	// Code between backticks is shown as it is, so only a table pipe is escaped there.
+	// Code between backticks is shown as it is, unless it holds a pipe.
 	return (s ?? "")
 		.replace(/\r?\n+/g, " ")
-		.split(/(`[^`]*`)/)
+		.split(/(`[^`|]*`)/)
 		.map((part, i) =>
 			i % 2
-				? part.replace(/\|/g, "\\|")
+				? part
 				: part
 						.replace(/&/g, "&amp;")
 						.replace(/</g, "&lt;")
@@ -141,28 +141,32 @@ function paramRows(cmd: ElnoraCommand): ParamRow[] {
 	const required = new Set(schema.required ?? []);
 	const typed = new Map(zodToCommanderOptions(cmd.inputSchema as z.ZodType).map((o) => [fieldName(o), o]));
 	const rank = (r: ParamRow) => (r.isArgument ? 0 : r.required ? 1 : 2);
-	return Object.entries(props)
-		.filter(([name]) => name !== "compact" && name !== "fields")
-		.map(([name, node]) => {
-			const option = typed.get(name);
-			if (!option) throw new Error(`${cmd.name}: the CLI has no argument or option for "${name}"`);
-			const parts: string[] = [];
-			if (node.description) parts.push(node.description);
-			if (name === cmd.stdinField && !node.description?.includes("stdin")) parts.push("Use `-` to read it from stdin.");
-			const evs = enumValues(node);
-			if (evs) parts.push(`One of: ${evs.map((v) => `\`${String(v)}\``).join(", ")}.`);
-			if (node.default !== undefined && !node.description?.includes("default: ")) parts.push(`Default: \`${String(node.default)}\`.`);
-			return {
-				flags: option.negatable ? `${option.flags}, ${option.flags.replace(/^--/, "--no-")}` : option.flags,
-				isArgument: option.isArgument === true,
-				type: renderType(node),
-				// A param with a default is optional for the user even if the schema marks it required.
-				required: required.has(name) && node.default === undefined,
-				description: parts.map((p, i) => (i < parts.length - 1 && !/[.!?]$/.test(p) ? `${p}.` : p)).join(" "),
-			};
-		})
-		// Arguments keep their order, because they are typed in it.
-		.sort((a, b) => rank(a) - rank(b) || (a.isArgument ? 0 : a.flags.localeCompare(b.flags)));
+	return (
+		Object.entries(props)
+			.filter(([name]) => name !== "compact" && name !== "fields")
+			.map(([name, node]) => {
+				const option = typed.get(name);
+				if (!option) throw new Error(`${cmd.name}: the CLI has no argument or option for "${name}"`);
+				const parts: string[] = [];
+				if (node.description) parts.push(node.description);
+				if (name === cmd.stdinField && !node.description?.includes("stdin"))
+					parts.push("Use `-` to read it from stdin.");
+				const evs = enumValues(node);
+				if (evs) parts.push(`One of: ${evs.map((v) => `\`${String(v)}\``).join(", ")}.`);
+				if (node.default !== undefined && !node.description?.includes("default: "))
+					parts.push(`Default: \`${String(node.default)}\`.`);
+				return {
+					flags: option.negatable ? `${option.flags}, ${option.flags.replace(/^--/, "--no-")}` : option.flags,
+					isArgument: option.isArgument === true,
+					type: renderType(node),
+					// A param with a default is optional for the user even if the schema marks it required.
+					required: required.has(name) && node.default === undefined,
+					description: parts.map((p, i) => (i < parts.length - 1 && !/[.!?]$/.test(p) ? `${p}.` : p)).join(" "),
+				};
+			})
+			// Arguments keep their order, because they are typed in it.
+			.sort((a, b) => rank(a) - rank(b) || (a.isArgument ? 0 : a.flags.localeCompare(b.flags)))
+	);
 }
 
 // ---------------------------------------------------------------------------

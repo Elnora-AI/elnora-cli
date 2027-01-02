@@ -16,9 +16,19 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Command } from "commander";
 import { z } from "zod";
+import { buildProgram, type CommanderOption, zodToCommanderOptions } from "../src/adapters/cli.js";
 import { addRunCommand } from "../src/commands/run.js";
 import { buildRegistry } from "../src/core/build-registry.js";
 import type { ElnoraCommand } from "../src/core/command.js";
+import {
+	AuthError,
+	EXIT_CODES,
+	NotFoundError,
+	RateLimitError,
+	ServerError,
+	ValidationError,
+} from "../src/lib/errors.js";
+import { NEEDS_PERSON_EXIT_CODE } from "../src/lib/run-outcome.js";
 
 // ---------------------------------------------------------------------------
 // args
@@ -40,13 +50,21 @@ function inlineText(s: string | undefined): string {
 	// Safe for prose / table cells: neutralise MDX-significant chars and pipes.
 	// Escape & first so existing entities aren't double-encoded; encode the pipe
 	// as an HTML entity (no backslash escaping) so table cells stay valid.
+	// Code between backticks is shown as it is, unless it holds a pipe.
 	return (s ?? "")
 		.replace(/\r?\n+/g, " ")
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/\{/g, "&#123;")
-		.replace(/\}/g, "&#125;")
-		.replace(/\|/g, "&#124;")
+		.split(/(`[^`|]*`)/)
+		.map((part, i) =>
+			i % 2
+				? part
+				: part
+						.replace(/&/g, "&amp;")
+						.replace(/</g, "&lt;")
+						.replace(/\{/g, "&#123;")
+						.replace(/\}/g, "&#125;")
+						.replace(/\|/g, "&#124;"),
+		)
+		.join("")
 		.trim();
 }
 
@@ -63,7 +81,9 @@ function frontmatterValue(s: string): string {
 // JSON-schema → readable parameter rows
 // ---------------------------------------------------------------------------
 interface ParamRow {
-	name: string;
+	/** What a person types: `<task-id>` or `--message <value>`. */
+	flags: string;
+	isArgument: boolean;
 	type: string;
 	required: boolean;
 	description: string;
@@ -119,23 +139,34 @@ function paramRows(cmd: ElnoraCommand): ParamRow[] {
 	}
 	const props = schema.properties ?? {};
 	const required = new Set(schema.required ?? []);
-	return Object.entries(props)
-		.filter(([name]) => name !== "compact" && name !== "fields")
-		.sort(([a], [b]) => a.localeCompare(b))
-		.map(([name, node]) => {
-			const parts: string[] = [];
-			if (node.description) parts.push(node.description);
-			const evs = enumValues(node);
-			if (evs) parts.push(`One of: ${evs.map((v) => `\`${String(v)}\``).join(", ")}.`);
-			if (node.default !== undefined) parts.push(`Default: \`${String(node.default)}\`.`);
-			return {
-				name,
-				type: renderType(node),
-				// A param with a default is optional for the user even if the schema marks it required.
-				required: required.has(name) && node.default === undefined,
-				description: parts.join(" "),
-			};
-		});
+	const typed = new Map(zodToCommanderOptions(cmd.inputSchema as z.ZodType).map((o) => [fieldName(o), o]));
+	const rank = (r: ParamRow) => (r.isArgument ? 0 : r.required ? 1 : 2);
+	return (
+		Object.entries(props)
+			.filter(([name]) => name !== "compact" && name !== "fields")
+			.map(([name, node]) => {
+				const option = typed.get(name);
+				if (!option) throw new Error(`${cmd.name}: the CLI has no argument or option for "${name}"`);
+				const parts: string[] = [];
+				if (node.description) parts.push(node.description);
+				if (name === cmd.stdinField && !node.description?.includes("stdin"))
+					parts.push("Use `-` to read it from stdin.");
+				const evs = enumValues(node);
+				if (evs) parts.push(`One of: ${evs.map((v) => `\`${String(v)}\``).join(", ")}.`);
+				if (node.default !== undefined && !node.description?.includes("default: "))
+					parts.push(`Default: \`${String(node.default)}\`.`);
+				return {
+					flags: option.negatable ? `${option.flags}, ${option.flags.replace(/^--/, "--no-")}` : option.flags,
+					isArgument: option.isArgument === true,
+					type: renderType(node),
+					// A param with a default is optional for the user even if the schema marks it required.
+					required: required.has(name) && node.default === undefined,
+					description: parts.map((p, i) => (i < parts.length - 1 && !/[.!?]$/.test(p) ? `${p}.` : p)).join(" "),
+				};
+			})
+			// Arguments keep their order, because they are typed in it.
+			.sort((a, b) => rank(a) - rank(b) || (a.isArgument ? 0 : a.flags.localeCompare(b.flags)))
+	);
 }
 
 // ---------------------------------------------------------------------------
@@ -150,6 +181,12 @@ function badges(cmd: ElnoraCommand): string {
 	if (a.idempotentHint) tags.push("Idempotent");
 	if (a.exposeInMcp === false) tags.push("CLI-only");
 	return tags.length ? `*${tags.join(" · ")}*\n\n` : "";
+}
+
+/** The input field that an argument or option fills: `<task-id>` and `--task-id <value>` are `taskId`. */
+function fieldName(option: CommanderOption): string {
+	const [word] = option.flags.replace(/^(?:--|<)/, "").split(/[\s>]/);
+	return word.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 }
 
 function camelToKebab(str: string): string {
@@ -167,16 +204,16 @@ function renderCommand(cmd: ElnoraCommand): string {
 	if (cmd.description) out += `${inlineText(cmd.description)}\n\n`;
 	out += badges(cmd);
 	out += "```bash\n";
-	out += `${invocation}${rows.some((r) => r.required) ? " [required options]" : ""}${
-		rows.length ? " [options]" : ""
-	}\n`;
+	// A required on/off flag is typed in one of its forms; the table lists both.
+	const needed = rows.filter((r) => r.isArgument || r.required).map((r) => ` ${r.flags.split(", ")[0]}`);
+	out += `${invocation}${needed.join("")}${needed.length < rows.length ? " [options]" : ""}\n`;
 	out += "```\n\n";
 
 	if (rows.length) {
-		out += "| Parameter | Type | Required | Description |\n";
+		out += "| Argument or option | Type | Required | Description |\n";
 		out += "| --- | --- | --- | --- |\n";
 		for (const r of rows) {
-			out += `| \`${r.name}\` | ${r.type} | ${r.required ? "yes" : "no"} | ${inlineText(r.description)} |\n`;
+			out += `| \`${r.flags}\` | ${r.type} | ${r.required ? "yes" : "no"} | ${inlineText(r.description)} |\n`;
 		}
 		out += "\n";
 	}
@@ -309,25 +346,40 @@ These apply to every command:
 
 | Flag | Description |
 | --- | --- |
-| \`--output <format>\` | Output format (e.g. \`json\`, \`table\`). |
-| \`--json\` | Shorthand for \`--output json\`. |
-| \`--compact\` | Compact output. |
-| \`--fields <list>\` | Limit output to specific fields. |
-| \`--profile <name>\` | Use a named auth profile. |
+${buildProgram(registry)
+	.options.filter((o) => o.long !== "--version")
+	.map((o) => `| \`${o.flags}\` | ${inlineText(o.description)} |`)
+	.join("\n")}
 
 ## Utility commands
 
 | Command | Description |
 | --- | --- |
 | [\`elnora run\`](/docs/cli/run) | ${runBlurb} |
-| \`elnora setup\` | Configure your AI coding tools to use Elnora. |
+| \`elnora setup\` | Configure the AI coding tools it finds to use Elnora. For one tool: \`elnora setup claude\`, \`cursor\`, \`vscode\` or \`codex\`. |
 | \`elnora doctor\` | Diagnose your environment and auth. |
 | \`elnora whoami\` | Show the current authenticated identity. |
 | \`elnora config show\` | Show the resolved endpoints, active profile, and key source. |
 | \`elnora open\` | Open Elnora resources in the browser. |
-| \`elnora mcp\` | Run the local MCP server. |
+| \`elnora mcp serve --stdio\` | Run the MCP server on this machine, for a local MCP client. |
 | \`elnora update\` | Check for updates (\`--install\` applies them). |
 | \`elnora completion\` | Generate shell completions. |
+
+## Exit codes
+
+A script can rely on these:
+
+| Code | Meaning |
+| --- | --- |
+| \`0\` | It worked. |
+| \`1\` | Any other failure, such as an action that your access does not allow, or a reply that failed, was cancelled or was cut off. |
+| \`${EXIT_CODES.get(ValidationError)}\` | Unknown command or option, or a missing or invalid value. |
+| \`${EXIT_CODES.get(AuthError)}\` | The API key is missing or refused. |
+| \`${EXIT_CODES.get(NotFoundError)}\` | Not found. |
+| \`${EXIT_CODES.get(RateLimitError)}\` | Too many requests. |
+| \`${EXIT_CODES.get(ServerError)}\` | Elnora had a server error. |
+| \`${NEEDS_PERSON_EXIT_CODE}\` | The agent waits for a person: a question, an approval or a paused run. |
+| \`124\` | The time limit for the reply is over. |
 
 ## Command groups
 

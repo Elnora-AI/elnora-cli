@@ -204,7 +204,8 @@ function renderCommand(cmd: ElnoraCommand): string {
 	if (cmd.description) out += `${inlineText(cmd.description)}\n\n`;
 	out += badges(cmd);
 	out += "```bash\n";
-	const needed = rows.filter((r) => r.isArgument || r.required).map((r) => ` ${r.flags}`);
+	// A required on/off flag is typed in one of its forms; the table lists both.
+	const needed = rows.filter((r) => r.isArgument || r.required).map((r) => ` ${r.flags.split(", ")[0]}`);
 	out += `${invocation}${needed.join("")}${needed.length < rows.length ? " [options]" : ""}\n`;
 	out += "```\n\n";
 
@@ -360,7 +361,7 @@ ${buildProgram(registry)
 | \`elnora whoami\` | Show the current authenticated identity. |
 | \`elnora config show\` | Show the resolved endpoints, active profile, and key source. |
 | \`elnora open\` | Open Elnora resources in the browser. |
-| \`elnora mcp serve\` | Run the local MCP server. |
+| \`elnora mcp serve --stdio\` | Run the MCP server on this machine, for a local MCP client. |
 | \`elnora update\` | Check for updates (\`--install\` applies them). |
 | \`elnora completion\` | Generate shell completions. |
 

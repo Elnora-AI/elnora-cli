@@ -41,8 +41,20 @@ test("the page of elnora run lists the options of its help, not the global ones 
 });
 
 test("every command page shows what the CLI accepts: its arguments in order, and all its options", () => {
-	const program = buildProgram(buildRegistry());
+	const registry = buildRegistry();
+	const program = buildProgram(registry);
+	const kebab = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
+	const commands = new Map(
+		registry
+			.all()
+			.filter((c) => !c.annotations?.internal)
+			.map((c) => {
+				const [group, ...rest] = c.name.split(".");
+				return [`elnora ${group} ${kebab(rest.join("-"))}`, c];
+			}),
+	);
 	const wrong: string[] = [];
+	const seen = new Set<string>();
 	let checked = 0;
 
 	for (const file of readdirSync(dir).filter((f) => f.endsWith(".mdx") && !["index.mdx", "run.mdx"].includes(f))) {
@@ -59,18 +71,36 @@ test("every command page shows what the CLI accepts: its arguments in order, and
 			const shown = [...usage.matchAll(/ (--\S+ <[^>]+>|<[^>]+>)/g)].map((m) => m[1]);
 			const expected = [...args, ...required];
 			const listed = flagsIn(section);
+			// What the command refuses to run without: the fields its own input check reports missing from nothing.
+			const input = commands.get(`elnora ${group} ${name}`)?.inputSchema.safeParse({});
+			const mandatory = (!input || input.success ? [] : input.error.issues)
+				.filter((i) => i.path.length === 1)
+				.map((i) => String(i.path[0]))
+				.filter((k) => k !== "compact" && k !== "fields")
+				.map(kebab)
+				.sort();
+			const markedYes = [...section.matchAll(/^\| `(?:--|<)([\w-]+)[^`]*` \| (?:\\\||[^|])* \| yes \|/gm)]
+				.map((m) => m[1])
+				.sort();
 			if (
 				!command ||
+				!commands.has(`elnora ${group} ${name}`) ||
 				shown.slice(0, args.length).join() !== args.join() ||
 				[...shown].sort().join() !== expected.sort().join() ||
-				listed.sort().join() !== [...args, ...options.map((o) => o.flags)].sort().join()
+				listed.sort().join() !== [...args, ...options.map((o) => o.flags)].sort().join() ||
+				markedYes.join() !== mandatory.join() ||
+				usage.includes(",") ||
+				mandatory.some((k) => !new RegExp(` (<${k}>|--${k})(?=[ ]|$)`).test(usage)) ||
+				[...usage.matchAll(/ --([\w-]+)/g)].some((m) => !mandatory.includes(m[1]))
 			)
 				wrong.push(`elnora ${group} ${name}`);
+			seen.add(`elnora ${group} ${name}`);
 			checked++;
 		}
 	}
 
-	expect(checked).toBeGreaterThan(200);
+	expect(checked).toBe(commands.size);
+	expect([...seen].sort()).toEqual([...commands.keys()].sort());
 	expect(wrong).toEqual([]);
 });
 
